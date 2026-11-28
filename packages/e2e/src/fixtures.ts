@@ -169,6 +169,23 @@ export const test = base.extend({
   page: async ({ page }, use) => {
     await prepPage(page);
     await use(page);
+    // Before the page closes, its writes reach the emulator (2026-11-28,
+    // #312). A journey's last write, unacknowledged at its end, landed
+    // after the next journey's account reset and left it a document:
+    // reader-layout's `seenAt` for Design, set under its fixed clock,
+    // took "3 new in Design" from reader.spec's Right Now on a slow
+    // run. Timed here, not in the page, whose clock a journey may have
+    // stopped; capped, for a page left offline; and nothing to wait for
+    // on a page already closed.
+    if (page.isClosed()) return;
+    await Promise.race([
+      page
+        .evaluate(() =>
+          (globalThis as { mossgoblinSynced?: () => Promise<void> }).mossgoblinSynced?.(),
+        )
+        .catch(() => undefined),
+      new Promise((done) => setTimeout(done, 5000)),
+    ]);
   },
 });
 
