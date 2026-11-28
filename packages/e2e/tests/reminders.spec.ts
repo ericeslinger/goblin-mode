@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, letItSave, signInAs, test } from '../src/fixtures';
+import { expect, letItSave, signInAs, test, typeLines } from '../src/fixtures';
 import { OWNER } from '../src/personas';
 
 /** A datetime-local value `minutes` from now, in the browser's own zone. */
@@ -59,6 +59,42 @@ test('add a reminder, see it in Right Now, then done and undo', async ({ page })
   // Still there for a fresh load: it was written, not just shown.
   await page.reload();
   await expect(rightNow(page)).toContainText('Call the bank');
+});
+
+// Eric, 2026-11-28: a due reminder with a long text pushed the note page
+// (his meal plan) wider than the phone, everything on it cut at the
+// right. Right Now's one line does not wrap, and the page's one column
+// grew to fit it.
+test('a long reminder does not push the note page wider than the screen', async ({ page }) => {
+  await signInAs(page, OWNER);
+  await page.goto('/right-now');
+  const long =
+    'Make pizza sauce for Monday’s Detroit pizza (2 cans of tomatoes, garlic, oregano) and let it sit';
+  await addReminder(page, long, { inMinutes: -1 });
+  await expect(section(page, 'Overdue')).toContainText('Make pizza sauce');
+  await letItSave(page);
+  // A saved note on a phone, where Right Now is one line at the foot.
+  await page.getByRole('link', { name: 'Home' }).click();
+  await page.getByRole('link', { name: 'Plant a thought' }).click();
+  await typeLines(page, ['Week of dinners']);
+  await letItSave(page);
+  await page.goto('/browse');
+  await page
+    .getByRole('list', { name: 'Notes' })
+    .getByRole('link', { name: /Week of dinners/ })
+    .click();
+  await expect(page).toHaveURL(/\/n\/\w+$/);
+  const line = rightNow(page).locator('button[aria-controls="right-now-sheet"]');
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  await expect(line).toContainText('1 due · Make pizza sauce');
+  const widths = await page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    screen: document.documentElement.clientWidth,
+  }));
+  expect(widths.page).toBeLessThanOrEqual(widths.screen);
+  // The line itself ends at the screen's edge, its words cut short.
+  const box = (await line.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(widths.screen + 1);
 });
 
 test('snooze moves a reminder out of Overdue until later', async ({ page }) => {

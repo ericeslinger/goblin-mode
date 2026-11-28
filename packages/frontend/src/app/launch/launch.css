@@ -1,5 +1,10 @@
 .launch {
   display: grid;
+  /* One column the width of the screen and no wider (Eric,
+     2026-11-28): left to size itself, it grew to the longest thing in
+     it that does not wrap, Right Now's one line with a long reminder,
+     and the whole note page went wide with it. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   grid-template-areas: 'bar' 'capture' 'right-now';
   /* Less the mini-player while it shows (#179). */
@@ -23,7 +28,7 @@
    2026-11-16), so no panel sits above the list. */
 @media (min-width: 900px) {
   .launch {
-    grid-template-columns: 320px 1fr;
+    grid-template-columns: 320px minmax(0, 1fr);
     grid-template-rows: auto 1fr;
     grid-template-areas: 'bar bar' 'list capture';
   }
