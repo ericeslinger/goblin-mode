@@ -141,7 +141,7 @@ describe('Settings as pages (#290)', () => {
       const back = el.querySelector('a[aria-label="Back to Settings"]')!;
       expect(back.getAttribute('href')).toBe('/settings');
       expect(el.querySelector(`a[aria-current="page"]`)?.getAttribute('aria-label')).toBe(name);
-      expect(el.querySelector('app-settings')).not.toBeNull();
+      expect(el.querySelector(`app-settings-${id}`)).not.toBeNull();
     }
   });
 
