@@ -7,12 +7,12 @@ import { TICK_MS, UNDO_MS } from '../reminders/reminders.service';
 import {
   FakeHabitsApi,
   type FakeModules,
-  FakeRemindersApi,
   habitDoc,
   remindersTestProviders,
   stamp,
 } from '../testing/fakes';
 import { Router } from '@angular/router';
+import { FakeDb } from '../testing/fake-db';
 import { newDataKey, openHabitAnswer, sealHabitAnswer } from '@mossgoblin/schema';
 import { CaptureService } from '../capture/capture.service';
 import { NoteKeyService } from '../notes/note-key.service';
@@ -49,7 +49,7 @@ function setup(
   let clock = now;
   TestBed.configureTestingModule({
     providers: [
-      ...remindersTestProviders(new FakeRemindersApi(), () => clock),
+      ...remindersTestProviders(new FakeDb(), () => clock),
       { provide: HABITS_API, useValue: api },
       { provide: AuthService, useValue: { user: auth } },
       ...(providers as []),

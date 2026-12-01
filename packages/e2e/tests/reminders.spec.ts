@@ -76,6 +76,10 @@ test('a long reminder does not push the note page wider than the screen', async 
   // A saved note on a phone, where Right Now is one line at the foot.
   await page.getByRole('link', { name: 'Home' }).click();
   await page.getByRole('link', { name: 'Plant a thought' }).click();
+  // Typed once the editor is there (2026-12-01): typed at the click, the
+  // first letters went nowhere and the note was saved as "eek of
+  // dinners", so Browse had no "Week of dinners" to open.
+  await expect(page.getByRole('textbox', { name: 'New note' })).toBeVisible();
   await typeLines(page, ['Week of dinners']);
   await letItSave(page);
   await page.goto('/browse');

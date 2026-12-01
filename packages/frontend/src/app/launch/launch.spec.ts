@@ -12,7 +12,6 @@ import {
   FakeAuthService,
   FakeModules,
   FakeNotes,
-  FakeRemindersApi,
   noteRecord,
   remindersTestProviders,
 } from '../testing/fakes';
@@ -24,7 +23,7 @@ import { NoteEditorComponent } from '../note-editor/note-editor';
 import { LastPlaceService, type PlaceSource } from './last-place.service';
 import { AttachmentsService } from '../attachments/attachments.service';
 import { SHARE_INBOX } from '../share/share-inbox';
-import { provideFakeDb } from '../testing/fake-db';
+import { FakeDb } from '../testing/fake-db';
 
 async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: string } = {}) {
   localStorage.clear();
@@ -36,9 +35,8 @@ async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: st
       provideRouter([{ matcher: launchMatcher, component: Launch }]),
       { provide: AuthService, useValue: auth },
       { provide: NotesService, useValue: notes },
-      ...remindersTestProviders(new FakeRemindersApi(), () => Date.now()),
       // No assistant runs yet.
-      ...provideFakeDb(),
+      ...remindersTestProviders(new FakeDb(), () => Date.now()),
     ],
   });
   const harness = await RouterTestingHarness.create();
@@ -95,7 +93,7 @@ describe('Launch', () => {
         provideRouter([]),
         { provide: AuthService, useValue: auth },
         { provide: NotesService, useValue: new FakeNotes() },
-        ...remindersTestProviders(new FakeRemindersApi(), () => Date.now()),
+        ...remindersTestProviders(new FakeDb(), () => Date.now()),
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(Launch);

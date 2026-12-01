@@ -16,6 +16,7 @@ import {
 import type { User } from 'firebase/auth';
 import { RunsService } from '../agent/runs.service';
 import { FIREBASE, type FirebaseHandles } from '../firebase';
+import { type FakeDb, provideFakeDb } from './fake-db';
 import { HABITS_API, type HabitsApi } from '../habits/habits.service';
 import { KeysService } from '../keys/keys.service';
 import { NoteKeyService } from '../notes/note-key.service';
@@ -47,8 +48,6 @@ import {
   type SearchOutcome,
   type Switched,
 } from '../reader/reader.service';
-import { READING_API, type ReadingApi } from '../reading/reading.service';
-import { REMINDERS_API, type RemindersApi } from '../reminders/reminders.service';
 import { SETTINGS_API, type SettingsApi } from '../theme/theme-sync.service';
 import type { ProposalRecord } from '../claude/proposals.service';
 import type { NoteRecord, NotesService, PublicCopyWrite } from '../notes/notes.service';
@@ -228,31 +227,6 @@ export function noteRecord(id: string, body: string): NoteRecord {
   };
 }
 
-/** A stand-in Firestore seam for RemindersService; `push` is a snapshot. */
-export class FakeRemindersApi implements RemindersApi {
-  private next: (docs: { id: string; data: Record<string, unknown> }[]) => void = () => undefined;
-  listen = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.next = next;
-      return vi.fn();
-    },
-  );
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge: boolean) =>
-    Promise.resolve(),
-  );
-  drop = vi.fn((_db: unknown, _path: string) => Promise.resolve());
-  remove = () => 'DELETE';
-  timestamp = (ms: number) => ({ toMillis: () => ms });
-
-  push(docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.next(docs);
-  }
-}
-
 /**
  * A stand-in Firestore seam for HabitsService (#324): `pushHabits` is a
  * snapshot of the habits, `pushLog` one of a month log by its id; the
@@ -374,10 +348,6 @@ export function reminderDoc(
   return { id, data };
 }
 
-/**
- * Providers for the real RemindersService over a fake seam, with the
- * clock and time zone fixed. Auth is provided by each spec.
- */
 /** A stand-in ModulesService: every module at its default until set (#126). */
 export class FakeModules {
   private readonly stored = signal<Partial<Record<ModuleId, boolean>>>({});
@@ -439,46 +409,27 @@ export class FakePush {
   beforeSignOut = vi.fn(async () => undefined);
 }
 
-export function remindersTestProviders(api: FakeRemindersApi, now: () => number) {
+/**
+ * Providers for the real RemindersService (and HabitsService) over
+ * `db`, with the clock and time zone fixed. Auth is provided by each
+ * spec.
+ */
+export function remindersTestProviders(db: FakeDb, now: () => number) {
   return [
+    ...provideFakeDb(db),
     { provide: PushService, useValue: new FakePush() },
     { provide: ModulesService, useValue: new FakeModules() },
     { provide: KeysService, useValue: new FakeKeys() },
     { provide: NoteKeyService, useValue: new FakeNoteKeys() },
     { provide: RunsService, useValue: new FakeRuns() },
     { provide: FIREBASE, useValue: fakeFirebase(true) },
-    { provide: READING_API, useValue: new FakeReadingApi() },
     { provide: READER_API, useValue: new FakeReaderApi() },
     { provide: ITEMS_API, useValue: new FakeItemsApi() },
     { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
-    { provide: REMINDERS_API, useValue: api },
     { provide: HABITS_API, useValue: new FakeHabitsApi() },
     { provide: NOW, useValue: now },
     { provide: TIME_ZONE, useValue: 'America/New_York' },
   ];
-}
-
-/** A stand-in Firestore seam for ReadingService; `push` is a snapshot. */
-export class FakeReadingApi implements ReadingApi {
-  private next: (docs: { id: string; data: Record<string, unknown> }[]) => void = () => undefined;
-  listen = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.next = next;
-      return vi.fn();
-    },
-  );
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge: boolean) =>
-    Promise.resolve(),
-  );
-  serverTime = () => 'SERVER_TIME';
-
-  push(docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.next(docs);
-  }
 }
 
 /** A stand-in Firestore seam for ReaderService (#159); `push` is a snapshot. */

@@ -5,14 +5,7 @@ import { ModulesService } from '../modules/modules.service';
 import { PodcastsSeen } from '../podcasts/podcasts-seen';
 import { ITEMS_API } from '../reader/items.service';
 import { READER_API } from '../reader/reader.service';
-import { READING_API } from '../reading/reading.service';
-import type {
-  FakeItemsApi,
-  FakeModules,
-  FakeReaderApi,
-  FakeReadingApi,
-  FakeSettingsApi,
-} from '../testing/fakes';
+import type { FakeItemsApi, FakeModules, FakeReaderApi, FakeSettingsApi } from '../testing/fakes';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { HOUR, NOW, buttonNamed, renderWithReminders } from '../testing/reminders';
 
@@ -39,33 +32,39 @@ describe('RightNowPanel', () => {
   });
 
   it('offers Undo after done', async () => {
-    const { el, push, fixture, api } = await renderWithReminders(RightNowPanel);
+    const { el, push, fixture, db } = await renderWithReminders(RightNowPanel);
     await push([reminderDoc('a', { text: 'call the bank', dueAt: NOW - HOUR })]);
     buttonNamed(el, 'Done: call the bank')!.click();
     await fixture.whenStable();
     expect(el.querySelector('[role="status"]')?.textContent).toContain('Done');
     buttonNamed(el, 'Undo')!.click();
-    expect(api.set).toHaveBeenCalledTimes(2);
-    expect(api.set.mock.lastCall![2]['status']).toBe('open');
+    expect(db.set).toHaveBeenCalledTimes(2);
+    expect(db.set.mock.lastCall![1]['status']).toBe('open');
   });
 
   it('mentions what has waited a week in the reading queue (#48)', async () => {
-    const { el, fixture } = await renderWithReminders(RightNowPanel);
+    const { el, fixture, db } = await renderWithReminders(RightNowPanel);
     expect(el.querySelector('.waited')).toBeNull();
-    const api = TestBed.inject(READING_API) as unknown as FakeReadingApi;
-    api.push([
+    db.load('users/u1/attachments', [
       {
         id: 'p',
         data: {
           kind: 'pdf',
           name: 'Old paper',
+          toRead: true,
           read: false,
           createdAt: { toMillis: () => NOW - 8 * 24 * HOUR },
         },
       },
       {
         id: 'q',
-        data: { kind: 'link', name: 'New', read: false, createdAt: { toMillis: () => NOW } },
+        data: {
+          kind: 'link',
+          name: 'New',
+          toRead: true,
+          read: false,
+          createdAt: { toMillis: () => NOW },
+        },
       },
     ]);
     await fixture.whenStable();

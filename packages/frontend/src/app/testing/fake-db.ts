@@ -208,6 +208,16 @@ function rank(v: unknown): number {
   throw new FakeDbError('unimplemented', `FakeDb cannot order or compare ${key(v)}`);
 }
 
+/** Whether `rank` has no place for a value: a map, an array, anything else. */
+function isUnranked(v: unknown): boolean {
+  try {
+    rank(v);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function compare(a: unknown, b: unknown): number {
   const [ra, rb] = [rank(a), rank(b)];
   if (ra !== rb) return ra - rb;
@@ -244,7 +254,10 @@ function run(store: Map<string, Data>, collection: string, q: Query): DocData[] 
       if (v === undefined) return false;
       if (op === '==') return same(v, value);
       if (op === 'in') return (value as unknown[]).some((x) => same(v, x));
-      // A range filter holds only values of the operand's type.
+      // A range filter holds only values of the operand's type; a map
+      // or an array is never one here, and does not match (review of
+      // #352: it threw, where Firestore passes it over).
+      if (isUnranked(v) || isUnranked(value)) return false;
       return rank(v) === rank(value) && compare(v, value) <= 0;
     });
   }
@@ -325,9 +338,9 @@ export class FakeDb implements Db {
     ),
   );
   readonly setIf = vi.fn<Db['setIf']>(async (given, when, data, opts) => {
-    const why = refusal(given);
-    if (why) throw new Error(why);
     const path = norm(given);
+    const why = refusal(path);
+    if (why) throw new Error(why);
     check(data, opts?.merge ? 'merge' : 'set');
     // A transaction reads the server: offline it fails.
     if (!this.connected) throw new FakeDbError('unavailable', 'offline');

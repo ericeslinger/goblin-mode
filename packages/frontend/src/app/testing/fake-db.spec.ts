@@ -393,4 +393,28 @@ describe('FakeDb listeners', () => {
     await new Promise((r) => setTimeout(r));
     expect(synced).toBe(true);
   });
+
+  it('a range filter passes over a map or an array, as Firestore does (review of #352)', () => {
+    const db = new FakeDb();
+    db.put('users/u1/feeds/a', { at: 5 });
+    db.put('users/u1/feeds/b', { at: { nested: 1 } });
+    db.put('users/u1/feeds/c', { at: [1, 2] });
+    const heard: string[][] = [];
+    db.listenDocs(
+      'users/u1/feeds',
+      { where: [['at', '<=', 9]] },
+      {},
+      (docs) => heard.push(docs.map((d) => d.id)),
+      () => undefined,
+    );
+    expect(heard[heard.length - 1]).toEqual(['a']);
+  });
+
+  it('setIf refuses a note path however it is spelled, as the other writes do', async () => {
+    const db = new FakeDb();
+    await expect(db.setIf('/users/u1/notes/n1/', () => true, { x: 1 })).rejects.toThrow(
+      /NotesService/,
+    );
+    expect(db.writes).toEqual([]);
+  });
 });

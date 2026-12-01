@@ -1,25 +1,7 @@
-import {
-  DestroyRef,
-  Injectable,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
 import { autoId, paths } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type Query } from '../data/db';
 import { LocalStore } from '../platform/local-store';
 import { NOW, RANDOM_BYTES } from '../platform/platform';
 
@@ -43,34 +25,8 @@ export interface ReadingItem {
   importError?: string;
 }
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
-export interface ReadingApi {
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  set(db: Firestore, path: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
-  serverTime(): unknown;
-}
-
-export const READING_API = new InjectionToken<ReadingApi>('reading-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), where('toRead', '==', true)),
-        (snap) =>
-          next(
-            snap.docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-          ),
-        error,
-      ),
-    set: (db, path, data, merge) => setDoc(doc(db, path), data, { merge }),
-    serverTime: () => serverTimestamp(),
-  }),
-});
+/** What the queue lists: what was saved to read. */
+export const READING_QUERY: Query = { where: [['toRead', '==', true]] };
 
 function toItem(id: string, d: Record<string, unknown>): ReadingItem {
   const at = (d['createdAt'] as { toMillis?: () => number } | undefined)?.toMillis?.();
@@ -105,8 +61,7 @@ export function linkOf(text: string): URL | undefined {
 @Injectable({ providedIn: 'root' })
 export class ReadingService {
   private readonly auth = inject(AuthService);
-  private readonly fb = inject(FIREBASE);
-  private readonly api = inject(READING_API);
+  private readonly db = inject(DB);
   private readonly now = inject(NOW);
   private readonly random = inject(RANDOM_BYTES);
   private readonly store = inject(LocalStore);
@@ -136,9 +91,10 @@ export class ReadingService {
       if (!uid) return;
       for (const { id, url } of this.waiting()) this.write(uid, id, url);
       this.store.remove(PENDING_LINKS_KEY);
-      this.stop = this.api.listen(
-        this.fb.db,
+      this.stop = this.db.listenDocs(
         paths.attachments(uid),
+        READING_QUERY,
+        { estimate: true },
         (docs) => this.items.set(docs.map((d) => toItem(d.id, d.data))),
         (err) => console.error('reading queue listener', err),
       );
@@ -168,23 +124,18 @@ export class ReadingService {
   }
 
   private write(uid: string, id: string, url: string): void {
-    const now = this.api.serverTime();
-    void this.api
-      .set(
-        this.fb.db,
-        `${paths.attachments(uid)}/${id}`,
-        {
-          kind: 'link',
-          name: url,
-          url,
-          toRead: true,
-          read: false,
-          createdAt: now,
-          updatedAt: now,
-          createdBy: 'user',
-        },
-        false,
-      )
+    const now = this.db.serverTime();
+    void this.db
+      .set(`${paths.attachments(uid)}/${id}`, {
+        kind: 'link',
+        name: url,
+        url,
+        toRead: true,
+        read: false,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: 'user',
+      })
       .catch((err) => console.error('link not saved', err));
   }
 
@@ -192,12 +143,11 @@ export class ReadingService {
   setRead(id: string, read: boolean): void {
     const uid = this.auth.user()?.uid;
     if (!uid) return;
-    void this.api
+    void this.db
       .set(
-        this.fb.db,
         `${paths.attachments(uid)}/${id}`,
-        { read, updatedAt: this.api.serverTime() },
-        true,
+        { read, updatedAt: this.db.serverTime() },
+        { merge: true },
       )
       .catch((err) => console.error('reading mark not saved', err));
   }
