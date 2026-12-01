@@ -69,6 +69,25 @@ function applyUpdate(base: Data, update: Data): Data {
   return out;
 }
 
+const isMap = (v: unknown): v is Data =>
+  !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+
+/**
+ * `data` written over `base`: field by field, and with `deep` (a set
+ * with merge) into each map `data` names, an empty map a value of its
+ * own, as Firestore's field mask takes it.
+ */
+function merged(base: Data, data: Data, deep: boolean): Data {
+  const out = copy(base) as Data;
+  for (const [k, v] of Object.entries(data)) {
+    if (v instanceof FieldValue && v.isEqual(DELETE)) delete out[k];
+    else if (deep && isMap(v) && Object.keys(v).length)
+      out[k] = merged(isMap(out[k]) ? out[k] : {}, v, true);
+    else out[k] = resolved(v);
+  }
+  return out;
+}
+
 class Ref {
   constructor(
     private readonly store: Store,
@@ -85,13 +104,10 @@ class Ref {
   }
   async set(data: Data, opts?: { merge?: boolean }) {
     const had = opts?.merge ? this.store.get(this.path) : undefined;
-    // A merge keeps the fields it does not name (top level only).
-    const out: Data = had ? { ...had } : {};
-    for (const [k, v] of Object.entries(data)) {
-      if (v instanceof FieldValue && v.isEqual(DELETE)) delete out[k];
-      else out[k] = resolved(v);
-    }
-    this.store.set(this.path, out);
+    // A merge keeps the fields it does not name, at every depth, as
+    // Firestore's does; a delete inside a map takes that one field (a
+    // habit's month log is written a day at a time, 2026-12-01).
+    this.store.set(this.path, merged(had ?? {}, data, !!opts?.merge));
   }
   async create(data: Data) {
     if (this.store.has(this.path)) throw new Error(`already a document ${this.path}`);

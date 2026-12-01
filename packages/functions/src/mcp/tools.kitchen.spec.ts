@@ -1,0 +1,496 @@
+import {
+  FISH_BODY,
+  FISH_ID,
+  aadFor,
+  newDataKey,
+  recipeSkeleton,
+  sealText,
+} from '@mossgoblin/schema';
+import { Timestamp } from 'firebase-admin/firestore';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ImportedRecipe } from '../kitchen/recipe-import';
+import { type Store, fakeDb } from '../testing/fake-firestore';
+import { openedNote, testKeyFor } from '../testing/test-key';
+import { SealedNoteError } from './note-text';
+import { NotesTools, ToolError } from './tools';
+
+// Kitchen's tools as Claude calls them (#129, #130, #207, #128), ahead
+// of tools.ts being split by module (#349): plan_meal, the week's plan
+// it makes (ensurePlan), the grocery list a planned dinner feeds
+// (replanGrocery) and the week's own list (weekList), and
+// import_recipe. Against the small in-memory Firestore, with the spec
+// key; tools.emulator.spec.ts runs the same journeys against the
+// emulator, inside npm run e2e only.
+
+const UID = 'u1';
+const T = Date.parse('2026-10-06T14:00:00Z');
+
+type Data = Record<string, unknown>;
+
+let store: Store;
+
+const notePath = (id: string) => `users/${UID}/notes/${id}`;
+const MODULES = `users/${UID}/settings/modules`;
+/** Note `id` as stored, its sealed fields opened. */
+const read = (id: string) => openedNote(UID, id, store.get(notePath(id)))!;
+const notes = () =>
+  [...store.keys()]
+    .filter((p) => p.startsWith(`users/${UID}/notes/`) && p.split('/').length === 4)
+    .map((p) => p.split('/')[3])
+    .sort();
+const summaries = () =>
+  [...store.entries()]
+    .filter(([p]) => p.startsWith(`users/${UID}/activity/`))
+    .map(([, d]) => String(d['summary']))
+    .sort();
+const kitchen = () => store.get(MODULES)?.['kitchen'] as Data;
+
+/** A note as Eric's app writes it, plain as an old one may be. */
+function put(id: string, body: string, over: Data = {}) {
+  store.set(notePath(id), {
+    kind: 'text',
+    body,
+    title: body.split('\n')[0],
+    titleSource: 'words',
+    links: [],
+    tags: [],
+    archived: false,
+    createdAt: Timestamp.fromMillis(T - 60_000),
+    updatedAt: Timestamp.fromMillis(T - 60_000),
+    updatedBy: 'user',
+    deviceId: 'phone',
+    ...over,
+  });
+}
+
+function kitchenOn(config: Data = {}) {
+  store.set(MODULES, { kitchen: { enabled: true, config }, updatedAt: Timestamp.fromMillis(T) });
+}
+
+function ticking() {
+  let t = T;
+  return new NotesTools(fakeDb(store), UID, () => (t += 1000), undefined, undefined, testKeyFor);
+}
+
+const recipe = (id: string, name: string, ingredients: string[]) =>
+  put(id, `## Ingredients\n\n${ingredients.map((i) => `- ${i}`).join('\n')}\n\n## Method\n`, {
+    kind: 'recipe',
+    title: name,
+    titleSource: 'user',
+  });
+
+/** The Shopping list template, living, as the app makes it. */
+const template = (body = 'Shopping list\n') =>
+  put('t1', body, {
+    kind: 'template',
+    title: 'Shopping list',
+    titleSource: 'user',
+    templateMode: 'living',
+  });
+
+beforeEach(() => {
+  store = new Map();
+});
+
+describe('plan_meal: refusals', () => {
+  it('refuses while Kitchen is off, making no plan', async () => {
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const before = new Map(store);
+    await expect(ticking().planMeal({ date: '2026-10-19', slot: '[[Dal]]' })).rejects.toThrow(
+      /Kitchen is switched off in Eric's settings/,
+    );
+    expect(store).toEqual(before);
+  });
+
+  it('refuses a date that is not one, a meal not planned, and a link to no recipe', async () => {
+    kitchenOn();
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    put('n1', 'Weeknight ideas');
+    const before = new Map(store);
+    const t = ticking();
+    await expect(t.planMeal({ date: 'Oct 19', slot: 'out' })).rejects.toThrow(/YYYY-MM-DD/);
+    await expect(
+      t.planMeal({ date: '2026-10-19', meal: 'brunch' as never, slot: 'out' }),
+    ).rejects.toThrow(/meal must be one of/);
+    await expect(t.planMeal({ date: '2026-10-19', slot: '[[Nothing here]]' })).rejects.toThrow(
+      'no recipe named Nothing here; make it with create_recipe or import_recipe',
+    );
+    // A note that is not a recipe is no dinner either.
+    await expect(t.planMeal({ date: '2026-10-19', slot: '[[Weeknight ideas]]' })).rejects.toThrow(
+      /no recipe named Weeknight ideas/,
+    );
+    expect(store).toEqual(before);
+  });
+
+  it('refuses a week whose plan is archived or in Trash, changing nothing', async () => {
+    kitchenOn();
+    put('meals-2026-10-19', '- [ ] Mon dinner: \n', {
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      titleSource: 'user',
+      archived: true,
+    });
+    const t = ticking();
+    await expect(t.planMeal({ date: '2026-10-19', slot: 'out' })).rejects.toThrow(
+      'note meals-2026-10-19 is archived',
+    );
+    store.set(notePath('meals-2026-10-19'), {
+      ...store.get(notePath('meals-2026-10-19'))!,
+      archived: false,
+      deletedAt: Timestamp.fromMillis(T - 1000),
+    });
+    const before = new Map(store);
+    await expect(t.planMeal({ date: '2026-10-19', slot: 'out' })).rejects.toThrow(/is in Trash/);
+    expect(store).toEqual(before);
+  });
+
+  it('leaves a plan sealed with a key it cannot open as it is, and makes no plan in its place', async () => {
+    kitchenOn();
+    const other = newDataKey();
+    const id = 'meals-2026-10-19';
+    put(id, sealText(other, aadFor(UID, id, 'body'), '- [ ] Mon dinner: \n'), {
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      titleSource: 'user',
+      title: 'Meals, week of Oct 19',
+    });
+    const before = new Map(store);
+    await expect(ticking().planMeal({ date: '2026-10-19', slot: 'out' })).rejects.toBeInstanceOf(
+      SealedNoteError,
+    );
+    expect(store).toEqual(before);
+  });
+});
+
+describe('plan_meal and the plan it makes (ensurePlan)', () => {
+  it('makes the week’s plan once, sealed, with the fish placeholder linked from it', async () => {
+    kitchenOn();
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const t = ticking();
+    const planned = await t.planMeal({ date: '2026-10-21', slot: '  [[Dal]] (half recipe)  ' });
+    expect(planned).toEqual({
+      id: 'meals-2026-10-19',
+      periodStart: '2026-10-19',
+      day: 'Wed',
+      meal: 'dinner',
+      slot: '[[Dal]] (half recipe)',
+      changed: true,
+      grocery: { list: null, added: 0, removed: 0 },
+    });
+    const plan = read('meals-2026-10-19');
+    expect(plan).toMatchObject({
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      title: 'Meals, week of Oct 19',
+      titleSource: 'user',
+      updatedBy: 'claude',
+      agent: 'Claude',
+      archived: false,
+    });
+    expect(plan['body']).toContain('Wed dinner: [[Dal]] (half recipe)');
+    expect(plan['links']).toEqual(expect.arrayContaining(['dal', FISH_ID]));
+    expect(read(FISH_ID)).toMatchObject({
+      kind: 'recipe',
+      title: 'Fish of the week',
+      titleSource: 'user',
+      body: FISH_BODY,
+    });
+    // Born sealed: neither text is stored in the clear.
+    expect(String(store.get(notePath('meals-2026-10-19'))!['body'])).not.toContain('Dal');
+    expect(String(store.get(notePath(FISH_ID))!['title'])).not.toContain('Fish');
+
+    // The plan is made once; a second dinner goes into the same one.
+    const made = store.get(notePath('meals-2026-10-19'))!['createdAt'];
+    await t.planMeal({ date: '2026-10-20', slot: 'delivery' });
+    expect(store.get(notePath('meals-2026-10-19'))!['createdAt']).toEqual(made);
+    expect(notes()).toEqual(['dal', 'meals-2026-10-19', FISH_ID]);
+    expect(read('meals-2026-10-19')['body']).toContain('Tue dinner: delivery');
+    expect(read('meals-2026-10-19')['body']).toContain('Wed dinner: [[Dal]] (half recipe)');
+    // A plan is a sealed note: no recipe's name in what assistants changed.
+    expect(summaries()).toEqual(['Changed a sealed note', 'Changed a sealed note']);
+  });
+
+  it('keeps a slot to one line, clears one, and writes nothing when the slot is as asked', async () => {
+    kitchenOn();
+    const t = ticking();
+    expect(await t.planMeal({ date: '2026-10-19', slot: 'out\n  with friends' })).toMatchObject({
+      slot: 'out with friends',
+      changed: true,
+    });
+    expect(read('meals-2026-10-19')['body']).toContain('Mon dinner: out with friends');
+    const runs = summaries().length;
+    const again = await t.planMeal({ date: '2026-10-19', slot: 'out with friends' });
+    expect(again).toMatchObject({ changed: false, grocery: { list: null } });
+    expect(summaries()).toHaveLength(runs);
+    expect(await t.planMeal({ date: '2026-10-19', slot: '' })).toMatchObject({
+      slot: '',
+      changed: true,
+    });
+    expect((await t.getMealPlan({ date: '2026-10-19' })).slots[0]).toMatchObject({
+      day: 'Mon',
+      kind: 'empty',
+    });
+  });
+
+  it('makes no fish placeholder when the week has no fish day, or one has its name', async () => {
+    kitchenOn({ fishDay: 'none' });
+    await ticking().planMeal({ date: '2026-10-19', slot: 'out' });
+    expect(notes()).toEqual(['meals-2026-10-19']);
+
+    store = new Map();
+    kitchenOn();
+    // Eric's own recipe of that name, under another id: linked, not doubled.
+    recipe('my-fish', 'Fish of the week', ['cod']);
+    await ticking().planMeal({ date: '2026-10-19', slot: 'out' });
+    expect(notes()).toEqual(['meals-2026-10-19', 'my-fish']);
+    expect(read('meals-2026-10-19')['links']).toContain('my-fish');
+  });
+
+  it('never writes over a fish placeholder that is there, archived or not', async () => {
+    kitchenOn();
+    put(FISH_ID, 'My own words', {
+      kind: 'recipe',
+      title: 'Old fish',
+      titleSource: 'user',
+      archived: true,
+    });
+    const before = store.get(notePath(FISH_ID));
+    await ticking().planMeal({ date: '2026-10-19', slot: 'out' });
+    expect(store.get(notePath(FISH_ID))).toEqual(before);
+  });
+
+  it('follows the configured week start and meals', async () => {
+    kitchenOn({ weekStart: 'Sun', meals: ['lunch', 'dinner'], fishDay: 'none' });
+    const planned = await ticking().planMeal({ date: '2026-10-21', meal: 'lunch', slot: 'out' });
+    expect(planned).toMatchObject({ id: 'meals-2026-10-18', periodStart: '2026-10-18' });
+    expect(read('meals-2026-10-18')['body']).toContain('Wed lunch: out');
+  });
+});
+
+describe('the grocery list a dinner feeds (replanGrocery)', () => {
+  it('feeds no list when there is none to feed', async () => {
+    kitchenOn();
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const planned = await ticking().planMeal({ date: '2026-10-19', slot: '[[Dal]]' });
+    expect(planned.grocery).toEqual({ list: null, added: 0, removed: 0 });
+    expect(kitchen()).toEqual({ enabled: true, config: {} });
+  });
+
+  it('puts a dinner’s lines on and takes them off, Eric’s own lines kept word for word', async () => {
+    kitchenOn();
+    template();
+    const mine = 'Shopping list\n\n## Produce\n\n- [ ] limes\n- [ ] *ripe* figs, the _good_ ones\n';
+    put('g1', mine, { fromTemplate: 't1', periodStart: '2026-10-19' });
+    recipe('dal', 'Dal', ['1 cup lentils', 'limes']);
+    const t = ticking();
+    const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Dal]] (half recipe)' });
+    expect(planned.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    expect(read('g1')['body']).toBe(`${mine}\n## From recipes\n\n- [ ] 0.5 cup lentils\n`);
+    expect(kitchen()).toMatchObject({
+      enabled: true,
+      config: {
+        sections: expect.objectContaining({ limes: 'Produce' }),
+        wrote: { '2026-10-19/Mon/dinner': ['- [ ] 0.5 cup lentils'] },
+      },
+    });
+    expect(kitchen()['config']).not.toHaveProperty('groceryList');
+
+    // Replaced by a night out: its line comes off; his stay as they were.
+    const out = await t.planMeal({ date: '2026-10-19', slot: 'out' });
+    expect(out.grocery).toEqual({ list: 'g1', added: 0, removed: 1 });
+    expect(read('g1')['body']).toContain(mine.trimEnd());
+    expect(read('g1')['body']).not.toContain('lentils');
+    expect((kitchen()['config'] as Data)['wrote']).toEqual({});
+  });
+
+  it('uses the list Kitchen’s settings name, unless it is archived', async () => {
+    template();
+    put('living', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    put('named', 'Groceries\n', { periodStart: '2026-10-19' });
+    kitchenOn({ groceryList: 'named' });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const t = ticking();
+    expect((await t.planMeal({ date: '2026-10-19', slot: '[[Dal]]' })).grocery).toMatchObject({
+      list: 'named',
+      added: 1,
+    });
+    expect(read('living')['body']).toBe('Shopping list\n');
+
+    store.set(notePath('named'), { ...store.get(notePath('named'))!, archived: true });
+    expect((await t.planMeal({ date: '2026-10-20', slot: '[[Dal]]' })).grocery).toMatchObject({
+      list: 'living',
+      added: 1,
+    });
+  });
+
+  it('feeds no list from a week older than the list’s, writing and recording nothing', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-11-02' });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const before = store.get(notePath('g1'));
+    const older = await ticking().planMeal({ date: '2026-10-19', slot: '[[Dal]]' });
+    expect(older.grocery).toEqual({ list: 'g1', added: 0, removed: 0 });
+    expect(store.get(notePath('g1'))).toEqual(before);
+    expect(kitchen()).toEqual({ enabled: true, config: {} });
+  });
+});
+
+describe('the week’s own list (weekList, #207)', () => {
+  const tpl =
+    'Shopping list\n\n## Meal plan\n\n## Produce\n\n## Dry goods\n\n' +
+    '## Instructions for Claude\n\nAdd.\n';
+  const old = 'Shopping list\n\n## Produce\n\n- [ ] limes\n\n## Dry goods\n\n- [x] rice ★\n';
+
+  it('takes a list with no week as this week’s, stamping it and nothing else', async () => {
+    kitchenOn();
+    template(tpl);
+    put('g1', old, { fromTemplate: 't1' });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const t = ticking();
+    // Clearing a slot leaves the list be.
+    await t.planMeal({ date: '2026-10-27', slot: 'out' });
+    expect(store.get(notePath('g1'))).not.toHaveProperty('periodStart');
+    const adopted = await t.planMeal({ date: '2026-10-26', slot: '[[Dal]]' });
+    expect(adopted.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    expect(read('g1')).toMatchObject({ periodStart: '2026-10-26', archived: false });
+    expect(read('g1')['body']).toBe(`${old}\n## From recipes\n\n- [ ] 1 cup lentils\n`);
+    expect(summaries()).toContain('Made a sealed note the list for the week of Oct 26');
+  });
+
+  it('starts a newer week’s list from the template, carrying staples, and archives the old one whole', async () => {
+    kitchenOn();
+    template(tpl);
+    put('g1', old, { fromTemplate: 't1', periodStart: '2026-10-26' });
+    kitchenOn({ wrote: { '2026-10-26/Mon/dinner': ['- [ ] 1 cup lentils'] } });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const planned = await ticking().planMeal({ date: '2026-11-02', slot: '[[Dal]]' });
+    expect(planned.grocery).toEqual({ list: 'shopping-2026-11-02', added: 1, removed: 0 });
+    // The old list archived, its words as they were.
+    expect(read('g1')).toMatchObject({ archived: true, body: old, updatedBy: 'claude' });
+    expect(read('shopping-2026-11-02')).toMatchObject({
+      kind: 'text',
+      title: 'Shopping list, week of Nov 2',
+      titleSource: 'user',
+      fromTemplate: 't1',
+      periodStart: '2026-11-02',
+      archived: false,
+      body:
+        'Shopping list\n\n## Produce\n\n## Dry goods\n\n- [ ] rice ★\n\n' +
+        '## From recipes\n\n- [ ] 1 cup lentils\n',
+    });
+    const config = kitchen()['config'] as Data;
+    expect(config['groceryList']).toBe('shopping-2026-11-02');
+    // Older weeks' records go with the old list.
+    expect(Object.keys(config['wrote'] as Data)).toEqual(['2026-11-02/Mon/dinner']);
+    expect(summaries()).toContain('Started a sealed note and archived a sealed note');
+  });
+
+  it('takes the week’s list the phone started already, its words kept', async () => {
+    kitchenOn();
+    template(tpl);
+    put('g1', old, { fromTemplate: 't1', periodStart: '2026-10-26' });
+    const phone = 'Shopping list, week of Nov 2\n\n## Produce\n\n- [ ] kale\n';
+    put('shopping-2026-11-02', phone, {
+      fromTemplate: 't1',
+      periodStart: '2026-11-02',
+      titleSource: 'user',
+    });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const planned = await ticking().planMeal({ date: '2026-11-02', slot: '[[Dal]]' });
+    expect(planned.grocery.list).toBe('shopping-2026-11-02');
+    expect(read('shopping-2026-11-02')['body']).toBe(
+      `${phone}\n## From recipes\n\n- [ ] 1 cup lentils\n`,
+    );
+    expect(read('g1')['archived']).toBe(true);
+  });
+
+  it('starts a list under a new id when the week’s own id is archived', async () => {
+    kitchenOn();
+    template(tpl);
+    put('g1', old, { fromTemplate: 't1', periodStart: '2026-10-26' });
+    put('shopping-2026-11-02', 'An old try\n', { archived: true });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const planned = await ticking().planMeal({ date: '2026-11-02', slot: '[[Dal]]' });
+    const list = planned.grocery.list!;
+    expect(list).not.toBe('shopping-2026-11-02');
+    expect(read(list)).toMatchObject({ periodStart: '2026-11-02', fromTemplate: 't1' });
+    expect(store.get(notePath('shopping-2026-11-02'))!['body']).toBe('An old try\n');
+  });
+
+  it('keeps an older list when there is no template to start a new one from', async () => {
+    kitchenOn();
+    put('g1', old, { periodStart: '2026-10-26' });
+    kitchenOn({ groceryList: 'g1' });
+    recipe('dal', 'Dal', ['1 cup lentils']);
+    const planned = await ticking().planMeal({ date: '2026-11-02', slot: '[[Dal]]' });
+    expect(planned.grocery).toMatchObject({ list: 'g1', added: 1 });
+    expect(read('g1')).toMatchObject({ archived: false, periodStart: '2026-10-26' });
+    expect(notes()).not.toContain('shopping-2026-11-02');
+  });
+});
+
+describe('import_recipe (#128)', () => {
+  const URL_ = 'https://www.seriouseats.com/hasselback-potato-gratin';
+
+  it('refuses while Kitchen is off, and a link that is not http(s), writing nothing', async () => {
+    const t = ticking();
+    await expect(t.importRecipe({ url: URL_ })).rejects.toThrow(/Kitchen is switched off/);
+    kitchenOn();
+    for (const url of ['ftp://example.com/x', 'seriouseats.com/x', 'https:// spaced'])
+      await expect(t.importRecipe({ url })).rejects.toThrow('url must be an http or https link');
+    expect(notes()).toEqual([]);
+  });
+
+  it('asks for the import as the app does, never reading the page itself', async () => {
+    kitchenOn();
+    const fetchRecipe = vi.fn<(url: string) => Promise<ImportedRecipe>>();
+    const t = new NotesTools(fakeDb(store), UID, () => T, undefined, fetchRecipe, testKeyFor);
+    const asked = await t.importRecipe({ url: `  ${URL_}  ` });
+    expect(asked).toMatchObject({
+      title: 'Recipe from seriouseats.com',
+      importState: 'requested',
+      next: expect.stringContaining('Do not read the page yourself'),
+    });
+    expect(fetchRecipe).not.toHaveBeenCalled();
+    expect(read(asked.id)).toMatchObject({
+      kind: 'recipe',
+      body: recipeSkeleton(),
+      title: 'Recipe from seriouseats.com',
+      titleSource: 'user',
+      source: { url: URL_ },
+      importState: 'requested',
+      updatedBy: 'claude',
+      agent: 'Claude',
+      archived: false,
+    });
+    expect(summaries()).toEqual(['Asked to import a recipe from seriouseats.com']);
+    // A second from the same site takes the next free placeholder name.
+    expect((await t.importRecipe({ url: `${URL_}-2` })).title).toBe(
+      'Recipe from seriouseats.com (2)',
+    );
+  });
+
+  it('refuses while a sealed recipe’s name cannot be read: it may be the placeholder', async () => {
+    kitchenOn();
+    const other = newDataKey();
+    put('r1', sealText(other, aadFor(UID, 'r1', 'body'), 'x'), {
+      kind: 'recipe',
+      title: sealText(other, aadFor(UID, 'r1', 'title'), 'Recipe from seriouseats.com'),
+      titleSource: 'user',
+    });
+    await expect(ticking().importRecipe({ url: URL_ })).rejects.toThrow(
+      /importing a recipe is refused for now: a sealed concept or recipe cannot be opened here/,
+    );
+    expect(notes()).toEqual(['r1']);
+  });
+});
+
+describe('a ToolError, not a crash', () => {
+  it('is what plan_meal throws for what Claude got wrong', async () => {
+    kitchenOn();
+    await expect(ticking().planMeal({ date: '2026-13-40', slot: 'out' })).rejects.toBeInstanceOf(
+      ToolError,
+    );
+  });
+});
