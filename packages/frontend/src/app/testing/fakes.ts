@@ -17,19 +17,14 @@ import {
 import type { User } from 'firebase/auth';
 import { RunsService } from '../agent/runs.service';
 import { FIREBASE, type FirebaseHandles } from '../firebase';
+import type { Query } from '../data/db';
 import { type FakeDb, isServerTime, provideFakeDb } from './fake-db';
 import { KeysService } from '../keys/keys.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { ModulesService } from '../modules/modules.service';
 import { NOW, TIME_ZONE } from '../platform/platform';
 import { type PushState, PushService } from '../push/push.service';
-import {
-  ITEMS_API,
-  type ItemRecord,
-  type ItemsApi,
-  type Shelf,
-  type ShelfPart,
-} from '../reader/items.service';
+import { ITEMS_API, type ItemRecord, type ItemsApi } from '../reader/items.service';
 import type {
   ConnectionInfo,
   DownloadProgress,
@@ -487,134 +482,27 @@ export class FakeSettingsApi implements SettingsApi {
 }
 
 /**
- * A stand-in Firestore seam for ItemsService (#162); `push` is one
- * shelf's snapshot, by its shelf, or `shelf:part` for a module's own
- * (#248).
+ * The articles the server holds, heard by ItemsService's listeners
+ * (#349, sixth change): a `held` FakeDb answers every listener on the
+ * items now, each by its own query (the shelves, each show's newest,
+ * the queue), and once heard, each later call replaces them, as the
+ * old fake's push did shelf by shelf. With `query`, only the listeners
+ * with that query are answered.
  */
+export function serveItems(
+  db: FakeDb,
+  docs: { id: string; data: Record<string, unknown> }[],
+  at: { query?: Query; uid?: string } = {},
+): void {
+  const uid = at.uid ?? 'u1';
+  db.load(paths.feedItems(uid), docs);
+  db.serve(paths.feedItems(uid), { query: at.query });
+}
+
+/** A stand-in for ItemsService's callables (#162); its items are FakeDb's. */
 export class FakeItemsApi implements ItemsApi {
-  private readonly nexts = new Map<
-    string,
-    (docs: { id: string; data: Record<string, unknown> }[], fromCache: boolean) => void
-  >();
-  /** The shelf listeners stopped, by key (#248). */
-  readonly stopped: string[] = [];
-  listen = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      shelf: Shelf,
-      next: (docs: { id: string; data: Record<string, unknown> }[], fromCache: boolean) => void,
-      _error: (err: unknown) => void,
-      part?: ShelfPart,
-    ) => {
-      const key = part ? `${shelf}:${part}` : shelf;
-      this.nexts.set(key, next);
-      return () => {
-        this.nexts.delete(key);
-        this.stopped.push(key);
-      };
-    },
-  );
-  /** The shelf listeners running now, by key (#248). */
-  listening(): string[] {
-    return [...this.nexts.keys()];
-  }
-  private stampNext?: (stamped: boolean, fromCache: boolean) => void;
-  listenStamp = vi.fn(
-    (_db: unknown, _path: string, next: (stamped: boolean, fromCache: boolean) => void) => {
-      this.stampNext = next;
-      return vi.fn();
-    },
-  );
-  /** The server's note on the Reader (#248), as its listener hears it. */
-  pushStamp(stamped: boolean, fromCache = false): void {
-    this.stampNext?.(stamped, fromCache);
-  }
   stampFeedItems = vi.fn(async () => ({ done: false, more: false }));
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge?: boolean) =>
-    Promise.resolve(),
-  );
-  setMany = vi.fn((_db: unknown, _writes: { path: string; data: Record<string, unknown> }[]) =>
-    Promise.resolve(),
-  );
-  serverTime = () => 'SERVER_TIME';
-  timestamp = (ms: number) => `TIME:${ms}`;
-  clear = () => 'CLEAR';
   fetchArticle = vi.fn(async (_itemId: string) => ({ state: 'done' }));
-  private readonly ones = new Map<string, (data: Record<string, unknown> | undefined) => void>();
-  readonly stopOne = vi.fn();
-  /** One show's episodes listener per feed (#245), and its stop. */
-  private readonly feeds = new Map<
-    string,
-    (docs: { id: string; data: Record<string, unknown> }[]) => void
-  >();
-  readonly stopFeed = vi.fn();
-  /** Show older episodes (#246): the page answered, by default none. */
-  pageFeed = vi.fn(
-    async (
-      _db: unknown,
-      _path: string,
-      _feedId: string,
-      _before: number,
-      _count: number,
-    ): Promise<{ id: string; data: Record<string, unknown> }[]> => [],
-  );
-  listenFeed = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      feedId: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.feeds.set(feedId, next);
-      return () => {
-        this.feeds.delete(feedId);
-        this.stopFeed(feedId);
-      };
-    },
-  );
-
-  /** The listening queue's listener (#249), once started. */
-  private queueNext?: (docs: { id: string; data: Record<string, unknown> }[]) => void;
-  listenQueue = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.queueNext = next;
-      return vi.fn();
-    },
-  );
-
-  /** The queued items, for the `listenQueue` listener (#249). */
-  pushQueue(docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.queueNext?.(docs);
-  }
-
-  /** A show's newest episodes, for its `listenFeed` listener (#245). */
-  pushFeed(feedId: string, docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.feeds.get(feedId)?.(docs);
-  }
-  listenOne = vi.fn(
-    (_db: unknown, path: string, next: (data: Record<string, unknown> | undefined) => void) => {
-      this.ones.set(path, next);
-      return this.stopOne;
-    },
-  );
-
-  push(
-    shelf: Shelf | `${Shelf}:${ShelfPart}`,
-    docs: { id: string; data: Record<string, unknown> }[],
-    fromCache = false,
-  ): void {
-    this.nexts.get(shelf)?.(docs, fromCache);
-  }
-
-  /** One article's document, for a listener `listenOne` started (#175). */
-  pushOne(path: string, data: Record<string, unknown> | undefined): void {
-    this.ones.get(path)?.(data);
-  }
 }
 
 /** A stand-in for the player's audio element (#179): set fields, then `emit` its events. */

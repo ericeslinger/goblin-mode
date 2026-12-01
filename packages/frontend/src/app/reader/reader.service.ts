@@ -729,8 +729,9 @@ export class ReaderService {
    * A Move shown at once, its write handed back unsent (#251), so the
    * caller can send it in one batch with other writes: Move to the
    * Reader takes the show's episodes off the queue with it. A merge,
-   * with `DB`'s sentinels (`deleteField`, `serverTime`), which are the
-   * SDK's, as the items' writes use. Undefined when signed out.
+   * with `DB`'s sentinels (`deleteField`, `serverTime`), for
+   * ItemsService's `DB.commit` (#349, sixth change). Undefined when
+   * signed out.
    */
   kindWrite(
     id: string,

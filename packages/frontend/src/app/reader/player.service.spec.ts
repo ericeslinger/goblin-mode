@@ -16,9 +16,11 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  aServerTime,
   serveFeeds,
+  serveItems,
 } from '../testing/fakes';
-import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { DELETED, FakeDb, fakeStamp, provideFakeDb } from '../testing/fake-db';
 import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API, DownloadsService, episodePath } from './downloads.service';
@@ -105,19 +107,21 @@ function setup(storage = memoryStorage()) {
   ]);
   /** The writes of the listening position, in order. */
   const progress = () =>
-    api.set.mock.calls
-      .filter((c) => 'position' in c[2])
-      .map((c) => ({ path: c[1], ...c[2] }) as Record<string, unknown>);
+    db.set.mock.calls
+      .filter((c) => 'position' in c[1])
+      .map((c) => ({ path: c[0], ...c[1] }) as Record<string, unknown>);
+  /** The episodes the server holds, heard (#349, sixth change). */
+  const push = (docs: DocData[]) => serveItems(db, docs);
   const downloads = TestBed.inject(DownloadsService);
-  return { items, player, api, audio, made, storage, progress, downloads, downloadsApi };
+  return { items, player, db, push, audio, made, storage, progress, downloads, downloadsApi };
 }
 
 describe('PlayerService (#179)', () => {
   it('makes no audio until something plays, then plays from the kept place at the kept speed', () => {
-    const { items, player, api, audio, made, storage } = setup(
+    const { items, player, push, audio, made, storage } = setup(
       memoryStorage({ 'goblin.player.rate': '1.5' }),
     );
-    api.push('unread', [episode('e1', { position: 754, playedAt: stamp(NOW_MS - 1000) })]);
+    push([episode('e1', { position: 754, playedAt: stamp(NOW_MS - 1000) })]);
     player.load(items.find('e1')!, { autoplay: false });
     expect(made).not.toHaveBeenCalled();
     expect(player.current()).toBe('e1');
@@ -139,8 +143,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('writes the place every 15 s of play, on pause and on seek, and never reads it', () => {
-    const { items, player, api, audio, progress } = setup();
-    api.push('unread', [episode('e1')]);
+    const { items, player, push, audio, progress } = setup();
+    push([episode('e1')]);
     player.load(items.find('e1')!, { autoplay: true });
     audio.meta(2530);
     audio.tick(5);
@@ -151,9 +155,9 @@ describe('PlayerService (#179)', () => {
       {
         path: 'users/u1/feedItems/e1',
         position: 15.2,
-        playedAt: `TIME:${NOW_MS}`,
+        playedAt: fakeStamp(NOW_MS),
         played: false,
-        updatedAt: 'SERVER_TIME',
+        updatedAt: aServerTime,
       },
     ]);
     audio.tick(20);
@@ -171,8 +175,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('marks an episode heard to the end played and read, its place at the end', () => {
-    const { items, player, api, audio, progress } = setup();
-    api.push('unread', [episode('e1')]);
+    const { items, player, db, push, audio, progress } = setup();
+    push([episode('e1')]);
     player.load(items.find('e1')!, { autoplay: true });
     audio.meta(3);
     audio.tick(1);
@@ -182,62 +186,65 @@ describe('PlayerService (#179)', () => {
     expect(writes[0]).toEqual({
       path: 'users/u1/feedItems/e1',
       position: 3,
-      playedAt: `TIME:${NOW_MS}`,
-      updatedAt: 'SERVER_TIME',
+      playedAt: fakeStamp(NOW_MS),
+      updatedAt: aServerTime,
     });
     // The marks in a merge of their own, without playedAt (#190).
-    const marks = api.set.mock.calls.filter((c) => !('position' in c[2]) && 'played' in c[2]);
-    expect(marks.map((c) => c[2])).toEqual([
-      { played: true, read: true, readAt: 'SERVER_TIME', updatedAt: 'SERVER_TIME' },
+    const marks = db.set.mock.calls.filter((c) => !('position' in c[1]) && 'played' in c[1]);
+    expect(marks.map((c) => c[1])).toEqual([
+      { played: true, read: true, readAt: aServerTime, updatedAt: aServerTime },
     ]);
     expect(items.find('e1')?.read).toBe(true);
     expect(player.playing()).toBe(false);
   });
 
   it('offers another device’s newer place, never jumping to it, and not its own echo', () => {
-    const { items, player, api, audio } = setup();
-    api.push('unread', [episode('e1', { position: 100, playedAt: stamp(NOW_MS - 60_000) })]);
+    const { items, player, db, push, audio } = setup();
+    push([episode('e1', { position: 100, playedAt: stamp(NOW_MS - 60_000) })]);
     player.load(items.find('e1')!, { autoplay: true });
     audio.meta(2530);
     audio.tick(116);
-    // The echo of this device's write: the place it wrote.
-    api.push('unread', [episode('e1', { position: 116, playedAt: stamp(NOW_MS) })]);
+    // The echo of this device's write, heard as it is written: the place it wrote.
+    expect(db.server.get('users/u1/feedItems/e1')).toMatchObject({
+      position: 116,
+      playedAt: fakeStamp(NOW_MS),
+    });
     TestBed.tick();
     expect(player.offer()).toBeUndefined();
     // An older write from elsewhere is not offered either.
-    api.push('unread', [episode('e1', { position: 300, playedAt: stamp(NOW_MS - 1) })]);
+    push([episode('e1', { position: 300, playedAt: stamp(NOW_MS - 1) })]);
     TestBed.tick();
     expect(player.offer()).toBeUndefined();
     // Another device, newer: offered, and the player stays where it is.
-    api.push('unread', [episode('e1', { position: 754, playedAt: stamp(NOW_MS + 5000) })]);
+    push([episode('e1', { position: 754, playedAt: stamp(NOW_MS + 5000) })]);
     TestBed.tick();
     expect(player.offer()).toBe(754);
     expect(audio.currentTime).toBe(116);
     expect(player.position()).toBe(116);
     player.takeOffer();
     expect(audio.currentTime).toBe(754);
-    api.push('unread', [episode('e1', { position: 754, playedAt: stamp(NOW_MS + 6000) })]);
+    push([episode('e1', { position: 754, playedAt: stamp(NOW_MS + 6000) })]);
     TestBed.tick();
     expect(player.offer()).toBeUndefined();
   });
 
   it('does not take a write made earlier elsewhere but synced later as the newer', () => {
-    const { items, player, api, audio, progress } = setup();
-    api.push('unread', [episode('e1', { position: 100, playedAt: stamp(NOW_MS - 60_000) })]);
+    const { items, player, push, audio, progress } = setup();
+    push([episode('e1', { position: 100, playedAt: stamp(NOW_MS - 60_000) })]);
     player.load(items.find('e1')!, { autoplay: true });
     audio.meta(2530);
     // This device keeps 116 at t2, its own clock.
     audio.tick(116);
-    expect(progress().at(-1)).toMatchObject({ position: 116, playedAt: `TIME:${NOW_MS}` });
+    expect(progress().at(-1)).toMatchObject({ position: 116, playedAt: fakeStamp(NOW_MS) });
     // Another device's place, kept offline at t1 < t2, reaches the
     // store a minute later: its playedAt is still t1, so it is older
     // and not offered (stamped at the sync, it would have been).
     clock = NOW_MS + 60_000;
-    api.push('unread', [episode('e1', { position: 600, playedAt: stamp(NOW_MS - 30_000) })]);
+    push([episode('e1', { position: 600, playedAt: stamp(NOW_MS - 30_000) })]);
     TestBed.tick();
     expect(player.offer()).toBeUndefined();
     // A place written there after t2 is the newer one, and offered.
-    api.push('unread', [episode('e1', { position: 754, playedAt: stamp(NOW_MS + 30_000) })]);
+    push([episode('e1', { position: 754, playedAt: stamp(NOW_MS + 30_000) })]);
     TestBed.tick();
     expect(player.offer()).toBe(754);
     expect(player.position()).toBe(116);
@@ -254,9 +261,9 @@ describe('PlayerService (#179)', () => {
 
   it('finds the remembered episode after a reload, paused at its place; stop puts it down', () => {
     const storage = memoryStorage({ 'goblin.player.current': 'e1' });
-    const { player, api, audio, made, progress } = setup(storage);
+    const { player, push, audio, made, progress } = setup(storage);
     expect(player.current()).toBeUndefined();
-    api.push('unread', [episode('e1', { position: 42, playedAt: stamp(NOW_MS) })]);
+    push([episode('e1', { position: 42, playedAt: stamp(NOW_MS) })]);
     TestBed.tick();
     expect(player.current()).toBe('e1');
     expect(player.position()).toBe(42);
@@ -273,8 +280,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('keeps the place of the episode it puts down for another', () => {
-    const { items, player, api, audio, progress } = setup();
-    api.push('unread', [episode('e1'), episode('e2', { position: 9 })]);
+    const { items, player, push, audio, progress } = setup();
+    push([episode('e1'), episode('e2', { position: 9 })]);
     player.load(items.find('e1')!, { autoplay: true });
     audio.meta(2530);
     audio.tick(8);
@@ -285,8 +292,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('plays a downloaded episode from the proxy’s link, which the service worker answers (#180)', async () => {
-    const { items, player, api, audio, downloads } = setup();
-    api.push('unread', [episode('e1'), episode('e2')]);
+    const { items, player, push, audio, downloads } = setup();
+    push([episode('e1'), episode('e2')]);
     await vi.waitFor(() => expect(downloads.loaded()).toBe(true));
     expect(await downloads.download(items.find('e1')!)).toBeUndefined();
     player.load(items.find('e1')!, { autoplay: true });
@@ -296,8 +303,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('falls back to the enclosure’s link, once, when the proxy’s fails (review on #192)', async () => {
-    const { items, player, api, audio, downloads } = setup();
-    api.push('unread', [episode('e1')]);
+    const { items, player, push, audio, downloads } = setup();
+    push([episode('e1')]);
     await vi.waitFor(() => expect(downloads.loaded()).toBe(true));
     await downloads.download(items.find('e1')!);
     player.load(items.find('e1')!, { autoplay: true });
@@ -318,8 +325,8 @@ describe('PlayerService (#179)', () => {
   });
 
   it('forgets a download whose cached file is gone when the proxy’s link fails', async () => {
-    const { items, player, api, audio, downloads, downloadsApi } = setup();
-    api.push('unread', [episode('e1')]);
+    const { items, player, push, audio, downloads, downloadsApi } = setup();
+    push([episode('e1')]);
     await vi.waitFor(() => expect(downloads.loaded()).toBe(true));
     await downloads.download(items.find('e1')!);
     downloadsApi.cache.stored.clear();
@@ -331,21 +338,20 @@ describe('PlayerService (#179)', () => {
 
   describe('playing through the queue (#249)', () => {
     it('takes the ended one off the queue and starts the first up next, on the same element', () => {
-      const { items, player, api, audio, made } = setup();
+      const { items, player, db, push, audio, made } = setup();
       const queued = [
         episode('e1', { queue: 1 }),
         episode('e2', { queue: 2, position: 40 }),
         episode('e3', { queue: 3 }),
       ];
-      api.push('unread', queued);
-      api.pushQueue(queued);
+      push(queued);
       player.load(items.find('e1')!, { autoplay: true });
       audio.meta(3);
       audio.end();
       expect(items.queue().map((i) => i.id)).toEqual(['e2', 'e3']);
-      const heard = api.set.mock.calls.find((c) => c[2]['played'] === true)!;
-      expect(heard[1]).toBe('users/u1/feedItems/e1');
-      expect(heard[2]).toMatchObject({ queue: 'CLEAR' });
+      const heard = db.set.mock.calls.find((c) => c[1]['played'] === true)!;
+      expect(heard[0]).toBe('users/u1/feedItems/e1');
+      expect(heard[1]).toMatchObject({ queue: DELETED });
       // The next one, by the tap's own path: its kept place, playing.
       expect(player.current()).toBe('e2');
       expect(player.playing()).toBe(true);
@@ -355,9 +361,8 @@ describe('PlayerService (#179)', () => {
     });
 
     it('starts the queue’s first after an episode that was not in it', () => {
-      const { items, player, api, audio } = setup();
-      api.push('unread', [episode('e1'), episode('e2', { queue: 5 })]);
-      api.pushQueue([episode('e2', { queue: 5 })]);
+      const { items, player, push, audio } = setup();
+      push([episode('e1'), episode('e2', { queue: 5 })]);
       player.load(items.find('e1')!, { autoplay: true });
       audio.meta(3);
       audio.end();
@@ -367,22 +372,20 @@ describe('PlayerService (#179)', () => {
     });
 
     it('stays on the ended one when the queue is empty, and leaves the queue on close', () => {
-      const { items, player, api, audio } = setup();
-      api.push('unread', [episode('e1', { queue: 1 }), episode('e2')]);
-      api.pushQueue([episode('e1', { queue: 1 })]);
+      const { items, player, db, push, audio } = setup();
+      push([episode('e1', { queue: 1 }), episode('e2')]);
       player.load(items.find('e1')!, { autoplay: true });
       audio.meta(3);
       audio.end();
       expect(player.current()).toBe('e1');
       expect(player.playing()).toBe(false);
       expect(items.queue()).toEqual([]);
-      // Closing the player leaves the queue alone.
-      api.push('unread', [episode('e1', { played: true }), episode('e2', { queue: 1 })]);
-      api.pushQueue([episode('e2', { queue: 1 })]);
+      // Closing the player leaves the queue alone; e2 queued elsewhere.
+      push([episode('e1', { played: true }), episode('e2', { queue: 1 })]);
       player.load(items.find('e2')!, { autoplay: true });
       player.stop();
       expect(items.queue().map((i) => i.id)).toEqual(['e2']);
-      expect(api.set.mock.calls.at(-1)![2]).not.toHaveProperty('queue');
+      expect(db.set.mock.calls.at(-1)![1]).not.toHaveProperty('queue');
     });
   });
 });

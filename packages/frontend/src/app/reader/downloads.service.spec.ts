@@ -15,6 +15,7 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  serveItems,
 } from '../testing/fakes';
 import { FakeDb, provideFakeDb } from '../testing/fake-db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
@@ -60,6 +61,8 @@ function memoryStorage(): Storage {
 
 async function setup(seed?: (api: FakeDownloadsApi) => Promise<void>) {
   const api = new FakeItemsApi();
+  // Held: the feeds are never heard here, as before; the items when a spec serves them.
+  const db = new FakeDb({ held: true });
   const downloadsApi = new FakeDownloadsApi();
   await seed?.(downloadsApi);
   const modules = new FakeModules();
@@ -73,8 +76,7 @@ async function setup(seed?: (api: FakeDownloadsApi) => Promise<void>) {
       { provide: ITEMS_API, useValue: api },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: ReadingService, useValue: { save: vi.fn() } },
-      // Held: the feeds are never heard here, as before.
-      ...provideFakeDb(new FakeDb({ held: true })),
+      ...provideFakeDb(db),
       { provide: READER_API, useValue: new FakeReaderApi() },
       { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
       { provide: ModulesService, useValue: modules },
@@ -97,13 +99,15 @@ async function setup(seed?: (api: FakeDownloadsApi) => Promise<void>) {
     TestBed.tick();
     await downloads.settled();
   };
-  return { api, downloadsApi, items, downloads, prefs, presence, online, getIdToken, settle };
+  /** The episodes the server holds, heard (#349, sixth change). */
+  const push = (docs: { id: string; data: Record<string, unknown> }[]) => serveItems(db, docs);
+  return { api, push, downloadsApi, items, downloads, prefs, presence, online, getIdToken, settle };
 }
 
 describe('DownloadsService (#180)', () => {
   it('downloads by hand through the proxy with the ID token, and plays it from there', async () => {
-    const { api, downloadsApi, items, downloads } = await setup();
-    api.push('unread', [episode('e1', 1)]);
+    const { push, downloadsApi, items, downloads } = await setup();
+    push([episode('e1', 1)]);
     const it = items.find('e1')!;
     expect(downloads.source(it)).toBe(link('e1'));
     expect(await downloads.download(it)).toBeUndefined();
@@ -165,8 +169,8 @@ describe('DownloadsService (#180)', () => {
     expect(onWifi({ saveData: false })).toBe(true);
     expect(onWifi({ type: 'cellular' })).toBe(false);
     expect(onWifi({ saveData: true })).toBe(false);
-    const { api, downloadsApi, items, downloads, prefs, online } = await setup();
-    api.push('unread', [episode('e1', 1)]);
+    const { push, downloadsApi, items, downloads, prefs, online } = await setup();
+    push([episode('e1', 1)]);
     downloadsApi.conn = { type: 'cellular' };
     expect(prefs.wifiOnly()).toBe(true);
     online.set(false);
@@ -178,9 +182,9 @@ describe('DownloadsService (#180)', () => {
   });
 
   it('makes room under the cap by hand, the oldest first, never the episode in hand', async () => {
-    const { api, downloadsApi, items, downloads, prefs, presence } = await setup();
+    const { push, downloadsApi, items, downloads, prefs, presence } = await setup();
     prefs.setCap(250);
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e3', 1)]);
+    push([episode('e1', 3), episode('e2', 2), episode('e3', 1)]);
     // The fake states these sizes; the bytes sent are few.
     downloadsApi.sizes = { [link('e1')]: 100 * MB, [link('e2')]: 100 * MB, [link('e3')]: 100 * MB };
     downloadsApi.fetch.mockImplementation(async (url: string) => {
@@ -207,14 +211,14 @@ describe('DownloadsService (#180)', () => {
   });
 
   it('lets the oldest go when the cap is lowered', async () => {
-    const { api, downloadsApi, items, downloads, prefs } = await setup();
+    const { push, downloadsApi, items, downloads, prefs } = await setup();
     downloadsApi.fetch.mockImplementation(
       async () =>
         new Response(new Uint8Array(10), {
           headers: { 'content-type': 'audio/mpeg', 'content-length': String(150 * MB) },
         }),
     );
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e3', 1)]);
+    push([episode('e1', 3), episode('e2', 2), episode('e3', 1)]);
     for (const id of ['e1', 'e2', 'e3']) await downloads.download(items.find(id)!);
     expect(downloads.total()).toBe(450 * MB);
     prefs.setCap(250);
@@ -223,8 +227,8 @@ describe('DownloadsService (#180)', () => {
   });
 
   it('keeps a podcast’s newest N downloaded as episodes arrive, letting the older ones go', async () => {
-    const { api, downloadsApi, items, downloads, prefs, settle } = await setup();
-    api.push('unread', [episode('e1', 3), episode('e2', 2)]);
+    const { push, downloadsApi, items, downloads, prefs, settle } = await setup();
+    push([episode('e1', 3), episode('e2', 2)]);
     await settle();
     expect(downloadsApi.fetch).not.toHaveBeenCalled();
     // By hand, kept whatever the N.
@@ -236,31 +240,34 @@ describe('DownloadsService (#180)', () => {
       ['e1', false],
     ]);
     // A new episode: it comes, the older automatic one goes.
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e3', 0)]);
+    push([episode('e1', 3), episode('e2', 2), episode('e3', 0)]);
     await settle();
     expect(downloads.list().map((r) => r.id)).toEqual(['e3', 'e1']);
     // Played ones are not wanted.
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e3', 0, { played: true })]);
+    push([episode('e1', 3), episode('e2', 2), episode('e3', 0, { played: true })]);
     await settle();
     expect(downloads.list().map((r) => r.id)).toEqual(['e2', 'e1']);
     // An automatic download whose item is not at hand yet stays.
-    api.push('unread', [episode('e1', 3)]);
+    push([episode('e1', 3)]);
     await settle();
     expect(downloads.list().map((r) => r.id)).toEqual(['e2', 'e1']);
     // Not on Wi-Fi: nothing new starts on its own, until Wi-Fi only is off.
     downloadsApi.conn = { type: 'cellular' };
     prefs.setKeep('pod', 2);
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e4', 0)]);
+    push([episode('e1', 3), episode('e2', 2), episode('e4', 0)]);
     await settle();
     expect(downloads.has('e4')).toBe(false);
+    // Turning it off starts nothing by itself: the next change heard
+    // does (#349, sixth change: a snapshot that changes nothing is
+    // never heard, so the fake's same list again no longer stands in).
     prefs.setWifiOnly(false);
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e4', 0)]);
+    push([episode('e1', 3, { title: 'Episode e1, retitled' }), episode('e2', 2), episode('e4', 0)]);
     await settle();
     expect(downloads.has('e4')).toBe(true);
   });
 
   it('downloads automatically only into the room under the cap', async () => {
-    const { api, downloadsApi, items, downloads, prefs, settle } = await setup();
+    const { push, downloadsApi, items, downloads, prefs, settle } = await setup();
     prefs.setCap(250);
     downloadsApi.fetch.mockImplementation(
       async () =>
@@ -268,21 +275,21 @@ describe('DownloadsService (#180)', () => {
           headers: { 'content-type': 'audio/mpeg', 'content-length': String(100 * MB) },
         }),
     );
-    api.push('unread', [episode('e1', 3), episode('e2', 2)]);
+    push([episode('e1', 3), episode('e2', 2)]);
     await downloads.download(items.find('e1')!);
     await downloads.download(items.find('e2')!);
     prefs.setKeep('pod', 3);
-    api.push('unread', [episode('e1', 3), episode('e2', 2), episode('e3', 1), episode('e4', 0)]);
+    push([episode('e1', 3), episode('e2', 2), episode('e3', 1), episode('e4', 0)]);
     await settle();
     // e4 did not fit, so it is not there, and nothing by hand went.
     expect(downloads.list().map((r) => r.id)).toEqual(['e2', 'e1']);
   });
 
   it('counts a file that states no size, and shows sizes plainly', async () => {
-    const { api, downloadsApi, items, downloads } = await setup();
+    const { push, downloadsApi, items, downloads } = await setup();
     downloadsApi.stateLength = false;
     downloadsApi.sizes = { [link('e1')]: 4321 };
-    api.push('unread', [episode('e1', 1)]);
+    push([episode('e1', 1)]);
     await downloads.download(items.find('e1')!);
     expect(downloads.total()).toBe(4321);
     expect(size(4321)).toBe('4 KB');

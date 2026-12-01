@@ -337,6 +337,25 @@ describe('FakeDb listeners', () => {
     expect(l.ids()).toEqual(['a']);
   });
 
+  it('serve(path, { query }) answers only the listeners with that query there (#349, sixth change)', () => {
+    const db = new FakeDb({ held: true });
+    const byN = listen(db, C, { orderBy: ['n'] });
+    const all = listen(db, C);
+    db.put(`${C}/a`, { n: 1 });
+    db.put(`${C}/z`, {});
+    db.serve(C, { query: { orderBy: ['n'] } });
+    expect(byN.ids()).toEqual(['a']);
+    expect(byN.last().meta.fromCache).toBe(false);
+    expect(all.heard).toEqual([]);
+    // Answered, it hears what changes; the other still hears nothing.
+    db.put(`${C}/b`, { n: 0 });
+    expect(byN.ids()).toEqual(['b', 'a']);
+    expect(all.heard).toEqual([]);
+    db.serve(C);
+    expect(all.ids()).toEqual(['a', 'b', 'z']);
+    expect(byN.heard.length).toBe(2);
+  });
+
   it('emit hands a canned snapshot to the listeners on a path, and the query when given', () => {
     const db = new FakeDb();
     const byN = listen(db, C, { orderBy: ['n'] });

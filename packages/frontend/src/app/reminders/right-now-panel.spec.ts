@@ -1,10 +1,9 @@
-import { reminderDoc, serveFeeds } from '../testing/fakes';
+import { reminderDoc, serveFeeds, serveItems } from '../testing/fakes';
 import { RightNowPanel } from './right-now-panel';
 import { TestBed } from '@angular/core/testing';
 import { ModulesService } from '../modules/modules.service';
 import { PodcastsSeen } from '../podcasts/podcasts-seen';
-import { ITEMS_API } from '../reader/items.service';
-import type { FakeItemsApi, FakeModules, FakeSettingsApi } from '../testing/fakes';
+import type { FakeModules, FakeSettingsApi } from '../testing/fakes';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { HOUR, NOW, buttonNamed, renderWithReminders } from '../testing/reminders';
 
@@ -78,7 +77,6 @@ describe('RightNowPanel', () => {
     await push([reminderDoc('a', { text: 'call the bank', dueAt: NOW - HOUR })]);
     const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
     const settings = TestBed.inject(SETTINGS_API) as unknown as FakeSettingsApi;
-    const items = TestBed.inject(ITEMS_API) as unknown as FakeItemsApi;
     const item = (id: string, feedId: string, hoursAgo: number, more = {}) => ({
       id,
       data: {
@@ -119,8 +117,7 @@ describe('RightNowPanel', () => {
       updatedAt: 1,
     });
     await fixture.whenStable();
-    items.pushFeed('p1', [episode('e1', 1), episode('e2', 2)]);
-    items.push('unread', [
+    serveItems(db, [
       item('a1', 'a', 1),
       item('a2', 'a', 2),
       item('b1', 'b', 1),

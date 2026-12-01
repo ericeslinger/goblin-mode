@@ -20,6 +20,7 @@ import {
   FakeSettingsApi,
   fakeFirebase,
   serveFeeds,
+  serveItems,
 } from '../testing/fakes';
 import { FakeDb, provideFakeDb } from '../testing/fake-db';
 import type { DocData } from '../data/db';
@@ -204,7 +205,7 @@ describe('ReaderPanes (#289)', () => {
       { id: 'f2', data: { url: 'https://b.test/f', title: 'Dice', folders: ['Games'] } },
     ]);
     settings.push({ folderOrder: [], images: true, readOnScroll: false, updatedAt: 1 });
-    api.push('unread', [item('a', 1), item('b', 2), item('c', 3), item('g', 4, 'f2')]);
+    serveItems(db, [item('a', 1), item('b', 2), item('c', 3), item('g', 4, 'f2')]);
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(url, ReaderPanes);
     const el = () => harness.routeNativeElement as HTMLElement;
