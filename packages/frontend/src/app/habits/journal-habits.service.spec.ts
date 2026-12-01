@@ -8,16 +8,17 @@ import { NotesService } from '../notes/notes.service';
 import type { NoteRecord } from '../notes/notes.service';
 import { RemindersService } from '../reminders/reminders.service';
 import {
-  FakeHabitsApi,
   type FakeModules,
   FakeNotes,
   habitDoc,
+  habitLogData,
+  habitsServer,
   noteRecord,
   reminderDoc,
   remindersTestProviders,
 } from '../testing/fakes';
 import { FakeDb } from '../testing/fake-db';
-import { HABITS_API, HabitsService } from './habits.service';
+import { HabitsService } from './habits.service';
 import {
   JOURNAL_OFFER_DISMISSED_KEY,
   JournalHabitsService,
@@ -65,15 +66,15 @@ const journalReminders = (noteId = 'feel') => [
 ];
 
 function setup({ on = true, notes = [journal()] as NoteRecord[] } = {}) {
-  const db = new FakeDb();
-  const habitsApi = new FakeHabitsApi();
+  // Held: the server answers a listener only when a spec says so.
+  const db = new FakeDb({ held: true, now: () => NOW });
+  const server = habitsServer(db);
   const fakeNotes = new FakeNotes();
   fakeNotes.signIn(notes);
   const auth = signal<User | null | undefined>({ uid: 'u1' } as User);
   TestBed.configureTestingModule({
     providers: [
       ...remindersTestProviders(db, () => NOW),
-      { provide: HABITS_API, useValue: habitsApi },
       { provide: AuthService, useValue: { user: auth } },
       { provide: NotesService, useValue: fakeNotes },
     ],
@@ -86,13 +87,16 @@ function setup({ on = true, notes = [journal()] as NoteRecord[] } = {}) {
   TestBed.tick();
   return {
     db,
-    habitsApi,
+    server,
     remindersService: TestBed.inject(RemindersService),
     habits,
     journals,
     modules,
     auth,
-    /** A snapshot of the reminders, as given; the store is bypassed, so deletes do not echo. */
+    /**
+     * A snapshot of the reminders, as given; the store is bypassed, so
+     * deletes do not echo.
+     */
     reminders(docs: ReturnType<typeof reminderDoc>[]) {
       db.emit('users/u1/reminders', docs);
       TestBed.tick();
@@ -103,10 +107,10 @@ function setup({ on = true, notes = [journal()] as NoteRecord[] } = {}) {
       logs: Record<string, Record<string, { state: 'done' | 'skipped' }>> = {},
       { heard = true } = {},
     ) {
-      habitsApi.pushHabits(docs);
+      server.habits(docs);
       TestBed.tick();
       if (!heard) return;
-      for (const id of habitsApi.logs.keys()) habitsApi.pushLog(id, logs[id]);
+      server.allLogs(logs);
       TestBed.tick();
     },
   };
@@ -121,23 +125,45 @@ async function settle() {
 type Calls = { mock: { calls: unknown[][]; invocationCallOrder: number[] } };
 
 /**
- * What the move wrote, in order: plain sets, habits made only if absent
- * (`create`), days marked only if empty (`mark`), and deletes.
+ * What the move asked to write, in order: plain sets, habits made only
+ * if absent (`create`) and days marked only if empty (`mark`), both
+ * transactions (`setIf`), and deletes.
  */
 function writes(r: ReturnType<typeof setup>) {
-  const of = (kind: string, fn: Calls, path: number, data: number) =>
+  const of = (kind: (path: string) => string, fn: Calls, data: number) =>
     fn.mock.calls.map((c, i) => ({
       order: fn.mock.invocationCallOrder[i],
-      what: `${kind} ${String(c[path]).replace('users/u1/', '')}`,
+      what: `${kind(String(c[0]))} ${String(c[0]).replace('users/u1/', '')}`,
       data: c[data] as Record<string, unknown> | undefined,
     }));
   return [
-    ...of('set', r.habitsApi.set, 1, 2),
-    ...of('create', r.habitsApi.createIfAbsent, 1, 2),
-    ...of('mark', r.habitsApi.setDayIfEmpty, 1, 3),
-    ...of('drop', r.db.delete, 0, -1),
+    ...of(() => 'set', r.db.set, 1),
+    ...of((path) => (path.includes('/habitLogs/') ? 'mark' : 'create'), r.db.setIf, 2),
+    ...of(() => 'drop', r.db.delete, -1),
   ].sort((a, b) => a.order - b.order);
 }
+
+/**
+ * Holds the transactions asked for until the returned call, as each
+ * waits on the server's round trip; then they run as FakeDb runs them,
+ * and so do those after.
+ */
+function roundTrips(db: FakeDb): () => void {
+  const waiting: (() => void)[] = [];
+  const run = db.setIf.getMockImplementation()!;
+  db.setIf.mockImplementation(
+    (...args) =>
+      new Promise((resolve, reject) => waiting.push(() => run(...args).then(resolve, reject))),
+  );
+  return () => {
+    db.setIf.mockImplementation(run);
+    for (const go of waiting.splice(0)) go();
+  };
+}
+
+/** The transactions of one kind the move asked for. */
+const asked = (r: ReturnType<typeof setup>, kind: 'create' | 'mark') =>
+  writes(r).filter((w) => w.what.startsWith(`${kind} `));
 
 /** The derived habit of a journal reminder, as the move makes it. */
 const movedHabit = (id: string, name: string, time: string) =>
@@ -252,14 +278,23 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
     r.reminders(journalReminders());
     r.habitDocs([]);
     const offer = r.journals.offers()[0];
+    const answer = roundTrips(r.db);
     void r.journals.accept(offer);
     // Being made: the offer says so and takes no second press.
     expect(r.journals.offers()[0].moving).toBe(true);
+    // No delete before the habits are heard.
+    TestBed.tick();
+    expect(r.db.delete).not.toHaveBeenCalled();
+    answer();
     await settle();
+    // Made, and heard back at once as the server has them: the two
+    // reminders not done today go; breakfast waits for its day's log.
     expect(writes(r).map((w) => w.what)).toEqual([
       'create habits/journal-rb',
       'create habits/journal-rl',
       'create habits/journal-rd',
+      'drop reminders/rl',
+      'drop reminders/rd',
     ]);
     expect(writes(r)[0].data).toMatchObject({
       name: 'Feelings journal: breakfast',
@@ -275,25 +310,27 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
     // Gone from the offer at once, made only once if pressed again.
     expect(r.journals.offers()).toEqual([]);
     await r.journals.accept(offer);
-    expect(r.habitsApi.createIfAbsent).toHaveBeenCalledTimes(3);
-    // No plain write, and no delete before the habits are heard.
-    expect(r.habitsApi.set).not.toHaveBeenCalled();
-    expect(r.db.delete).not.toHaveBeenCalled();
-    r.habitDocs(movedHabits(), {});
+    expect(asked(r, 'create')).toHaveLength(3);
+    // No plain write; breakfast still a reminder until its day is heard.
+    expect(r.db.set).not.toHaveBeenCalled();
+    expect(r.db.delete).toHaveBeenCalledTimes(2);
+    r.server.allLogs();
     await settle();
-    const done = writes(r).slice(3);
+    const done = writes(r).slice(5);
     expect(done.map((w) => w.what)).toEqual([
-      'drop reminders/rl',
-      'drop reminders/rd',
       'mark habitLogs/journal-rb_2026-10',
       'drop reminders/rb',
     ]);
-    expect(r.habitsApi.setDayIfEmpty.mock.calls[0][2]).toBe('06');
-    expect(done[2].data).toMatchObject({
+    expect(done[0].data).toMatchObject({
       habit: 'journal-rb',
       month: '2026-10',
       days: { '06': { state: 'done' } },
     });
+    // The mark is made only while the server holds nothing for the 6th.
+    const empty = r.db.setIf.mock.calls.at(-1)![1];
+    expect(empty(undefined)).toBe(true);
+    expect(empty(habitLogData({ '05': { state: 'done' } }))).toBe(true);
+    expect(empty(habitLogData({ '06': { state: 'skipped' } }))).toBe(false);
     // No Undo is offered for the move's own mark.
     expect(r.habits.undoable()).toBeNull();
   });
@@ -305,7 +342,9 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
     await r.journals.accept(r.journals.offers()[0]);
     r.habitDocs(movedHabits(), { 'journal-rb_2026-10': { '06': { state: 'done' } } });
     await settle();
-    r.habitDocs(movedHabits(), { 'journal-rb_2026-10': { '06': { state: 'done' } } });
+    expect(r.db.delete).toHaveBeenCalledTimes(3);
+    // Heard again, a fresh snapshot of the same habits: no second delete.
+    r.db.emit('users/u1/habits', movedHabits());
     await settle();
     expect(r.db.delete).toHaveBeenCalledTimes(3);
     expect(r.habits.toDo().map((h) => h.name)).toEqual([
@@ -336,7 +375,7 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
       'Your feelings journal has one reminder. Make it a habit?',
     );
     // Nothing logged for days not done.
-    expect(r.habitsApi.set).not.toHaveBeenCalled();
+    expect(r.db.set).not.toHaveBeenCalled();
   });
 
   it('cut short before the done mark: once the day is heard, it is marked only if the server holds nothing, then the delete', async () => {
@@ -346,7 +385,7 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
     await settle();
     // The day's log not heard yet: nothing is marked or deleted.
     expect(writes(r)).toEqual([]);
-    for (const id of r.habitsApi.logs.keys()) r.habitsApi.pushLog(id, undefined);
+    r.server.allLogs();
     await settle();
     expect(writes(r).map((w) => w.what)).toEqual([
       'mark habitLogs/journal-rb_2026-10',
@@ -380,7 +419,7 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
       u1: ['feel'],
     });
     expect(r.db.delete).not.toHaveBeenCalled();
-    expect(r.habitsApi.set).not.toHaveBeenCalled();
+    expect(r.db.set).not.toHaveBeenCalled();
     // A reload remembers it.
     TestBed.resetTestingModule();
     const again = setup();
@@ -432,7 +471,7 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
       await expect(
         r.habits.addIfAbsent({ id: 'journal-x', name: 'z'.repeat(HABIT_NAME_MAX + 1) }),
       ).rejects.toThrow();
-      expect(r.habitsApi.createIfAbsent).not.toHaveBeenCalled();
+      expect(r.db.setIf).not.toHaveBeenCalled();
     });
 
     it('drops nothing he set: a tagged or snoozed reminder keeps its journal from the offer', () => {
@@ -483,61 +522,71 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
       r.reminders(journalReminders());
       r.habitDocs([]);
       // Accepted on another device and renamed there; this one has not heard.
-      r.habitsApi.createIfAbsent.mockResolvedValue(false);
+      const there = movedHabits().map((h) => ({
+        ...h,
+        data: { ...h.data, name: `${h.data['name']}, renamed` },
+      }));
+      for (const h of there) r.db.server.set(`users/u1/habits/${h.id}`, h.data);
       await r.journals.accept(r.journals.offers()[0]);
-      expect(r.habitsApi.createIfAbsent).toHaveBeenCalledTimes(3);
-      expect(r.habitsApi.set).not.toHaveBeenCalled();
+      expect(asked(r, 'create')).toHaveLength(3);
+      expect(r.db.set).not.toHaveBeenCalled();
       expect(r.journals.offers()).toEqual([]);
       expect(r.db.delete).not.toHaveBeenCalled();
+      for (const h of there) expect(r.db.server.get(`users/u1/habits/${h.id}`)).toEqual(h.data);
     });
 
     it('never rewrites a day the server holds: the mark is not made, the reminder goes', async () => {
       const r = setup();
       r.reminders(journalReminders());
-      // Logged on another device with its entry; this device's log not heard.
-      r.habitsApi.setDayIfEmpty.mockResolvedValue(false);
-      r.habitDocs([movedHabit('rb', 'Feelings journal: breakfast', '08:00')], {});
+      // Logged on another device with its entry; this device has not
+      // heard it, its cache answering that the day holds nothing.
+      const log = 'users/u1/habitLogs/journal-rb_2026-10';
+      const there = habitLogData({ '06': { state: 'done', noteId: 'entry1' } })!;
+      r.db.server.set(log, there);
+      r.habitDocs([movedHabit('rb', 'Feelings journal: breakfast', '08:00')], {}, { heard: false });
+      r.db.emit(log, undefined, { fromCache: true });
       await settle();
-      expect(r.habitsApi.set).not.toHaveBeenCalled();
+      expect(r.db.set).not.toHaveBeenCalled();
       expect(writes(r).map((w) => w.what)).toEqual([
         'mark habitLogs/journal-rb_2026-10',
         'drop reminders/rb',
       ]);
+      expect(r.db.server.get(log)).toEqual(there);
     });
 
     it('offline, an accept writes nothing, deletes nothing and says so', async () => {
       const r = setup();
       r.reminders(journalReminders());
       r.habitDocs([]);
-      r.habitsApi.createIfAbsent.mockRejectedValue(new Error('offline'));
+      r.db.offline();
       await r.journals.accept(r.journals.offers()[0]);
       const [offer] = r.journals.offers();
       expect(offer.reminders).toHaveLength(3);
       expect(offer.failed).toBe(true);
       expect(offer.moving).toBe(false);
-      expect(r.habitsApi.set).not.toHaveBeenCalled();
+      expect(r.db.set).not.toHaveBeenCalled();
       expect(r.db.delete).not.toHaveBeenCalled();
       // A mark that cannot reach the server keeps the reminder too.
-      r.habitsApi.setDayIfEmpty.mockRejectedValue(new Error('offline'));
       r.habitDocs([movedHabit('rb', 'Feelings journal: breakfast', '08:00')], {});
       await settle();
-      expect(r.habitsApi.setDayIfEmpty).toHaveBeenCalledTimes(1);
+      expect(asked(r, 'mark')).toHaveLength(1);
       expect(r.db.delete).not.toHaveBeenCalled();
     });
 
     it('tries a failed mark again when the connection returns (review of #333)', async () => {
       const r = setup();
       r.reminders(journalReminders());
-      r.habitsApi.setDayIfEmpty.mockRejectedValueOnce(new Error('offline'));
+      r.db.offline();
       r.habitDocs([movedHabit('rb', 'Feelings journal: breakfast', '08:00')], {});
       await settle();
-      expect(r.habitsApi.setDayIfEmpty).toHaveBeenCalledTimes(1);
+      expect(asked(r, 'mark')).toHaveLength(1);
       expect(r.db.delete).not.toHaveBeenCalled();
       // Back online: the same mark again, then the reminder goes.
+      r.db.online();
       globalThis.dispatchEvent(new Event('online'));
       TestBed.tick();
       await settle();
-      expect(r.habitsApi.setDayIfEmpty).toHaveBeenCalledTimes(2);
+      expect(asked(r, 'mark')).toHaveLength(2);
       expect(writes(r).map((w) => w.what)).toEqual([
         'mark habitLogs/journal-rb_2026-10',
         'mark habitLogs/journal-rb_2026-10',
@@ -548,24 +597,23 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
     it('does nothing for a gardener no longer signed in (review of #333)', async () => {
       const r = setup();
       r.reminders(journalReminders());
-      let finish!: (v: boolean) => void;
-      r.habitsApi.setDayIfEmpty.mockReturnValueOnce(new Promise((done) => (finish = done)));
+      const answer = roundTrips(r.db);
       r.habitDocs([movedHabit('rb', 'Feelings journal: breakfast', '08:00')], {});
-      expect(r.habitsApi.setDayIfEmpty).toHaveBeenCalledTimes(1);
+      expect(asked(r, 'mark')).toHaveLength(1);
       // Signed out and in as another before the mark came back: his
       // reminder is not deleted under the new gardener.
       r.auth.set(null);
       TestBed.tick();
       r.auth.set({ uid: 'u2' } as User);
       TestBed.tick();
-      finish(true);
+      answer();
       await settle();
       expect(r.db.delete).not.toHaveBeenCalled();
       // Nor is a mark asked for one gardener written once another is in.
       await expect(r.habits.markDoneIfEmpty('journal-rb', '2026-10-06', 'u1')).rejects.toThrow(
         /someone else/,
       );
-      expect(r.habitsApi.setDayIfEmpty).toHaveBeenCalledTimes(1);
+      expect(asked(r, 'mark')).toHaveLength(1);
     });
 
     it('a delete that could not be sent is sent again on the next pass', () => {
@@ -626,7 +674,7 @@ describe('A feelings journal’s reminders made habits (#324 step 7)', () => {
           "a reminder's push opened the entry itself.",
       );
       expect(text).not.toContain('Not moved yet');
-      r.habitsApi.createIfAbsent.mockRejectedValue(new Error('offline'));
+      r.db.offline();
       await r.journals.accept(r.journals.offers()[0]);
       fixture.detectChanges();
       expect((fixture.nativeElement as HTMLElement).textContent).toContain(

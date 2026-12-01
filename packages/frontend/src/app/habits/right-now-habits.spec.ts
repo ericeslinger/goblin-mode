@@ -1,9 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { ModulesService } from '../modules/modules.service';
 import { RightNow } from '../reminders/right-now';
-import { type FakeHabitsApi, type FakeModules, habitDoc, reminderDoc } from '../testing/fakes';
+import { type FakeModules, habitDoc, habitsServer, reminderDoc } from '../testing/fakes';
+import { DELETED, FakeDb } from '../testing/fake-db';
 import { HOUR, NOW, buttonNamed, renderWithReminders } from '../testing/reminders';
-import { HABITS_API, HabitsService } from './habits.service';
+import { HabitsService } from './habits.service';
 import { newDataKey, openHabitAnswer } from '@mossgoblin/schema';
 import { NoteKeyService } from '../notes/note-key.service';
 import type { FakeNoteKeys } from '../testing/fakes';
@@ -11,23 +12,25 @@ import type { FakeNoteKeys } from '../testing/fakes';
 const DAY = 24 * HOUR;
 
 async function render({ on = true } = {}) {
-  const r = await renderWithReminders(RightNow);
+  // Held: the server answers a listener only when a spec says so.
+  const r = await renderWithReminders(RightNow, undefined, new FakeDb({ held: true }));
   const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
   if (on) modules.set('habits', true);
   await r.fixture.whenStable();
-  const api = TestBed.inject(HABITS_API) as FakeHabitsApi;
+  const server = habitsServer(r.db);
   return {
     ...r,
     modules,
-    api,
+    server,
     habitsService: TestBed.inject(HabitsService),
+    /** The habits heard, then every log listened to as given, else empty. */
     async habits(
       docs: ReturnType<typeof habitDoc>[],
       logs: Record<string, Record<string, { state: 'done' | 'skipped' }>> = {},
     ) {
-      api.pushHabits(docs);
+      server.habits(docs);
       await r.fixture.whenStable();
-      for (const id of api.logs.keys()) api.pushLog(id, logs[id]);
+      server.allLogs(logs);
       await r.fixture.whenStable();
     },
   };
@@ -57,7 +60,7 @@ describe('Right Now’s Habits (#324)', () => {
     const r = await render({ on: false });
     await r.push([]);
     expect(section(r.el)).toBeNull();
-    expect(r.api.listenHabits).not.toHaveBeenCalled();
+    expect(r.db.listeners('users/u1/habits')).toEqual([]);
     expect(r.el.textContent).toContain('Nothing to tend.');
   });
 
@@ -68,10 +71,8 @@ describe('Right Now’s Habits (#324)', () => {
     expect(r.el.textContent).not.toContain('Nothing to tend.');
     buttonNamed(r.el, 'Done: Floss')!.click();
     await r.fixture.whenStable();
-    expect(r.api.set.mock.lastCall![1]).toBe('users/u1/habitLogs/floss_2026-10');
-    // The cache hands the write back at once.
-    r.api.pushLog('floss_2026-10', { '06': { state: 'done' } });
-    await r.fixture.whenStable();
+    expect(r.db.set.mock.lastCall![0]).toBe('users/u1/habitLogs/floss_2026-10');
+    // The cache handed the write back at once.
     expect(rows(r.el)).toEqual(['Run']);
     expect(section(r.el)!.querySelector('.settled')?.textContent).toBe('Done today: Floss');
     const status = section(r.el)!.querySelector('[role="status"]')!;
@@ -81,7 +82,7 @@ describe('Right Now’s Habits (#324)', () => {
     expect(status.textContent).toContain('Run: skipped');
     buttonNamed(r.el, 'Undo')!.click();
     await r.fixture.whenStable();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '06': 'DELETE' } });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '06': DELETED } });
   });
 
   it('offers yesterday quietly, on a habit that could have been logged then', async () => {
@@ -101,7 +102,7 @@ describe('Right Now’s Habits (#324)', () => {
     expect(yesterday).toEqual(['Yesterday? Mark Floss done yesterday']);
     buttonNamed(r.el, 'Yesterday? Mark Floss done yesterday')!.click();
     await r.fixture.whenStable();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '05': { state: 'done' } } });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '05': { state: 'done' } } });
     expect(section(r.el)!.querySelector('[role="status"]')?.textContent).toContain(
       'Floss: done yesterday',
     );
@@ -113,8 +114,6 @@ describe('Right Now’s Habits (#324)', () => {
     await r.habits([habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })]);
     buttonNamed(r.el, 'Done: Floss')!.focus();
     buttonNamed(r.el, 'Done: Floss')!.click();
-    await r.fixture.whenStable();
-    r.api.pushLog('floss_2026-10', { '06': { state: 'done' } });
     await r.fixture.whenStable();
     expect(buttonNamed(r.el, 'Done: Floss')).toBeUndefined();
     expect(document.activeElement).toBe(buttonNamed(r.el, 'Undo'));
@@ -144,33 +143,34 @@ describe('Right Now’s Habits (#324)', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const r = await render();
     await r.push([]);
-    await r.habits([habitDoc('floss', { name: 'Floss' })]);
+    await r.habits([habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })]);
     const alert = () => section(r.el)!.querySelector<HTMLElement>('[role="alert"]')!;
     expect(alert().textContent?.trim()).toBe('');
-    r.api.set.mockReturnValueOnce(
-      Promise.reject(Object.assign(new Error('denied'), { code: 'permission-denied' })),
-    );
+    // The rules refuse the next write to each day's log, and take the ones after.
+    const refused = new Set(['users/u1/habitLogs/floss_2026-10', 'users/u1/habitLogs/run_2026-10']);
+    r.db.refuse((w) => refused.delete(w.path));
     buttonNamed(r.el, 'Done: Floss')!.click();
     await r.fixture.whenStable();
     // Refused, the tick is gone, and its Undo with it.
     expect(alert().textContent).toContain('Floss could not be saved for today.');
     expect(section(r.el)!.querySelector('[role="status"]')?.textContent?.trim()).toBe('');
-    expect(rows(r.el)).toEqual(['Floss']);
-    const sent = r.api.set.mock.lastCall;
+    expect(rows(r.el)).toEqual(['Floss', 'Run']);
+    const sent = r.db.set.mock.lastCall;
     buttonNamed(r.el, 'Try again: Floss')!.click();
     await r.fixture.whenStable();
-    expect(r.api.set).toHaveBeenCalledTimes(2);
-    expect(r.api.set.mock.lastCall).toEqual(sent);
+    expect(r.db.set).toHaveBeenCalledTimes(2);
+    expect(r.db.set.mock.lastCall).toEqual(sent);
     expect(alert().textContent?.trim()).toBe('');
+    // Saved this time, and heard back.
+    expect(rows(r.el)).toEqual(['Run']);
 
-    r.api.set.mockReturnValueOnce(Promise.reject(new Error('denied')));
-    buttonNamed(r.el, 'Skip: Floss')!.click();
+    buttonNamed(r.el, 'Skip: Run')!.click();
     await r.fixture.whenStable();
-    expect(alert().textContent).toContain('Floss could not be saved for today.');
-    buttonNamed(r.el, 'Dismiss: Floss')!.click();
+    expect(alert().textContent).toContain('Run could not be saved for today.');
+    buttonNamed(r.el, 'Dismiss: Run')!.click();
     await r.fixture.whenStable();
     expect(alert().textContent?.trim()).toBe('');
-    expect(r.api.set).toHaveBeenCalledTimes(3);
+    expect(r.db.set).toHaveBeenCalledTimes(3);
   });
 
   it('lists a habit of twice a week each day until met, with its count (2026-11-23)', async () => {
@@ -184,13 +184,12 @@ describe('Right Now’s Habits (#324)', () => {
     // Yesterday counts as a day of its own, so it is offered.
     expect(buttonNamed(r.el, 'Yesterday? Mark Pottery done yesterday')).toBeDefined();
     buttonNamed(r.el, 'Done: Pottery')!.click();
-    r.api.pushLog('pots_2026-10', { '06': { state: 'done' } });
     await r.fixture.whenStable();
     // Done today: not offered again today, its week still open.
     expect(rows(r.el)).toEqual([]);
     expect(section(r.el)!.querySelector('.settled')?.textContent).toBe('Done today: Pottery');
-    // Logged yesterday too: 2 of 2, still settled today.
-    r.api.pushLog('pots_2026-10', { '05': { state: 'done' }, '06': { state: 'done' } });
+    // Logged yesterday too, on another device: 2 of 2, still settled today.
+    r.server.log('pots_2026-10', { '05': { state: 'done' }, '06': { state: 'done' } });
     await r.fixture.whenStable();
     expect(section(r.el)!.querySelector('.settled')?.textContent).toBe('Done today: Pottery');
   });
@@ -220,7 +219,6 @@ describe('Right Now’s Habits (#324)', () => {
     expect(section(r.el)!.querySelector('li .when')?.textContent).toBe('Every Tuesday · 19:00');
     expect(section(r.el)!.querySelector('[aria-label^="Yesterday?"]')).toBeNull();
     buttonNamed(r.el, 'Done: Bins')!.click();
-    r.api.pushLog('bins_2026-10', { '06': { state: 'done' } });
     await r.fixture.whenStable();
     expect(rows(r.el)).toEqual([]);
     expect(section(r.el)!.querySelector('.settled')?.textContent).toBe('Done today: Bins');
@@ -246,9 +244,7 @@ describe('Right Now’s Habits (#324)', () => {
     expect(section(r.el)!.textContent).not.toContain('Bins');
 
     buttonNamed(r.el, 'Done: Pots')!.click();
-    r.api.pushLog('pots_2026-10', { '06': { state: 'done' } });
     buttonNamed(r.el, 'Skip: Rent')!.click();
-    r.api.pushLog('rent_2026-10', { '06': { state: 'skipped' } });
     await r.fixture.whenStable();
     expect(rows(r.el)).toEqual([]);
     expect(section(r.el)!.querySelector('.settled')?.textContent).toBe(
@@ -268,14 +264,14 @@ describe('Right Now’s Habits (#324)', () => {
       ]);
       buttonNamed(r.el, 'Done: Mood')!.click();
       await r.fixture.whenStable();
-      expect(r.api.set).not.toHaveBeenCalled();
+      expect(r.db.set).not.toHaveBeenCalled();
       const group = section(r.el)!.querySelector<HTMLElement>(
         '[aria-label="Mood today: choose one"]',
       )!;
       expect(document.activeElement?.textContent?.trim()).toBe('calm');
       buttonNamed(group, 'low')!.click();
       await r.fixture.whenStable();
-      const [, path, data] = r.api.set.mock.lastCall!;
+      const [path, data] = r.db.set.mock.lastCall!;
       expect(path).toBe('users/u1/habitLogs/mood_2026-10');
       const answer = (data as { days: Record<string, { answer: string }> }).days['06'].answer;
       expect(answer).not.toContain('low');
@@ -295,7 +291,7 @@ describe('Right Now’s Habits (#324)', () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await r.fixture.whenStable();
       expect(section(r.el)!.querySelector('input[type="text"]')).toBeNull();
-      expect(r.api.set).not.toHaveBeenCalled();
+      expect(r.db.set).not.toHaveBeenCalled();
       buttonNamed(r.el, 'Done: Walk')!.click();
       await r.fixture.whenStable();
       const again = section(r.el)!.querySelector<HTMLInputElement>('input[type="text"]')!;
@@ -303,8 +299,8 @@ describe('Right Now’s Habits (#324)', () => {
       again.dispatchEvent(new Event('input'));
       buttonNamed(section(r.el)!, 'Done')!.click();
       await r.fixture.whenStable();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '06': { state: 'done' } } });
-      expect(JSON.stringify(r.api.set.mock.lastCall![2])).not.toContain('river');
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '06': { state: 'done' } } });
+      expect(JSON.stringify(r.db.set.mock.lastCall![1])).not.toContain('river');
     });
 
     it('gives the focus back to Yesterday? when its ask is put away (review of #332)', async () => {
@@ -330,7 +326,7 @@ describe('Right Now’s Habits (#324)', () => {
         .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await r.fixture.whenStable();
       expect(document.activeElement).toBe(buttonNamed(r.el, 'Done: Walk'));
-      expect(r.api.set).not.toHaveBeenCalled();
+      expect(r.db.set).not.toHaveBeenCalled();
     });
 
     it('opens a note habit’s entry on its tick, and leaves Skip a plain skip', async () => {
@@ -347,8 +343,8 @@ describe('Right Now’s Habits (#324)', () => {
         '2026-10-06',
       );
       buttonNamed(r.el, 'Skip: Mood')!.click();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({
-        days: { '06': { state: 'skipped', answer: 'DELETE', noteId: 'DELETE' } },
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({
+        days: { '06': { state: 'skipped', answer: DELETED, noteId: DELETED } },
       });
     });
   });

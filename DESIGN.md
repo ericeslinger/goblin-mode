@@ -875,6 +875,19 @@ first production caller of `setIf`. Until then `HABITS_API` and
 with `FakeDb`, as canned snapshots (`emit`) where a delete must not
 come back.
 
+**Habits on the seam (#349, fourth change, 2026-12-01).** `HABITS_API`
+and `FakeHabitsApi` are gone. HabitsService listens to the habits and
+to each month log without estimated times and writes with `set`, as
+before. It is the first production caller of `setIf`: a habit is made
+only if absent (`absent`), and a day marked only if its log holds
+nothing for it (merged); both still need the server and reject
+offline. Its specs use a `held` `FakeDb` through `habitsServer`
+(`app/testing/fakes.ts`), so a spec says when the habits and each log
+are heard, and once heard every write comes back, as the cache gives
+it. `FakeDb.serve` takes a path, to answer one listener; a range
+filter passes over a stored map or array only, and an operand it
+cannot order still throws (review of #353).
+
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
 decorator (#224), through which theme, modules, keys, the assistant,

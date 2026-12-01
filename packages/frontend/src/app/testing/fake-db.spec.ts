@@ -322,6 +322,21 @@ describe('FakeDb listeners', () => {
     expect(l.ids()).toEqual(['a']);
   });
 
+  it('serve(path) answers only the listeners on that path', () => {
+    const db = new FakeDb({ held: true });
+    const l = listen(db, C);
+    const one = listenOne(db, `${C}/a`);
+    db.put(`${C}/a`, { n: 1 });
+    db.serve(`/${C}/a`);
+    expect(one.map((h) => h.data)).toEqual([{ n: 1 }]);
+    expect(l.heard).toEqual([]);
+    // Answered, it hears what changes as ever.
+    db.put(`${C}/a`, { n: 2 });
+    expect(one.map((h) => h.data)).toEqual([{ n: 1 }, { n: 2 }]);
+    db.serve(C);
+    expect(l.ids()).toEqual(['a']);
+  });
+
   it('emit hands a canned snapshot to the listeners on a path, and the query when given', () => {
     const db = new FakeDb();
     const byN = listen(db, C, { orderBy: ['n'] });
@@ -408,6 +423,20 @@ describe('FakeDb listeners', () => {
       () => undefined,
     );
     expect(heard[heard.length - 1]).toEqual(['a']);
+  });
+
+  it('a range filter on an operand it cannot order still throws (review of #353)', async () => {
+    const db = new FakeDb();
+    db.put('users/u1/feeds/a', { at: 5 });
+    db.put('users/u1/feeds/b', { at: { nested: 1 } });
+    await expect(
+      db.getDocs('users/u1/feeds', { where: [['at', '<=', { nested: 9 }]] }),
+    ).rejects.toMatchObject({ code: 'unimplemented' });
+    // A spec's stand-in time, a plain object with toMillis, is no map:
+    // it is compared, not passed over.
+    db.put('users/u1/feeds/c', { at: { seconds: 0, nanoseconds: 3e6, toMillis: () => 3 } });
+    const docs = await db.getDocs('users/u1/feeds', { where: [['at', '<=', fakeStamp(4)]] });
+    expect(docs.map((d) => d.id)).toEqual(['c']);
   });
 
   it('setIf refuses a note path however it is spelled, as the other writes do', async () => {

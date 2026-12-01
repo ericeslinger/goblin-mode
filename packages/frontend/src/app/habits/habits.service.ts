@@ -1,7 +1,6 @@
 import {
   DestroyRef,
   Injectable,
-  InjectionToken,
   Injector,
   computed,
   effect,
@@ -53,18 +52,8 @@ import {
   sealHabitAnswer,
   zonedDay,
 } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  Timestamp,
-  collection,
-  deleteField,
-  doc,
-  onSnapshot,
-  runTransaction,
-  setDoc,
-} from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type Data, absent } from '../data/db';
 import { ModulesService } from '../modules/modules.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { LocalStore } from '../platform/local-store';
@@ -259,76 +248,17 @@ interface About {
   kind: 'log' | 'add' | 'change';
 }
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
-export interface HabitsApi {
-  /** Every habit, archived ones too (their history stays visible). */
-  listenHabits(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  /** One month log, by its derived id; undefined while it does not exist. */
-  listenLog(
-    db: Firestore,
-    path: string,
-    next: (data: Record<string, unknown> | undefined) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  set(db: Firestore, path: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
-  /**
-   * Writes `data` only if no document is there, in a transaction, so it
-   * never replaces one another device made or changed; needs the
-   * server (review of #333, 2026-11-22). False when one was there.
-   */
-  createIfAbsent(db: Firestore, path: string, data: Record<string, unknown>): Promise<boolean>;
-  /**
-   * Merges `data` into a month log only if its day `key` holds nothing
-   * there, in a transaction; needs the server. False when it held an
-   * entry, which is left as it is.
-   */
-  setDayIfEmpty(
-    db: Firestore,
-    path: string,
-    key: string,
-    data: Record<string, unknown>,
-  ): Promise<boolean>;
-  /** Marks a field for removal in a merged write. */
-  remove(): unknown;
-  timestamp(ms: number): unknown;
+/**
+ * Whether a month log holds nothing for its day `key`, as read on the
+ * server: `markDoneIfEmpty`'s test, so a day logged elsewhere is left as
+ * it is.
+ */
+function dayEmpty(key: string): (log: Data | undefined) => boolean {
+  return (log) => {
+    const days = log?.['days'];
+    return !(days && typeof days === 'object' && key in days);
+  };
 }
-
-export const HABITS_API = new InjectionToken<HabitsApi>('habits-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listenHabits: (db, path, next, error) =>
-      onSnapshot(
-        collection(db, path),
-        (snap) => next(snap.docs.map((d) => ({ id: d.id, data: d.data() }))),
-        error,
-      ),
-    listenLog: (db, path, next, error) =>
-      onSnapshot(doc(db, path), (snap) => next(snap.exists() ? snap.data() : undefined), error),
-    set: (db, path, data, merge) => setDoc(doc(db, path), data, { merge }),
-    createIfAbsent: (db, path, data) =>
-      runTransaction(db, async (tx) => {
-        const ref = doc(db, path);
-        if ((await tx.get(ref)).exists()) return false;
-        tx.set(ref, data);
-        return true;
-      }),
-    setDayIfEmpty: (db, path, key, data) =>
-      runTransaction(db, async (tx) => {
-        const ref = doc(db, path);
-        const days = (await tx.get(ref)).data()?.['days'];
-        if (days && typeof days === 'object' && key in days) return false;
-        tx.set(ref, data, { merge: true });
-        return true;
-      }),
-    remove: () => deleteField(),
-    timestamp: (ms) => Timestamp.fromMillis(ms),
-  }),
-});
 
 /** A new habit from the add form: a name, how often, and a time of day if any. */
 export interface NewHabit {
@@ -518,8 +448,7 @@ interface Waiting {
  */
 @Injectable({ providedIn: 'root' })
 export class HabitsService {
-  private readonly fb = inject(FIREBASE);
-  private readonly api = inject(HABITS_API);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly modules = inject(ModulesService);
   private readonly random = inject(RANDOM_BYTES);
@@ -859,7 +788,7 @@ export class HabitsService {
     if (!made || made.id !== input.id || made.name !== input.name.trim()) {
       return Promise.reject(new Error('not a habit'));
     }
-    return this.api.createIfAbsent(this.fb.db, paths.habit(uid, made.id), made.data);
+    return this.db.setIf(paths.habit(uid, made.id), absent, made.data);
   }
 
   /** A new habit's id, name and document, as `add` writes it. */
@@ -887,8 +816,8 @@ export class HabitsService {
       ...answer,
       nudge: !!input.nudge && time !== undefined,
       archived: false,
-      createdAt: this.api.timestamp(now),
-      updatedAt: this.api.timestamp(now),
+      createdAt: this.db.timestamp(now),
+      updatedAt: this.db.timestamp(now),
       createdBy: 'user',
     };
     if (time !== undefined) data['time'] = time;
@@ -909,7 +838,7 @@ export class HabitsService {
   setTime(id: string, time: string | undefined, nudge = false): void {
     if (time !== undefined && !TIME.test(time)) return;
     this.update(id, {
-      time: time ?? this.api.remove(),
+      time: time ?? this.db.deleteField(),
       tz: this.tz,
       nudge: time !== undefined && nudge,
     });
@@ -942,8 +871,8 @@ export class HabitsService {
     const day = storedWeekday(schedule, times, weekday);
     this.update(id, {
       schedule,
-      times: target ?? this.api.remove(),
-      weekday: day ?? this.api.remove(),
+      times: target ?? this.db.deleteField(),
+      weekday: day ?? this.db.deleteField(),
     });
   }
 
@@ -959,8 +888,8 @@ export class HabitsService {
     if (!fields) return;
     this.update(id, {
       answer: fields.answer,
-      choices: fields.choices ?? this.api.remove(),
-      template: fields.template ?? this.api.remove(),
+      choices: fields.choices ?? this.db.deleteField(),
+      template: fields.template ?? this.db.deleteField(),
     });
   }
 
@@ -1043,9 +972,9 @@ export class HabitsService {
     this.dropDraft(habit.id, day);
     const entry: Record<string, unknown> = {
       state,
-      at: this.api.timestamp(at),
-      answer: this.api.remove(),
-      noteId: this.api.remove(),
+      at: this.db.timestamp(at),
+      answer: this.db.deleteField(),
+      noteId: this.db.deleteField(),
     };
     const kind: HabitAnswerKind = habit.answer === 'choice' ? 'choice' : 'text';
     const max = kind === 'choice' ? HABIT_CHOICE_MAX : HABIT_TEXT_MAX;
@@ -1242,12 +1171,17 @@ export class HabitsService {
     if (!canLogHabitDay(day, this.today())) return Promise.resolve(false);
     const month = habitMonth(day);
     const key = habitDayKey(day);
-    return this.api.setDayIfEmpty(this.fb.db, paths.habitLog(uid, habitLogId(habit, month)), key, {
-      habit,
-      month,
-      days: { [key]: { state: 'done', at: this.api.timestamp(this.now()) } },
-      updatedAt: this.api.timestamp(this.now()),
-    });
+    return this.db.setIf(
+      paths.habitLog(uid, habitLogId(habit, month)),
+      dayEmpty(key),
+      {
+        habit,
+        month,
+        days: { [key]: { state: 'done', at: this.db.timestamp(this.now()) } },
+        updatedAt: this.db.timestamp(this.now()),
+      },
+      { merge: true },
+    );
   }
 
   /** Clears a day's check-in, the day as `dayOf` makes it. */
@@ -1287,8 +1221,8 @@ export class HabitsService {
       return;
     }
     const restored: Record<string, unknown> = {
-      answer: this.api.remove(),
-      noteId: this.api.remove(),
+      answer: this.db.deleteField(),
+      noteId: this.db.deleteField(),
       ...last.before,
     };
     this.writeDay(last.habit, last.day, restored);
@@ -1353,8 +1287,8 @@ export class HabitsService {
       data: {
         habit,
         month,
-        days: { [habitDayKey(day)]: entry ?? this.api.remove() },
-        updatedAt: this.api.timestamp(this.now()),
+        days: { [habitDayKey(day)]: entry ?? this.db.deleteField() },
+        updatedAt: this.db.timestamp(this.now()),
       },
       merge: true,
       about: { key: `log:${habit}:${day}`, habit, day, name: this.nameOf(habit), kind: 'log' },
@@ -1364,7 +1298,7 @@ export class HabitsService {
   private update(id: string, change: Record<string, unknown>): void {
     this.write({
       path: (uid) => paths.habit(uid, id),
-      data: { ...change, updatedAt: this.api.timestamp(this.now()) },
+      data: { ...change, updatedAt: this.db.timestamp(this.now()) },
       merge: true,
       about: { key: `habit:${id}`, habit: id, name: this.nameOf(id), kind: 'change' },
     });
@@ -1391,7 +1325,7 @@ export class HabitsService {
    */
   private send(uid: string, w: Waiting): void {
     const key = w.about.key;
-    this.api.set(this.fb.db, w.path(uid), w.data, w.merge).then(
+    this.db.set(w.path(uid), w.data, { merge: w.merge }).then(
       () => {
         if (this.auth.user()?.uid === uid) this.dismiss(key);
       },
@@ -1428,9 +1362,10 @@ export class HabitsService {
     this.lost.set([]);
     this.noting.clear();
     if (!uid) return;
-    this.stopHabits = this.api.listenHabits(
-      this.fb.db,
+    this.stopHabits = this.db.listenDocs(
       paths.habits(uid),
+      {},
+      {},
       (docs) => {
         this.habits.set(
           docs.flatMap((d) => {
@@ -1465,9 +1400,9 @@ export class HabitsService {
       if (this.listening.has(id)) continue;
       this.listening.set(
         id,
-        this.api.listenLog(
-          this.fb.db,
+        this.db.listenDoc(
           paths.habitLog(uid, id),
+          {},
           (data) => this.logs.update((l) => ({ ...l, [id]: readDays(data, id.slice(-7)) })),
           (err) => console.error('habit log listener', err),
         ),

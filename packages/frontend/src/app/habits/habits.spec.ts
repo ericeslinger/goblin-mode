@@ -1,13 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { ModulesService } from '../modules/modules.service';
-import { type FakeHabitsApi, type FakeModules, habitDoc } from '../testing/fakes';
+import { type FakeModules, type HabitDay, habitDoc, habitsServer } from '../testing/fakes';
+import { DELETED, FakeDb } from '../testing/fake-db';
 import { HOUR, NOW, buttonNamed, renderWithReminders } from '../testing/reminders';
 import { habitsConfig } from '@mossgoblin/schema';
 import { PushService } from '../push/push.service';
 import type { FakePush } from '../testing/fakes';
 import { dayState, habitWhen, nudgeHint, ordinal, periodLine, streakLine } from './habit-lines';
 import { Habits } from './habits';
-import { HABITS_API, HabitsService } from './habits.service';
+import { HabitsService } from './habits.service';
 import { newDataKey, sealHabitAnswer } from '@mossgoblin/schema';
 import { NoteKeyService } from '../notes/note-key.service';
 import { NotesService } from '../notes/notes.service';
@@ -17,28 +18,31 @@ import { answerWords, latelyLine } from './habit-lines';
 const DAY = 24 * HOUR;
 
 async function render({ on = true, loaded = true } = {}) {
-  const r = await renderWithReminders(Habits, () => {
-    const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
-    modules.loaded.set(loaded);
-  });
+  const r = await renderWithReminders(
+    Habits,
+    () => {
+      const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
+      modules.loaded.set(loaded);
+    },
+    // Held: the server answers a listener only when a spec says so.
+    new FakeDb({ held: true }),
+  );
   const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
   if (on) modules.set('habits', true);
   await r.fixture.whenStable();
-  const api = TestBed.inject(HABITS_API) as FakeHabitsApi;
+  const server = habitsServer(r.db);
   return {
     ...r,
-    api,
+    server,
     modules,
+    /** The habits heard, then every log listened to as given, else empty. */
     async habits(
       docs: ReturnType<typeof habitDoc>[],
-      logs: Record<
-        string,
-        Record<string, { state: 'done' | 'skipped'; at?: number; answer?: string; noteId?: string }>
-      > = {},
+      logs: Record<string, Record<string, HabitDay>> = {},
     ) {
-      api.pushHabits(docs);
+      server.habits(docs);
       await r.fixture.whenStable();
-      for (const id of api.logs.keys()) api.pushLog(id, logs[id]);
+      server.allLogs(logs);
       await r.fixture.whenStable();
     },
   };
@@ -89,14 +93,11 @@ describe('The Habits screen (#324)', () => {
 
     buttonNamed(r.el, 'Edit Floss')!.click();
     await r.fixture.whenStable();
+    // Each change heard back from the cache.
     buttonNamed(r.el, 'Archive')!.click();
-    await r.fixture.whenStable();
-    r.api.pushHabits([habitDoc('floss', { name: 'Floss', archived: true })]);
     await r.fixture.whenStable();
     expect(document.activeElement).toBe(buttonNamed(r.el, 'Unarchive Floss'));
     buttonNamed(r.el, 'Unarchive Floss')!.click();
-    await r.fixture.whenStable();
-    r.api.pushHabits([habitDoc('floss', { name: 'Floss' })]);
     await r.fixture.whenStable();
     expect(document.activeElement).toBe(buttonNamed(r.el, 'Edit Floss'));
   });
@@ -106,12 +107,12 @@ describe('The Habits screen (#324)', () => {
     const days = Object.fromEntries(
       ['01', '02', '03', '04', '05', '06'].map((d) => [d, { state: 'done' as const }]),
     );
-    r.api.pushHabits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 90 * DAY })]);
+    r.server.habits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 90 * DAY })]);
     await r.fixture.whenStable();
     // NOW is Tuesday the 6th: the strip reaches September, which is
     // heard; the streak runs past its first day, so August is read.
-    r.api.pushLog('floss_2026-10', days);
-    r.api.pushLog(
+    r.server.log('floss_2026-10', days);
+    r.server.log(
       'floss_2026-09',
       Object.fromEntries(
         Array.from({ length: 30 }, (_, i) => [
@@ -121,11 +122,11 @@ describe('The Habits screen (#324)', () => {
       ),
     );
     await r.fixture.whenStable();
-    expect([...r.api.logs.keys()]).toContain('floss_2026-08');
+    expect(r.server.logs()).toContain('floss_2026-08');
     expect(card(r.el, 'Floss').querySelector('.meta')?.textContent).toBe(
       'Streak: at least 36 days',
     );
-    r.api.pushLog('floss_2026-08');
+    r.server.log('floss_2026-08');
     await r.fixture.whenStable();
     expect(card(r.el, 'Floss').querySelector('.meta')?.textContent).toBe('Streak: 36 days');
   });
@@ -141,7 +142,7 @@ describe('The Habits screen (#324)', () => {
     await r.fixture.whenStable();
     buttonNamed(r.el, 'Add')!.click();
     await r.fixture.whenStable();
-    const [, path, data] = r.api.set.mock.lastCall!;
+    const [path, data] = r.db.set.mock.lastCall!;
     expect(path).toMatch(/^users\/u1\/habits\/[A-Za-z0-9]{20}$/);
     expect(data).toMatchObject({ name: 'Stretch', time: '07:30', schedule: 'daily' });
     expect(r.el.querySelector('form')).toBeNull();
@@ -189,13 +190,14 @@ describe('The Habits screen (#324)', () => {
     await r.habits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 3 * DAY })]);
     const c = card(r.el, 'Floss');
     buttonNamed(c, 'Done today: Floss')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '06': { state: 'done' } } });
-    r.api.pushLog('floss_2026-10', { '06': { state: 'done' } });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '06': { state: 'done' } } });
+    // Heard back from the cache: pressed now.
     await r.fixture.whenStable();
+    expect(buttonNamed(c, 'Done today: Floss')!.getAttribute('aria-pressed')).toBe('true');
     buttonNamed(c, 'Done today: Floss')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '06': 'DELETE' } });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '06': DELETED } });
     buttonNamed(c, 'Skip yesterday: Floss')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ days: { '05': { state: 'skipped' } } });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ days: { '05': { state: 'skipped' } } });
   });
 
   it('renames, sets a time and archives; Archived keeps the strip and unarchives', async () => {
@@ -208,7 +210,7 @@ describe('The Habits screen (#324)', () => {
     type(form, 'input[name="time"]', '21:30');
     await r.fixture.whenStable();
     buttonNamed(form, 'Save')!.click();
-    const writes = r.api.set.mock.calls.map((c) => [c[1], c[2]]);
+    const writes = r.db.set.mock.calls.map((c) => [c[0], c[1]]);
     expect(writes.slice(-2)).toEqual([
       ['users/u1/habits/floss', expect.objectContaining({ name: 'Floss well' })],
       ['users/u1/habits/floss', expect.objectContaining({ time: '21:30' })],
@@ -216,16 +218,16 @@ describe('The Habits screen (#324)', () => {
     buttonNamed(r.el, 'Edit Floss')!.click();
     await r.fixture.whenStable();
     buttonNamed(r.el, 'Archive')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ archived: true });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ archived: true });
 
-    r.api.pushHabits([habitDoc('floss', { name: 'Floss', archived: true })]);
+    // Heard back from the cache, renamed and archived.
     await r.fixture.whenStable();
     const archived = r.el.querySelector('section[aria-labelledby="habits-archived"]')!;
-    expect(archived.querySelector('h3')?.textContent?.trim()).toBe('Floss');
+    expect(archived.querySelector('h3')?.textContent?.trim()).toBe('Floss well');
     expect(archived.querySelectorAll('.strip li')).toHaveLength(7);
     expect(r.el.querySelector('ul[aria-label="Habits"]')).toBeNull();
-    buttonNamed(archived as HTMLElement, 'Unarchive Floss')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ archived: false });
+    buttonNamed(archived as HTMLElement, 'Unarchive Floss well')!.click();
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ archived: false });
   });
 
   it('nudges only with a time, asks for notifications the first time, and says so on the line', async () => {
@@ -250,9 +252,9 @@ describe('The Habits screen (#324)', () => {
     // The first time, this device's notifications, through Settings' path.
     expect(push.enable).toHaveBeenCalledTimes(1);
     buttonNamed(form, 'Save')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ time: '21:00', nudge: true });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ time: '21:00', nudge: true });
 
-    r.api.pushHabits([habitDoc('floss', { name: 'Floss', time: '21:00', nudge: true })]);
+    // Heard back from the cache.
     await r.fixture.whenStable();
     expect(card(r.el, 'Floss').querySelector('.meta')?.textContent).toContain('21:00 · Nudge on');
 
@@ -265,7 +267,7 @@ describe('The Habits screen (#324)', () => {
     off.click();
     await r.fixture.whenStable();
     buttonNamed(again, 'Save')!.click();
-    expect(r.api.set.mock.lastCall![2]).toEqual({ nudge: false, updatedAt: expect.anything() });
+    expect(r.db.set.mock.lastCall![1]).toEqual({ nudge: false, updatedAt: expect.anything() });
     expect(push.enable).toHaveBeenCalledTimes(1);
   });
 
@@ -284,7 +286,7 @@ describe('The Habits screen (#324)', () => {
     await r.fixture.whenStable();
     expect(form.querySelector<HTMLInputElement>('input[name="nudge"]')!.disabled).toBe(true);
     buttonNamed(form, 'Save')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ time: 'DELETE', nudge: false });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ time: DELETED, nudge: false });
     expect(push.enable).not.toHaveBeenCalled();
   });
 
@@ -348,7 +350,7 @@ describe('The Habits screen (#324)', () => {
     select.dispatchEvent(new Event('change'));
     await r.fixture.whenStable();
     buttonNamed(form, 'Add')!.click();
-    expect(r.api.set.mock.lastCall![2]).toMatchObject({ name: 'Gutters', schedule: 'monthly' });
+    expect(r.db.set.mock.lastCall![1]).toMatchObject({ name: 'Gutters', schedule: 'monthly' });
     await r.fixture.whenStable();
     // The form opens again at Every day.
     buttonNamed(r.el, 'Add a habit')!.click();
@@ -372,10 +374,10 @@ describe('The Habits screen (#324)', () => {
     // The hint is for the schedule chosen, before it is saved: the last
     // day of the week (Eric, 2026-11-22).
     expect(form.textContent).toContain('One push on Sunday at 21:00 if not done this week.');
-    r.api.set.mockClear();
+    r.db.set.mockClear();
     buttonNamed(form, 'Save')!.click();
-    expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-      { schedule: 'weekly', times: 'DELETE', weekday: 'DELETE', updatedAt: expect.anything() },
+    expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+      { schedule: 'weekly', times: DELETED, weekday: DELETED, updatedAt: expect.anything() },
     ]);
   });
 
@@ -421,7 +423,7 @@ describe('The Habits screen (#324)', () => {
       await pick(r, day, 'Wed');
       type(form, 'input[name="time"]', '19:00');
       buttonNamed(form, 'Add')!.click();
-      const written = r.api.set.mock.lastCall![2] as Record<string, unknown>;
+      const written = r.db.set.mock.lastCall![1] as Record<string, unknown>;
       expect(written).toMatchObject({ schedule: 'weekly', weekday: 'Wed', time: '19:00' });
       expect(written).not.toHaveProperty('times');
     });
@@ -446,10 +448,10 @@ describe('The Habits screen (#324)', () => {
       await pick(r, day, 'Thu');
       expect(form.textContent).toContain('read again by the new schedule');
       expect(form.textContent).toContain('One push on Thursday at 19:00 if not done that day.');
-      r.api.set.mockClear();
+      r.db.set.mockClear();
       buttonNamed(form, 'Save')!.click();
-      expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-        { schedule: 'weekly', times: 'DELETE', weekday: 'Thu', updatedAt: expect.anything() },
+      expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+        { schedule: 'weekly', times: DELETED, weekday: 'Thu', updatedAt: expect.anything() },
       ]);
       await r.fixture.whenStable();
       buttonNamed(r.el, 'Edit Bins')!.click();
@@ -457,10 +459,10 @@ describe('The Habits screen (#324)', () => {
       const edit = r.el.querySelector<HTMLElement>('form[aria-label="Edit Bins"]')!;
       await pick(r, edit.querySelector<HTMLSelectElement>('select[name="times"]')!, '2');
       expect(edit.querySelector<HTMLSelectElement>('select[name="weekday"]')!.value).toBe('');
-      r.api.set.mockClear();
+      r.db.set.mockClear();
       buttonNamed(edit, 'Save')!.click();
-      expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-        { schedule: 'weekly', times: 2, weekday: 'DELETE', updatedAt: expect.anything() },
+      expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+        { schedule: 'weekly', times: 2, weekday: DELETED, updatedAt: expect.anything() },
       ]);
     });
 
@@ -546,7 +548,7 @@ describe('The Habits screen (#324)', () => {
       times.dispatchEvent(new Event('change'));
       await r.fixture.whenStable();
       buttonNamed(form, 'Add')!.click();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({
         name: 'Pottery',
         schedule: 'weekly',
         times: 2,
@@ -563,7 +565,7 @@ describe('The Habits screen (#324)', () => {
       await r.fixture.whenStable();
       expect(again.querySelector<HTMLSelectElement>('select[name="times"]')!.value).toBe('1');
       buttonNamed(again, 'Add')!.click();
-      expect(r.api.set.mock.lastCall![2]).not.toHaveProperty('times');
+      expect(r.db.set.mock.lastCall![1]).not.toHaveProperty('times');
     });
 
     it('changes how many in Edit, and clears it when made daily', async () => {
@@ -581,10 +583,10 @@ describe('The Habits screen (#324)', () => {
       await r.fixture.whenStable();
       expect(form.textContent).toContain('read again by the new schedule');
       expect(form.textContent).toContain('the last 3 days if none is done');
-      r.api.set.mockClear();
+      r.db.set.mockClear();
       buttonNamed(form, 'Save')!.click();
-      expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-        { schedule: 'weekly', times: 3, weekday: 'DELETE', updatedAt: expect.anything() },
+      expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+        { schedule: 'weekly', times: 3, weekday: DELETED, updatedAt: expect.anything() },
       ]);
       await r.fixture.whenStable();
       buttonNamed(r.el, 'Edit Pottery')!.click();
@@ -595,10 +597,10 @@ describe('The Habits screen (#324)', () => {
       schedule.dispatchEvent(new Event('change'));
       await r.fixture.whenStable();
       expect(edit.querySelector('select[name="times"]')).toBeNull();
-      r.api.set.mockClear();
+      r.db.set.mockClear();
       buttonNamed(edit, 'Save')!.click();
-      expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-        { schedule: 'daily', times: 'DELETE', weekday: 'DELETE', updatedAt: expect.anything() },
+      expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+        { schedule: 'daily', times: DELETED, weekday: DELETED, updatedAt: expect.anything() },
       ]);
     });
 
@@ -625,7 +627,6 @@ describe('The Habits screen (#324)', () => {
       const said = [...c.querySelectorAll('.strip li .visually-hidden')].map((d) => d.textContent);
       expect(said.slice(5)).toEqual(['Mon 5 Oct: done', 'Tue 6 Oct: not logged yet']);
       buttonNamed(c, 'Done today: Pottery')!.click();
-      r.api.pushLog('pots_2026-10', { '05': { state: 'done' }, '06': { state: 'done' } });
       await r.fixture.whenStable();
       expect(c.querySelector('.period')?.textContent).toBe('2 of 2 this week');
       expect(c.querySelector('.meta')?.textContent).toBe('Twice a week · Streak: 1 week');
@@ -895,7 +896,7 @@ describe('habit lines', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const r = await render();
     await r.habits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 3 * DAY })]);
-    r.api.set.mockReturnValueOnce(Promise.reject(new Error('denied')));
+    r.db.refuse('users/u1/habitLogs/floss_2026-10');
     buttonNamed(r.el, 'Done yesterday: Floss')!.click();
     await r.fixture.whenStable();
     const alert = r.el.querySelector<HTMLElement>('[role="alert"]')!;
@@ -952,7 +953,7 @@ describe('habit lines', () => {
       await r.fixture.whenStable();
       expect(buttonNamed(form, 'Add')!.disabled).toBe(false);
       buttonNamed(form, 'Add')!.click();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({
         name: 'Mood',
         answer: 'choice',
         choices: ['cross', 'tired'],
@@ -987,7 +988,7 @@ describe('habit lines', () => {
       expect(buttonNamed(form, 'Add')!.disabled).toBe(true);
       await choose(r, template, 'tj');
       buttonNamed(form, 'Add')!.click();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({ answer: 'note', template: 'tj' });
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({ answer: 'note', template: 'tj' });
     });
 
     it('changes what a habit is answered with in Edit, saying what is logged stays', async () => {
@@ -998,10 +999,10 @@ describe('habit lines', () => {
       const form = r.el.querySelector<HTMLElement>('form[aria-label="Edit Walk"]')!;
       await choose(r, form.querySelector<HTMLSelectElement>('select[name="answer"]')!, 'text');
       expect(form.textContent).toContain('What is logged stays: earlier days keep what they hold.');
-      r.api.set.mockClear();
+      r.db.set.mockClear();
       buttonNamed(form, 'Save')!.click();
-      expect(r.api.set.mock.calls.map((c) => c[2])).toEqual([
-        { answer: 'text', choices: 'DELETE', template: 'DELETE', updatedAt: expect.anything() },
+      expect(r.db.set.mock.calls.map((c) => c[1])).toEqual([
+        { answer: 'text', choices: DELETED, template: DELETED, updatedAt: expect.anything() },
       ]);
     });
 
@@ -1039,12 +1040,9 @@ describe('habit lines', () => {
       expect(document.activeElement?.textContent?.trim()).toBe('calm');
       buttonNamed(group, 'calm')!.click();
       await r.fixture.whenStable();
-      const written = r.api.set.mock.lastCall![2] as { days: Record<string, { answer: string }> };
+      const written = r.db.set.mock.lastCall![1] as { days: Record<string, { answer: string }> };
       expect(written.days['06'].answer.startsWith('mg1.')).toBe(true);
-      r.api.pushLog('mood_2026-10', {
-        '05': { state: 'done', at: NOW - DAY, answer: tired },
-        '06': { state: 'done', at: NOW, answer: written.days['06'].answer },
-      });
+      // Heard back from the cache, merged into the month's log.
       await r.fixture.whenStable();
       expect(c.querySelector('[aria-label="Today, Mood"] .answer')?.textContent).toBe('calm');
       expect(c.querySelector('.lately')?.textContent).toBe('Lately: today calm · yesterday tired');
@@ -1067,8 +1065,8 @@ describe('habit lines', () => {
       type(c, 'input[aria-label="Walk today: a line of text"]', '');
       input.form!.requestSubmit();
       await r.fixture.whenStable();
-      expect(r.api.set.mock.lastCall![2]).toMatchObject({
-        days: { '06': { state: 'done', answer: 'DELETE' } },
+      expect(r.db.set.mock.lastCall![1]).toMatchObject({
+        days: { '06': { state: 'done', answer: DELETED } },
       });
     });
 
@@ -1083,7 +1081,8 @@ describe('habit lines', () => {
       expect(link.getAttribute('href')).toBe('/n/entry1');
       const service = TestBed.inject(HabitsService);
       const logNote = vi.spyOn(service, 'logNote').mockReturnValue(undefined);
-      r.api.pushLog('journal_2026-10', {});
+      // The day cleared on another device.
+      r.server.log('journal_2026-10', {});
       await r.fixture.whenStable();
       buttonNamed(c, 'Done today: Journal')!.click();
       expect(logNote).toHaveBeenCalledWith(
