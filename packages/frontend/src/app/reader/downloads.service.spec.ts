@@ -16,6 +16,7 @@ import {
   FakeSettingsApi,
   fakeFirebase,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DownloadPrefs, MB } from './download-prefs';
 import { DOWNLOADS_API, DownloadsService, episodePath, onWifi, size } from './downloads.service';
@@ -72,6 +73,8 @@ async function setup(seed?: (api: FakeDownloadsApi) => Promise<void>) {
       { provide: ITEMS_API, useValue: api },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: ReadingService, useValue: { save: vi.fn() } },
+      // Held: the feeds are never heard here, as before.
+      ...provideFakeDb(new FakeDb({ held: true })),
       { provide: READER_API, useValue: new FakeReaderApi() },
       { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
       { provide: ModulesService, useValue: modules },

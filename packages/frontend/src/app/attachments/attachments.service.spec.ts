@@ -3,7 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
 import { NotesService } from '../notes/notes.service';
-import { FakeNotes } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { FakeNotes, aServerTime } from '../testing/fakes';
 import {
   ATTACHMENTS_API,
   AttachmentsService,
@@ -25,19 +26,14 @@ function setup(queued: QueuedUpload[] = []) {
   const queue = new MemoryQueue();
   for (const item of queued) queue.items.set(item.id, item);
   const api = {
-    record: vi.fn(),
-    files: vi.fn(async (_path: string): Promise<{ path?: string; thumbPath?: string }> => ({})),
     upload: vi.fn(async () => undefined),
     download: vi.fn(async (_path: string) => new Blob(['x'])),
-    serverTime: () => 'now',
-    watch: vi.fn(
-      (_path: string, _next: (data: Record<string, unknown> | undefined) => void) => () =>
-        undefined,
-    ),
   };
+  const db = new FakeDb();
   let made = 0;
   TestBed.configureTestingModule({
     providers: [
+      ...provideFakeDb(db),
       { provide: AuthService, useValue: { user } },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: UPLOAD_QUEUE, useValue: queue },
@@ -52,7 +48,7 @@ function setup(queued: QueuedUpload[] = []) {
     await service.drain();
     await flush();
   };
-  return { service, queue, api, signIn };
+  return { service, queue, api, db, signIn };
 }
 
 /** Lets pending promise chains settle, with real or fake timers. */
@@ -65,7 +61,7 @@ const photo = (name = 'Dinner menu.jpg', type = 'image/jpeg', size = 3) =>
 
 describe('AttachmentsService', () => {
   it('keeps a photo taken before sign-in on the device, then records and uploads it', async () => {
-    const { service, queue, api, signIn } = setup();
+    const { service, queue, api, db, signIn } = setup();
     const id = service.newId();
     expect(id).toBe('new1');
     await service.attach(photo(), id, 'image/jpeg', 'n1');
@@ -73,14 +69,24 @@ describe('AttachmentsService', () => {
     expect(queue.items.get('new1')).toMatchObject({ name: 'Dinner-menu.jpg', noteId: 'n1' });
     expect(service.resolve('new1')).toBe('blob:local/1');
     expect([...service.waiting()]).toEqual(['new1']);
-    expect(api.record).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
     expect(api.upload).not.toHaveBeenCalled();
 
     await signIn();
     const path = 'users/u1/attachments/new1/Dinner-menu.jpg';
-    expect(api.record).toHaveBeenCalledWith(
+    // A merge: the server may have added the thumbnail already.
+    expect(db.set).toHaveBeenCalledWith(
       'users/u1/attachments/new1',
-      expect.objectContaining({ kind: 'image', path, noteId: 'n1', toRead: false, read: false }),
+      expect.objectContaining({
+        kind: 'image',
+        path,
+        noteId: 'n1',
+        toRead: false,
+        read: false,
+        createdAt: aServerTime,
+        updatedAt: aServerTime,
+      }),
+      { merge: true },
     );
     expect(api.upload).toHaveBeenCalledWith(path, expect.any(File), 'image/jpeg');
     expect(queue.items.size).toBe(0);
@@ -90,7 +96,7 @@ describe('AttachmentsService', () => {
   });
 
   it('keeps a photo whose upload failed, and tries again when back online', async () => {
-    const { service, queue, api, signIn } = setup();
+    const { service, queue, api, db, signIn } = setup();
     api.upload.mockRejectedValueOnce(new Error('offline'));
     await signIn();
     await service.attach(photo(), 'p1', 'image/jpeg');
@@ -101,7 +107,7 @@ describe('AttachmentsService', () => {
     expect(queue.items.size).toBe(0);
     expect(api.upload).toHaveBeenCalledTimes(2);
     // Recorded once, while signed in.
-    expect(api.record).toHaveBeenCalledOnce();
+    expect(db.set).toHaveBeenCalledOnce();
   });
 
   it('knows a photo by its bytes, not its name, and turns away the rest', async () => {
@@ -202,9 +208,10 @@ describe('AttachmentsService', () => {
   });
 
   it('downloads a photo from another device once, and says when it arrives', async () => {
-    const { service, api, signIn } = setup();
+    const { service, api, db, signIn } = setup();
     await signIn();
-    api.files.mockResolvedValue({ path: 'users/u1/attachments/a9/x.jpg' });
+    // Its record, from the other device.
+    db.put('users/u1/attachments/a9', { path: 'users/u1/attachments/a9/x.jpg' });
     const before = service.arrived();
     expect(service.resolve('a9')).toBeUndefined();
     await flush();
@@ -218,9 +225,9 @@ describe('AttachmentsService', () => {
   });
 
   it('draws the thumbnail inline, and fetches the full photo for the viewer', async () => {
-    const { service, api, signIn } = setup();
+    const { service, api, db, signIn } = setup();
     await signIn();
-    api.files.mockResolvedValue({
+    db.put('users/u1/attachments/a8', {
       path: 'users/u1/attachments/a8/x.jpg',
       thumbPath: 'users/u1/attachments/a8/thumb_x.webp',
     });
@@ -237,9 +244,9 @@ describe('AttachmentsService', () => {
   });
 
   it('draws the photo itself when its thumbnail cannot be had', async () => {
-    const { service, api, signIn } = setup();
+    const { service, api, db, signIn } = setup();
     await signIn();
-    api.files.mockResolvedValue({
+    db.put('users/u1/attachments/a7', {
       path: 'users/u1/attachments/a7/x.jpg',
       thumbPath: 'users/u1/attachments/a7/thumb_x.webp',
     });
@@ -267,22 +274,30 @@ describe('AttachmentsService', () => {
 
 describe('transcribe (#47)', () => {
   it('asks on the record, then follows it to the note Claude wrote', async () => {
-    const { service, api, signIn } = setup();
+    const { service, db, signIn } = setup();
     await signIn();
     const states: unknown[] = [];
+    const path = 'users/u1/attachments/a1';
     service.transcribe('a1', (s) => states.push(s));
-    expect(api.record).toHaveBeenCalledWith('users/u1/attachments/a1', {
-      transcribe: 'requested',
-      updatedAt: 'now',
-    });
-    const next = api.watch.mock.calls[0][1];
-    next({ transcribe: 'working' });
-    next({ transcribe: 'done', transcriptNoteId: 'n9' });
-    expect(states).toEqual([{ status: 'working' }, { status: 'done', noteId: 'n9' }]);
+    expect(db.set).toHaveBeenCalledWith(
+      path,
+      { transcribe: 'requested', updatedAt: aServerTime },
+      { merge: true },
+    );
+    // Without estimated times or metadata changes, as before.
+    expect(db.listeners(path)).toMatchObject([{ opts: {}, stopped: false }]);
+    // The cache answers with the request at once; then the server's work.
+    db.put(path, { transcribe: 'working' });
+    db.put(path, { transcribe: 'done', transcriptNoteId: 'n9' });
+    expect(states).toEqual([
+      { status: 'requested' },
+      { status: 'working' },
+      { status: 'done', noteId: 'n9' },
+    ]);
   });
 
   it('waits for a file still uploading, and for sign-in', async () => {
-    const { service, api, signIn } = setup();
+    const { service, api, db, signIn } = setup();
     const states: unknown[] = [];
     service.transcribe('a1', (s) => states.push(s));
     expect(states[0]).toMatchObject({ status: 'failed', error: 'Sign in to transcribe.' });
@@ -291,7 +306,7 @@ describe('transcribe (#47)', () => {
     await service.attach(photo(), 'q1', 'image/jpeg');
     service.transcribe('q1', (s) => states.push(s));
     expect(states[1]).toMatchObject({ status: 'failed' });
-    expect(api.watch).not.toHaveBeenCalled();
+    expect(db.listenDoc).not.toHaveBeenCalled();
   });
 });
 

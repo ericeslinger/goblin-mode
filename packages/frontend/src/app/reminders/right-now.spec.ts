@@ -3,13 +3,12 @@ import type { User } from 'firebase/auth';
 import { ModulesService } from '../modules/modules.service';
 import { PodcastsSeen } from '../podcasts/podcasts-seen';
 import { ITEMS_API } from '../reader/items.service';
-import { READER_API } from '../reader/reader.service';
 import {
   type FakeItemsApi,
   type FakeModules,
-  type FakeReaderApi,
   type FakeSettingsApi,
   reminderDoc,
+  serveFeeds,
 } from '../testing/fakes';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { RightNow } from './right-now';
@@ -119,9 +118,8 @@ describe('RightNow', () => {
     expect(db.set).not.toHaveBeenCalled();
   });
   it('says what is new in the Reader (#173) under the reminders: three folders, then how many more', async () => {
-    const { el, fixture } = await renderWithReminders(RightNow);
+    const { el, fixture, db } = await renderWithReminders(RightNow);
     const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
-    const feeds = TestBed.inject(READER_API) as unknown as FakeReaderApi;
     const settings = TestBed.inject(SETTINGS_API) as unknown as FakeSettingsApi;
     const items = TestBed.inject(ITEMS_API) as unknown as FakeItemsApi;
     const article = (id: string, feedId: string, hoursAgo: number) => ({
@@ -149,7 +147,7 @@ describe('RightNow', () => {
     expect(el.querySelector('app-reader-new')!.children).toHaveLength(0);
     modules.set('reader', true);
     await fixture.whenStable();
-    feeds.push([
+    serveFeeds(db, [
       feed('a', 'Design'),
       feed('b', 'Games'),
       feed('c', 'Apple'),
@@ -195,9 +193,8 @@ describe('RightNow', () => {
 
   it('says what is new in Podcasts since Latest was seen (#251), and the Reader’s line leaves it out', async () => {
     localStorage.clear();
-    const { el, fixture } = await renderWithReminders(RightNow);
+    const { el, fixture, db } = await renderWithReminders(RightNow);
     const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
-    const feeds = TestBed.inject(READER_API) as unknown as FakeReaderApi;
     const items = TestBed.inject(ITEMS_API) as unknown as FakeItemsApi;
     const episode = (id: string, hoursAgo: number, more: Record<string, unknown> = {}) => ({
       id,
@@ -216,7 +213,7 @@ describe('RightNow', () => {
     modules.set('podcasts', true);
     modules.set('reader', true);
     await fixture.whenStable();
-    feeds.push([
+    serveFeeds(db, [
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
     ]);
     await fixture.whenStable();

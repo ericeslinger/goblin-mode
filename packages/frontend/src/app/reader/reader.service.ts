@@ -19,19 +19,9 @@ import {
   toOpml,
   UNCATEGORIZED,
 } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  writeBatch,
-} from 'firebase/firestore';
 import { type Functions, httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
+import { DB, type Query, type Write } from '../data/db';
 import { RESERVED_FOLDERS } from './shelves';
 import { FIREBASE } from '../firebase';
 import { ModulesService } from '../modules/modules.service';
@@ -162,24 +152,11 @@ function readSeenAt(seen: Record<string, unknown> | undefined): Record<string, n
   return out;
 }
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
+/**
+ * The callables the service makes, as a seam for unit specs. The feeds
+ * themselves go through `DB` (#349, 2026-12-01).
+ */
 export interface ReaderApi {
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  set(db: Firestore, path: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
-  remove(db: Firestore, path: string): Promise<void>;
-  /**
-   * Several feed writes in one batch (2026-11-15: a switch to a feed's
-   * new address follows the new one and removes the old together).
-   */
-  batch(db: Firestore, writes: FeedWrite[]): Promise<void>;
-  serverTime(): unknown;
-  /** The sentinel that clears a field in a merge. */
-  clear(): unknown;
   /** The refreshFeeds callable (#161): every feed looked at now. */
   refresh(): Promise<TickReport>;
   /** The applyRetentionNow callable (#171): these keep-for months applied to what is stored. */
@@ -278,9 +255,8 @@ export function callableMessage(err: unknown): string {
   return typeof message === 'string' ? message.replace(/ \[\d{3}\]$/, '') : '';
 }
 
-/** One write of a batch: a set (merged or whole) or a removal. */
-export type FeedWrite =
-  { path: string; data: Record<string, unknown>; merge: boolean } | { path: string; remove: true };
+/** Every feed followed: the whole collection, unordered (#159). */
+export const FEEDS_QUERY: Query = {};
 
 /**
  * What a switch to a feed's new address did (2026-11-15): the feed
@@ -341,27 +317,6 @@ function readerApi(functions: Functions): ReaderApi {
       ).data,
     indexArticles: async () =>
       (await httpsCallable<unknown, { indexed: number }>(functions, 'indexArticles')({})).data,
-    clear: () => deleteField(),
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        collection(db, path),
-        (snap) =>
-          next(
-            snap.docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-          ),
-        error,
-      ),
-    set: (db, path, data, merge) => setDoc(doc(db, path), data, { merge }),
-    remove: (db, path) => deleteDoc(doc(db, path)),
-    batch: (db, writes) => {
-      const batch = writeBatch(db);
-      for (const w of writes) {
-        if ('remove' in w) batch.delete(doc(db, w.path));
-        else batch.set(doc(db, w.path), w.data, { merge: w.merge });
-      }
-      return batch.commit();
-    },
-    serverTime: () => serverTimestamp(),
   };
 }
 
@@ -422,7 +377,7 @@ function cleanFolders(names: readonly string[]): string[] {
 @Injectable({ providedIn: 'root' })
 export class ReaderService {
   private readonly auth = inject(AuthService);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly api = inject(READER_API);
   private readonly settingsApi = inject(SETTINGS_API);
   private readonly modules = inject(ModulesService);
@@ -523,9 +478,10 @@ export class ReaderService {
         },
         (err) => console.error('reader settings listener', err),
       );
-      const stopFeeds = this.api.listen(
-        this.fb.db,
+      const stopFeeds = this.db.listenDocs(
         paths.feeds(uid),
+        FEEDS_QUERY,
+        { estimate: true },
         (docs) => {
           this.list.set(docs.map((d) => toFeed(d.id, d.data)));
           this.read.set(true);
@@ -712,12 +668,11 @@ export class ReaderService {
       const attachmentId = reading.save(item.link);
       if (!attachmentId) continue;
       queued++;
-      void this.api
+      void this.db
         .set(
-          this.fb.db,
           paths.feedItem(uid, item.id),
-          { attachmentId, updatedAt: this.api.serverTime() },
-          true,
+          { attachmentId, updatedAt: this.db.serverTime() },
+          { merge: true },
         )
         .catch((err) => console.error('queued save not tied', err));
     }
@@ -765,8 +720,8 @@ export class ReaderService {
   setPodcast(id: string, podcast: boolean): void {
     const write = this.kindWrite(id, podcast);
     if (!write) return;
-    void this.api
-      .set(this.fb.db, write.path, write.data, true)
+    void this.db
+      .set(write.path, write.data, { merge: true })
       .catch((err) => console.error('feed not moved', err));
   }
 
@@ -774,8 +729,8 @@ export class ReaderService {
    * A Move shown at once, its write handed back unsent (#251), so the
    * caller can send it in one batch with other writes: Move to the
    * Reader takes the show's episodes off the queue with it. A merge,
-   * with the sentinels of the items' writes (`deleteField`,
-   * `serverTimestamp`). Undefined when signed out.
+   * with `DB`'s sentinels (`deleteField`, `serverTime`), which are the
+   * SDK's, as the items' writes use. Undefined when signed out.
    */
   kindWrite(
     id: string,
@@ -792,7 +747,10 @@ export class ReaderService {
     );
     return {
       path: paths.feed(uid, id),
-      data: { kind: podcast ? 'podcast' : this.api.clear(), updatedAt: this.api.serverTime() },
+      data: {
+        kind: podcast ? 'podcast' : this.db.deleteField(),
+        updatedAt: this.db.serverTime(),
+      },
     };
   }
 
@@ -804,13 +762,8 @@ export class ReaderService {
     const uid = this.auth.user()?.uid;
     if (!uid) return;
     this.list.update((l) => l.map((f) => (f.id === id ? { ...f, autoQueue: on } : f)));
-    void this.api
-      .set(
-        this.fb.db,
-        paths.feed(uid, id),
-        { autoQueue: on, updatedAt: this.api.serverTime() },
-        true,
-      )
+    void this.db
+      .set(paths.feed(uid, id), { autoQueue: on, updatedAt: this.db.serverTime() }, { merge: true })
       .catch((err) => console.error('queue switch not saved', err));
   }
 
@@ -845,12 +798,11 @@ export class ReaderService {
     if (!uid) return;
     const clean = cleanFolders(folders);
     this.list.update((l) => l.map((f) => (f.id === id ? { ...f, folders: clean } : f)));
-    void this.api
+    void this.db
       .set(
-        this.fb.db,
         paths.feed(uid, id),
-        { folders: clean, updatedAt: this.api.serverTime() },
-        true,
+        { folders: clean, updatedAt: this.db.serverTime() },
+        { merge: true },
       )
       .catch((err) => console.error('feed not moved', err));
   }
@@ -866,8 +818,8 @@ export class ReaderService {
     const title = text.replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!uid || !title) return undefined;
     this.list.update((l) => l.map((f) => (f.id === id ? { ...f, title } : f)));
-    void this.api
-      .set(this.fb.db, paths.feed(uid, id), { title, updatedAt: this.api.serverTime() }, true)
+    void this.db
+      .set(paths.feed(uid, id), { title, updatedAt: this.db.serverTime() }, { merge: true })
       .catch((err) => console.error('feed not renamed', err));
     return title;
   }
@@ -903,8 +855,8 @@ export class ReaderService {
     if (known && (known.kind === 'podcast') !== podcast) {
       return `${known.title} is followed in ${known.kind === 'podcast' ? 'Podcasts' : 'the Reader'} already; move it there first, or remove ${old.title}.`;
     }
-    const now = this.api.serverTime();
-    const writes: FeedWrite[] = [];
+    const now = this.db.serverTime();
+    const writes: Write[] = [];
     let title: string;
     if (known) {
       title = known.title;
@@ -931,10 +883,8 @@ export class ReaderService {
         merge: false,
       });
     }
-    writes.push({ path: paths.feed(uid, oldId), remove: true });
-    const write = this.api
-      .batch(this.fb.db, writes)
-      .catch((err) => console.error('feed not switched', err));
+    writes.push({ path: paths.feed(uid, oldId), delete: true });
+    const write = this.db.commit(writes).catch((err) => console.error('feed not switched', err));
     this.writing.add(write);
     void write.finally(() => this.writing.delete(write));
     return { id, title, known: !!known };
@@ -1083,18 +1033,17 @@ export class ReaderService {
           : f,
       ),
     );
-    void this.api
+    void this.db
       .set(
-        this.fb.db,
         paths.feed(uid, id),
         {
-          dead: this.api.clear(),
-          error: this.api.clear(),
+          dead: this.db.deleteField(),
+          error: this.db.deleteField(),
           errorCount: 0,
-          nextFetchAt: this.api.serverTime(),
-          updatedAt: this.api.serverTime(),
+          nextFetchAt: this.db.serverTime(),
+          updatedAt: this.db.serverTime(),
         },
-        true,
+        { merge: true },
       )
       .catch((err) => console.error('feed not retried', err));
   }
@@ -1104,22 +1053,19 @@ export class ReaderService {
     const uid = this.auth.user()?.uid;
     if (!uid) return;
     this.list.update((l) => l.filter((f) => f.id !== id));
-    void this.api
-      .remove(this.fb.db, paths.feed(uid, id))
-      .catch((err) => console.error('feed not removed', err));
+    void this.db.delete(paths.feed(uid, id)).catch((err) => console.error('feed not removed', err));
   }
 
   private create(uid: string, id: string, feed: OpmlFeed, as: FollowAs = {}): void {
-    const now = this.api.serverTime();
+    const now = this.db.serverTime();
     const kind = as.podcast
       ? { kind: 'podcast' as const, autoQueue: as.autoQueue === true }
       : ({} as const);
     // Shown at once, before the listener echoes it, so a second import
     // in the same breath sees it as known.
     this.list.update((l) => [...l, { id, ...feed, dead: false, ...kind }]);
-    const write = this.api
+    const write = this.db
       .set(
-        this.fb.db,
         paths.feed(uid, id),
         {
           url: feed.url,
@@ -1132,7 +1078,7 @@ export class ReaderService {
           // Due at once: the fetcher looks on its next tick.
           nextFetchAt: now,
         },
-        false,
+        { merge: false },
       )
       .catch((err) => console.error('feed not saved', err));
     this.writing.add(write);

@@ -888,6 +888,32 @@ it. `FakeDb.serve` takes a path, to answer one listener; a range
 filter passes over a stored map or array only, and an operand it
 cannot order still throws (review of #353).
 
+**Push, attachments and the Reader's feeds on the seam (#349, fifth
+change, 2026-12-01).** Their Firestore halves moved onto `DB`; each
+token keeps only what is not Firestore. `PUSH_API` holds the browser's
+permission and FCM's token (`supported`, `configured`, `permission`,
+`requestPermission`, `token`, `deleteToken`), the messaging import
+still dynamic and the emulator stand-in still a runtime branch;
+PushService writes the device record whole with `set` and removes it
+with `delete`, never awaited, as before. `ATTACHMENTS_API` holds
+Storage's `upload` and `download`; AttachmentsService writes a record
+with a merged `set`, never awaited and its failure reported, reads
+the file paths with `getDoc` and follows a transcription with
+`listenDoc`, without estimated times or metadata changes, reporting
+its own errors. `READER_API` holds the seven callables; ReaderService
+listens to every feed (`FEEDS_QUERY`, the whole collection) with
+estimated times, as before, writes with `set` (merged but for a new
+feed), `delete` and, for a switch to a new address, one `commit`;
+`FeedWrite` is gone for `Write`. `kindWrite` now hands back `DB`'s
+sentinels, which are the SDK's, so ItemsService's batch, still on
+`ITEMS_API` until the next change, sends the same write. The specs
+that served feeds through the old fake give them to a `held` `FakeDb`
+through `serveFeeds` (`app/testing/fakes.ts`), so the feeds are heard
+when a spec says, and once heard every write comes back; the switch
+spec holds its batch unanswered where it shows the list before the
+echo. The fake's Feedly ids no longer hold a link's slashes: a doc id
+cannot, and `FakeDb` refuses `//` in a path as the SDK does.
+
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
 decorator (#224), through which theme, modules, keys, the assistant,
@@ -3548,11 +3574,11 @@ its own, carrying the old one's folders, its kind and queue switch (a
 show in Podcasts stays a show) and its name, unless that name was
 only its address or host, when the found feed's own is taken; and
 removes the old feed. The two writes go in one batch through the
-persistent cache (`ReaderApi.batch`), never awaited, so a switch
-works offline and never leaves both or neither. An address already
-followed gains the old feed's folders instead, its name kept; one
-followed in the other module is refused with a word about moving it,
-as is the feed's own address.
+persistent cache (`DB`'s `commit` since #349), never awaited, so a
+switch works offline and never leaves both or neither. An address
+already followed gains the old feed's folders instead, its name kept;
+one followed in the other module is refused with a word about moving
+it, as is the feed's own address.
 
 Removing the old feed is what Remove does. `feedRemoved` (#161)
 deletes its articles that are neither saved nor filed, read or not,

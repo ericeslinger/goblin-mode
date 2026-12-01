@@ -1,8 +1,8 @@
 import { Injectable, InjectionToken, effect, inject, signal, untracked } from '@angular/core';
 import { paths } from '@mossgoblin/schema';
-import { type Firestore, deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { PRODUCTION_VAPID_KEY } from '../../environments/firebase-config';
 import { AuthService } from '../auth.service';
+import { DB } from '../data/db';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
 import { LocalStore } from '../platform/local-store';
@@ -17,7 +17,10 @@ import { LocalStore } from '../platform/local-store';
 export type PushState =
   'checking' | 'unsupported' | 'unconfigured' | 'off' | 'blocked' | 'on' | 'working' | 'error';
 
-/** The browser, FCM and Firestore calls, as a seam for unit specs. */
+/**
+ * The browser and FCM calls, as a seam for unit specs; the device
+ * record goes through `DB` (#349, 2026-12-01).
+ */
 export interface PushApi {
   supported(): Promise<boolean>;
   /** False until the project's Web Push key is set. */
@@ -27,9 +30,6 @@ export interface PushApi {
   /** This device's push token; throws when FCM will not give one. */
   token(): Promise<string>;
   deleteToken(): Promise<void>;
-  save(db: Firestore, path: string, data: Record<string, unknown>): Promise<void>;
-  remove(db: Firestore, path: string): Promise<void>;
-  serverTime(): unknown;
 }
 
 /** Remembers that this device asked for notifications. */
@@ -45,10 +45,6 @@ export const PUSH_API = new InjectionToken<PushApi>('push-api', {
     const browser = {
       permission: () => Notification.permission,
       requestPermission: () => Notification.requestPermission(),
-      save: (db: Firestore, path: string, data: Record<string, unknown>) =>
-        setDoc(doc(db, path), data),
-      remove: (db: Firestore, path: string) => deleteDoc(doc(db, path)),
-      serverTime: () => serverTimestamp(),
     };
     if (fb.usingEmulators) {
       // There is no FCM emulator: on localhost the device registers with
@@ -101,7 +97,7 @@ export const PUSH_API = new InjectionToken<PushApi>('push-api', {
 @Injectable({ providedIn: 'root' })
 export class PushService {
   private readonly api = inject(PUSH_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly notes = inject(NotesService);
   private readonly store = inject(LocalStore);
@@ -144,7 +140,7 @@ export class PushService {
     if (!this.uid) return;
     this.state.set('working');
     this.store.set(PUSH_KEY, false);
-    this.api.remove(this.fb.db, this.devicePath()).catch(report);
+    this.db.delete(this.devicePath()).catch(report);
     try {
       await this.api.deleteToken();
     } catch (err) {
@@ -184,9 +180,7 @@ export class PushService {
   private async register(): Promise<void> {
     const token = await this.api.token();
     // Through the persistent cache like every write: lands at once, syncs later.
-    this.api
-      .save(this.fb.db, this.devicePath(), { token, updatedAt: this.api.serverTime() })
-      .catch(report);
+    this.db.set(this.devicePath(), { token, updatedAt: this.db.serverTime() }).catch(report);
     this.store.set(PUSH_KEY, true);
     this.error.set('');
     this.state.set('on');

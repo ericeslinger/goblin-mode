@@ -4,7 +4,8 @@ import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
-import { fakeFirebase } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { aServerTime, fakeFirebase } from '../testing/fakes';
 import { PUSH_API, PUSH_KEY, type PushApi, PushService } from './push.service';
 
 class FakePushApi implements PushApi {
@@ -17,17 +18,18 @@ class FakePushApi implements PushApi {
   requestPermission = vi.fn(async () => (this.current = this.answer));
   token = vi.fn(async () => 'tok-1');
   deleteToken = vi.fn(async () => undefined);
-  save = vi.fn(async (_db: unknown, _path: string, _data: Record<string, unknown>) => undefined);
-  remove = vi.fn(async (_db: unknown, _path: string) => undefined);
-  serverTime = () => 'SERVER_TIME';
 }
+
+const DEVICE = 'users/u1/devices/dev1';
 
 async function setup(api = new FakePushApi(), stored: Record<string, unknown> = {}) {
   localStorage.clear();
   for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
   const user = signal<User | null | undefined>(undefined);
+  const db = new FakeDb();
   TestBed.configureTestingModule({
     providers: [
+      ...provideFakeDb(db),
       { provide: FIREBASE, useValue: fakeFirebase(false) },
       { provide: PUSH_API, useValue: api },
       { provide: AuthService, useValue: { user } },
@@ -40,7 +42,7 @@ async function setup(api = new FakePushApi(), stored: Record<string, unknown> = 
     TestBed.tick();
     await vi.waitFor(() => expect(push.state()).not.toBe('checking'));
   };
-  return { push, api, user, signIn };
+  return { push, api, db, user, signIn };
 }
 
 describe('PushService', () => {
@@ -53,20 +55,19 @@ describe('PushService', () => {
   });
 
   it('turns on: asks, gets a token and records this device', async () => {
-    const { push, signIn, api } = await setup();
+    const { push, signIn, api, db } = await setup();
     await signIn();
     await push.enable();
     expect(api.requestPermission).toHaveBeenCalled();
-    expect(api.save).toHaveBeenCalledWith(expect.anything(), 'users/u1/devices/dev1', {
-      token: 'tok-1',
-      updatedAt: 'SERVER_TIME',
-    });
+    // Written whole, not merged.
+    expect(db.set).toHaveBeenCalledWith(DEVICE, { token: 'tok-1', updatedAt: aServerTime });
+    expect(db.server.get(DEVICE)).toMatchObject({ token: 'tok-1' });
     expect(push.state()).toBe('on');
     expect(JSON.parse(localStorage.getItem(PUSH_KEY)!)).toBe(true);
   });
 
   it('says blocked when the browser refuses, and off when the prompt is dismissed', async () => {
-    const { push, signIn, api } = await setup();
+    const { push, signIn, api, db } = await setup();
     await signIn();
     api.answer = 'default';
     await push.enable();
@@ -74,34 +75,35 @@ describe('PushService', () => {
     api.answer = 'denied';
     await push.enable();
     expect(push.state()).toBe('blocked');
-    expect(api.save).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
 
   it('refreshes the token on sign-in once turned on', async () => {
     const api = new FakePushApi();
     api.current = 'granted';
-    const { push, signIn } = await setup(api, { [PUSH_KEY]: true });
+    const { push, signIn, db } = await setup(api, { [PUSH_KEY]: true });
     await signIn();
     expect(push.state()).toBe('on');
     expect(api.requestPermission).not.toHaveBeenCalled();
-    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(db.set).toHaveBeenCalledTimes(1);
   });
 
   it('does not register a device that was turned off, even with permission', async () => {
     const api = new FakePushApi();
     api.current = 'granted';
-    const { push, signIn } = await setup(api, { [PUSH_KEY]: false });
+    const { push, signIn, db } = await setup(api, { [PUSH_KEY]: false });
     await signIn();
     expect(push.state()).toBe('off');
-    expect(api.save).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
 
   it('turns off: removes the device and the token', async () => {
-    const { push, signIn, api } = await setup();
+    const { push, signIn, api, db } = await setup();
     await signIn();
     await push.enable();
     await push.disable();
-    expect(api.remove).toHaveBeenCalledWith(expect.anything(), 'users/u1/devices/dev1');
+    expect(db.delete).toHaveBeenCalledWith(DEVICE);
+    expect(db.server.has(DEVICE)).toBe(false);
     expect(api.deleteToken).toHaveBeenCalled();
     expect(push.state()).toBe('off');
     expect(JSON.parse(localStorage.getItem(PUSH_KEY)!)).toBe(false);
@@ -140,13 +142,13 @@ describe('PushService', () => {
   });
 
   it('turns a device that was on off before sign-out, and leaves others alone', async () => {
-    const { push, signIn, api } = await setup();
+    const { push, signIn, api, db } = await setup();
     await signIn();
     await push.beforeSignOut();
-    expect(api.remove).not.toHaveBeenCalled();
+    expect(db.delete).not.toHaveBeenCalled();
     await push.enable();
     await push.beforeSignOut();
-    expect(api.remove).toHaveBeenCalledWith(expect.anything(), 'users/u1/devices/dev1');
+    expect(db.delete).toHaveBeenCalledWith(DEVICE);
     expect(api.deleteToken).toHaveBeenCalled();
     expect(push.state()).toBe('off');
   });
