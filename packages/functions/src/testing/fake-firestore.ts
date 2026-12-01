@@ -2,6 +2,9 @@
 // triggers' stores and put back use of it (note encryption specs,
 // 2026-11-12 and 2026-11-13), so sealed paths run without the emulator.
 // Imported by specs only, never from index.ts, so it reaches no bundle.
+// A sentinel other than delete resolves to a time at the top level, on a
+// dotted update path and inside a merged set's maps, but not inside a map
+// a plain set or an update writes whole (fake-firestore.spec.ts).
 import {
   type DocumentSnapshot,
   FieldPath,

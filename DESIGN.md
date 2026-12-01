@@ -4794,9 +4794,11 @@ overruling; nothing in this section above them changed.
 
 **The assistant's tools (step 3, 2026-11-21).** Built: `create_habit`,
 `list_habits`, `update_habit` and `log_habit` (`mcp/tools.ts`, the pure
-parts in `mcp/habits.ts`), and today's habits in `get_context`. As in
-step 2, the choices below are this step's own, not Eric's, and open to
-his overruling; nothing decided above changed.
+parts in `mcp/habits.ts`; since 2026-12-01, #349 pass 4, in
+`mcp/tools/habits.ts`, which `NotesTools` delegates to), and today's
+habits in `get_context`. As in step 2, the choices below are this
+step's own, not Eric's, and open to his overruling; nothing decided
+above changed.
 
 - *Habits only.* Every one of the four refuses while the module is off,
   reads included, as the Kitchen tools do (`requireModule`).
@@ -6242,6 +6244,28 @@ paragraphs verbatim is in the tool descriptions, and merges archive
 originals instead of deleting. No tool deletes, and a note Eric put in
 Trash is out of every tool's results; the instructions say so (#217,
 2026-11-09).
+
+**Code layout: `tools.ts` split by module (#349 pass 4, 2026-12-01).**
+`mcp/tools.ts` held every tool as one class, `NotesTools`, over 4,500
+lines. It is being split by module into `mcp/tools/`, a slice per
+change. `NotesTools` stays the public face, with the same name,
+constructor and tool methods, so `server.ts` and the specs are
+unchanged; a moved tool is a one-line method that hands a
+`ToolsContext` (`tools/context.ts`) and its arguments to a free
+function in its module. The context is what the moved code uses of
+the class (Firestore, uid, clock, codec, agent, the note text
+boundary's reads, `requireModule`, `checkStage`, `activity`), built
+from the class's own private members so that `keyof NotesTools`, and
+with it `ToolsApi`, still names only tools. Helpers both sides use are
+in `tools/shared.ts`; a helper one module uses moves with it. Imports
+run one way, `tools.ts` to `tools/*.ts`, and a module takes only types
+from `context.ts`. Moved so far, verbatim but for `this.` becoming
+`ctx.` and a moved helper taking `ctx` first: Habits
+(`tools/habits.ts`: `create_habit`, `list_habits`, `update_habit`,
+`log_habit` and today's habits for `get_context`) and reminders
+(`tools/reminders.ts`: `list_reminders`, `create_reminder`,
+`update_reminder`). Kitchen, the Reader and attachments, organizing
+and the notes core follow in their own changes.
 
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
@@ -7914,7 +7938,12 @@ the notes itself. `note-boundary.spec.ts` reads `tools.ts` and fails
 on any Firestore read or write outside the boundary that is not
 plainly about another collection; `parentTitle`, exported for put
 back, reads a project's filing directly and leaves a sealed title
-unsaid.
+unsaid. Since 2026-12-01 (#349 pass 4), as tools move out of
+`tools.ts` into `mcp/tools/`, the spec reads every module file there
+too, the directory rather than a list: in a module `ctx.` is held to
+what `this.` is in `tools.ts`, a module's own collection helper
+(`habits(ctx)`) passes only when it returns that collection, no module
+builds the notes collection itself, and none reads `.stored()`.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title
