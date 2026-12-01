@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 // Note encryption step 3b (2026-11-12): the tools read and write note
@@ -31,6 +32,67 @@ const modules = readdirSync(TOOLS_DIR)
  * another collection than the notes. A later slice adds its own.
  */
 const MODULE_COLLECTIONS = ['habits', 'habitLogs'] as const;
+
+/** The one shape a module collection helper may take. */
+const helperShape = (name: string) =>
+  `function ${name}(ctx: ToolsContext) {\n  return ctx.db.collection(paths.${name}(ctx.uid));\n}`;
+
+/**
+ * For each name in MODULE_COLLECTIONS, what is wrong with it across
+ * `files` (the module files by default): the compiler parses and binds
+ * them (no type check, no imports followed), so a call resolves to the
+ * declaration its scope gives it.
+ */
+function collectionHelpers(files: { name: string; source: string }[] = modules) {
+  const host = ts.createCompilerHost({});
+  const texts = new Map(files.map((f) => [`/tools/${f.name}`, f.source]));
+  host.getSourceFile = (fileName, version) => {
+    const text = texts.get(fileName);
+    return text === undefined ? undefined : ts.createSourceFile(fileName, text, version, true);
+  };
+  host.fileExists = (fileName) => texts.has(fileName);
+  host.readFile = (fileName) => texts.get(fileName);
+  const program = ts.createProgram(
+    [...texts.keys()],
+    { noResolve: true, noLib: true, types: [] },
+    host,
+  );
+  const checker = program.getTypeChecker();
+  const sources = program.getSourceFiles().filter((sf) => texts.has(sf.fileName));
+  return MODULE_COLLECTIONS.map((name) => {
+    const problems: string[] = [];
+    const where = (n: ts.Node) =>
+      `${n.getSourceFile().fileName}:${n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1}`;
+    // Every declaration of the name at the top of a module.
+    const top = sources.flatMap((sf) =>
+      sf.statements.filter(
+        (st) =>
+          (ts.isFunctionDeclaration(st) && st.name?.text === name) ||
+          (ts.isVariableStatement(st) &&
+            st.declarationList.declarations.some(
+              (d) => ts.isIdentifier(d.name) && d.name.text === name,
+            )) ||
+          (ts.isClassDeclaration(st) && st.name?.text === name),
+      ),
+    );
+    const exact = top.filter((st) => st.getText() === helperShape(name));
+    if (exact.length !== 1)
+      problems.push(`${exact.length} definitions of ${name} in the one shape, not 1`);
+    for (const st of top)
+      if (!exact.includes(st)) problems.push(`${where(st)}: ${name} declared another way`);
+    // Every call by the name resolves to the one definition.
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name) {
+        const decls = checker.getSymbolAtLocation(n.expression)?.declarations ?? [];
+        if (exact.length !== 1 || decls.length !== 1 || (decls[0] as ts.Node) !== exact[0])
+          problems.push(`${where(n)}: ${name}(...) is not the one definition`);
+      }
+      ts.forEachChild(n, visit);
+    };
+    sources.forEach(visit);
+    return { name, problems };
+  });
+}
 
 /** tools.ts without the boundary itself, and without checkParent (below). */
 function outsideBoundary(): string[] {
@@ -205,25 +267,38 @@ describe('the note text boundary', () => {
       expect(lines.join('\n'), file).not.toMatch(rules.RAW_READ);
   });
 
-  it('builds the note collection only in tools.ts, and module collections only of their own', () => {
-    for (const m of modules) {
+  it('builds the note collection only in tools.ts', () => {
+    for (const m of modules)
       // A module reaches the notes through ctx.notes() and the boundary,
       // never by building the collection, which the checks would not see.
       expect(m.source, m.name).not.toMatch(/paths\.notes\(/);
-      // A moved collection helper is of the collection it is named for,
-      // so its calls may pass as about another collection.
-      for (const name of MODULE_COLLECTIONS) {
-        const at = m.source.indexOf(`function ${name}(ctx`);
-        if (at < 0) continue;
-        const body = m.source.slice(at, m.source.indexOf('\n}\n', at));
-        expect(body, `${m.name}: ${name}`).toMatch(
-          new RegExp(
-            `^[^}]*return ctx\\.db\\.collection\\(paths\\.${name}\\(ctx\\.uid\\)\\);$`,
-            's',
-          ),
-        );
-      }
-    }
+  });
+
+  // A call of a module collection helper passes as about another
+  // collection (MODULE_COLLECTIONS), so each must be what its name says
+  // (review of #359, 2026-12-01): defined once across mcp/tools/, at the
+  // top of a module, in exactly the one-line shape below; never declared
+  // again at the top of any module, in any form; and every call by that
+  // name must resolve, by the compiler's own scoping, to that one
+  // definition, so a local of the same name (a const, a parameter)
+  // cannot stand in for it. Anything else fails, so a helper written
+  // another way is not silently exempt.
+  it('holds each module collection helper to the one shape, and its calls to it', () => {
+    for (const { name, problems } of collectionHelpers()) expect(problems, name).toEqual([]);
+    // What it is for: a helper written another way, or a stand-in, fails.
+    const planted = (text: string) =>
+      collectionHelpers([{ name: 'planted.ts', source: text }]).find((h) => h.name === 'habits')!
+        .problems;
+    const exact =
+      'function habits(ctx: ToolsContext) {\n  return ctx.db.collection(paths.habits(ctx.uid));\n}\n';
+    expect(planted(`${exact}habits(ctx).doc('x');\n`)).toEqual([]);
+    expect(
+      planted('const habits = (ctx: ToolsContext) => ctx.notes();\nhabits(ctx);\n'),
+    ).not.toEqual([]);
+    expect(planted(`${exact}export const habitsAgain = 1;\nvar habits = 2;\n`)).not.toEqual([]);
+    expect(
+      planted(`${exact}function f(habits: (c: unknown) => unknown) {\n  return habits(ctx);\n}\n`),
+    ).not.toEqual([]);
   });
 
   // The first check knows a write by its receiver's name, so the names

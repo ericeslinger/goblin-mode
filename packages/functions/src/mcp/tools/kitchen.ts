@@ -1,0 +1,958 @@
+// The Kitchen tools (create_recipe, import_recipe, get_meal_plan,
+// plan_meal, log_meal, suggest_recipes, get_pantry, update_pantry),
+// and finishing an import for the recipeImport trigger and the
+// pasted-page callable, moved from tools.ts as they were (#349 pass 4,
+// second slice, 2026-12-01). Recipes, plans, grocery lists and the
+// pantry are notes: every read and write of one goes through the note
+// text boundary in tools.ts, reached through ToolsContext. The pure
+// rules are the schema's (`schema.` names the four whose names these
+// functions share).
+import {
+  Note,
+  FISH_BODY,
+  FISH_ID,
+  FISH_NAME,
+  type KitchenConfig,
+  MEALS,
+  type Meal,
+  addRecipeNote,
+  addSlotNote,
+  SET_ASIDE_HEADING,
+  hostOf,
+  importPlaceholder,
+  recipeSkeleton,
+  ingredients,
+  isIsoDate,
+  planStartFor,
+  planBody,
+  planId,
+  planSlots,
+  planTitle,
+  setSlot,
+  shortDate,
+  SHOPPING_LIST_NAME,
+  feedsList,
+  listIsOlder,
+  shoppingListBody,
+  shoppingListId,
+  shoppingListTitle,
+  pruneWrote,
+  slotKey,
+  type PlannedDinner,
+  type Slot,
+  listSections,
+  PANTRY_BODY,
+  PANTRY_ID,
+  PANTRY_TITLE,
+  editPantry,
+  onHand,
+  pantryItems,
+  recipeKeys,
+  madeHistory,
+  mealLabel,
+  weekdayOf,
+  isImportPlaceholder,
+  methodSteps,
+  recipeBody,
+  untouchedRecipe,
+  normalizeName,
+  paths,
+  resolveLinks,
+  SEALED_FORMS,
+  millisOf as millis,
+} from '@mossgoblin/schema';
+import * as schema from '@mossgoblin/schema';
+import { type DocumentReference, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import type { ImportedRecipe } from '../../kitchen/recipe-import';
+import { screenRecipe } from '../../kitchen/screen';
+import type { NoteSnap } from '../note-text';
+import { ToolError } from '../tool-error';
+import type { ToolsContext } from './context';
+import {
+  type Data,
+  MAX_NAME,
+  inTrash,
+  newId,
+  plural,
+  targetsOf,
+  titleIn,
+  touched,
+  touchedNew,
+  withSkipped,
+} from './shared';
+
+/**
+ * A recipe (#127): its name, ingredient lines and steps as given (the
+ * recipe's or Eric's words, not Claude's), notes, servings and source.
+ * Refused when Kitchen is off or the name already answers to a note.
+ */
+export async function createRecipe(
+  ctx: ToolsContext,
+  args: {
+    name: string;
+    ingredients: string[];
+    method: string[];
+    notes?: string;
+    servings?: number;
+    source?: { url?: string; text?: string };
+  },
+) {
+  await ctx.requireModule('kitchen', 'making a recipe');
+  const name = args.name.trim();
+  if (!name) throw new ToolError('name must not be empty');
+  if (name.length > MAX_NAME) throw new ToolError(`a name is at most ${MAX_NAME} characters`);
+  const names = await ctx.names();
+  const owner = names.get(normalizeName(name));
+  // An empty stub concept (a link written before the recipe) is folded
+  // in, archived with mergedInto, as the app does; anything else refuses.
+  const stubDoc = owner === undefined ? undefined : await ctx.readNote(owner);
+  // A sealed stub that does not open is not known to be empty: not folded.
+  const stub = stubDoc?.locked ? undefined : stubDoc?.data();
+  const foldable =
+    stub?.['kind'] === 'concept' &&
+    !String(stub['body'] ?? '').trim() &&
+    !((stub['synonyms'] as string[] | undefined) ?? []).length;
+  if (owner !== undefined && !foldable) {
+    throw new ToolError(`already a name in the garden: ${name} (${owner})`);
+  }
+  // A sealed concept or recipe that did not open may have this name.
+  ctx.refuseWhileUnnamed(`making the recipe ${name}`);
+  const body = recipeBody(args);
+  const source = Object.fromEntries(
+    Object.entries(args.source ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()),
+  );
+  const now = Timestamp.fromMillis(ctx.now());
+  const data = Note.parse({
+    kind: 'recipe',
+    body,
+    title: name,
+    // The name stays as given: a settle never retitles a recipe.
+    titleSource: 'user',
+    links: resolveLinks(targetsOf(body), names),
+    tags: [],
+    ...(Object.keys(source).length ? { source } : {}),
+    ...(args.servings && args.servings > 0 ? { servings: Math.round(args.servings) } : {}),
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    ...ctx.by(),
+  });
+  const id = newId();
+  const batch = ctx.db.batch();
+  const forms = SEALED_FORMS;
+  await ctx.writeNote(batch, 'set', ctx.notes().doc(id), data);
+  if (owner !== undefined) {
+    await ctx.writeNote(batch, 'update', ctx.notes().doc(owner), {
+      archived: true,
+      mergedInto: id,
+      ...ctx.stamp(),
+    });
+  }
+  batch.set(
+    ...ctx.activity('create_recipe', `Made the recipe ${titleIn(name, forms)}`, [
+      touchedNew(id, data, forms),
+    ]),
+  );
+  await batch.commit();
+  return {
+    id,
+    title: name,
+    ingredients: ingredients(body).length,
+    steps: methodSteps(body).length,
+  };
+}
+
+/**
+ * The name an imported recipe takes (#128): the page's, else with its
+ * site after it, else none. An empty stub concept of that name (a
+ * [[link]] written first) is folded in, as create_recipe does.
+ */
+async function importedName(
+  ctx: ToolsContext,
+  name: string,
+  url: string,
+  self?: string,
+): Promise<{ title: string; stub?: string } | undefined> {
+  const names = await ctx.names();
+  // A sealed concept or recipe that did not open may have the name:
+  // the import keeps its placeholder name rather than take it.
+  if (ctx.unnamedKnown()) return undefined;
+  for (const title of [name.slice(0, MAX_NAME), `${name} (${hostOf(url)})`.slice(0, MAX_NAME)]) {
+    const owner = names.get(normalizeName(title));
+    if (owner === undefined || owner === self) return { title };
+    const found = await ctx.readNote(owner);
+    const stub = found.locked ? undefined : found.data();
+    if (
+      stub?.['kind'] === 'concept' &&
+      !String(stub['body'] ?? '').trim() &&
+      !((stub['synonyms'] as string[] | undefined) ?? []).length
+    ) {
+      return { title, stub: owner };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Asks for the recipe at a link (#128), as the app does: a recipe note
+ * named for its site, with the link and importState 'requested', which
+ * the recipeImport trigger reads and fills in. Claude in a chat never
+ * reads the page: what reads it on the server has no tools (Eric,
+ * 2026-10-18), and lines that do not read as a recipe are set aside.
+ */
+export async function importRecipe(ctx: ToolsContext, args: { url: string }) {
+  await ctx.requireModule('kitchen', 'importing a recipe');
+  const url = args.url.trim();
+  if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new ToolError('url must be an http or https link');
+  const names = await ctx.names();
+  // Its placeholder name may be a sealed recipe's that did not open.
+  ctx.refuseWhileUnnamed('importing a recipe');
+  let n = 1;
+  while (names.has(normalizeName(importPlaceholder(url, n)))) n++;
+  const title = importPlaceholder(url, n);
+  const body = recipeSkeleton();
+  const now = Timestamp.fromMillis(ctx.now());
+  const data = Note.parse({
+    kind: 'recipe',
+    body,
+    title,
+    titleSource: 'user',
+    links: [],
+    tags: [],
+    source: { url },
+    importState: 'requested',
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    ...ctx.by(),
+  });
+  const id = newId();
+  const batch = ctx.db.batch();
+  const forms = SEALED_FORMS;
+  await ctx.writeNote(batch, 'set', ctx.notes().doc(id), data);
+  batch.set(
+    ...ctx.activity('import_recipe', `Asked to import a recipe from ${hostOf(url)}`, [
+      touchedNew(id, data, forms),
+    ]),
+  );
+  await batch.commit();
+  return {
+    id,
+    title,
+    importState: 'requested',
+    next:
+      'The server is reading the page. get_note on this id in a minute shows the recipe ' +
+      '(importState done) or why it failed (importError). Do not read the page yourself. ' +
+      'If the site does not let Mossgoblin read its pages, Eric can paste the page into ' +
+      'the recipe in the app (Paste the page instead), or tell you the recipe for ' +
+      'create_recipe.',
+  };
+}
+
+/**
+ * The app asked for an import (#128): a recipe note with its source
+ * url and importState 'requested'. Claims it ('working'), reads the
+ * page, and fills the note in. Text Eric has written meanwhile stays:
+ * the page's recipe then goes beside it as the original text. A name
+ * he has given stays too.
+ */
+export async function finishRecipeImport(
+  ctx: ToolsContext,
+  id: string,
+  read: (url: string) => Promise<ImportedRecipe> = ctx.fetchRecipe,
+): Promise<'done' | 'failed' | 'skipped'> {
+  const ref = ctx.notes().doc(id);
+  const url = await ctx.db.runTransaction(async (tx) => {
+    const found = await ctx.readNote(id, tx);
+    const data = found.known();
+    const source = data?.['source'] as { url?: unknown } | undefined;
+    if (data?.['kind'] !== 'recipe' || data['importState'] !== 'requested') return undefined;
+    if (typeof source?.url !== 'string') return undefined;
+    await ctx.writeNote(tx, 'update', ref, { importState: 'working' });
+    return source.url;
+  });
+  if (url === undefined) return 'skipped';
+  // Whatever goes wrong once claimed says so: a note left 'working'
+  // would read its page forever, with no Try again (review on #136).
+  try {
+    await fillImport(ctx, ref, id, url, await read(url));
+    return 'done';
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    const still = await ctx.readNote(id);
+    if (still.exists) {
+      await ctx.writeNote(null, 'update', ref, {
+        importState: 'failed',
+        importError: why.slice(0, 500),
+      });
+    }
+    return 'failed';
+  }
+}
+
+/**
+ * A failed import done again from the page Eric pasted (2026-11-14),
+ * for a site that will not let Mossgoblin read it: `read` reads the
+ * paste as the trigger reads a fetched page, and the recipe is filled
+ * in the same way, its link kept as its source, so it is marked as
+ * imported from a page. Claimed as the trigger claims, so the two
+ * never fill one recipe. A paste that holds no recipe puts the note
+ * back as it was, failed with its first reason, and says why here.
+ */
+export async function finishPastedImport(
+  ctx: ToolsContext,
+  id: string,
+  read: (url: string) => Promise<ImportedRecipe>,
+): Promise<{ state: 'done' } | { state: 'failed'; error: string }> {
+  await ctx.requireModule('kitchen', 'importing a recipe');
+  const ref = ctx.notes().doc(id);
+  const url = await ctx.db.runTransaction(async (tx) => {
+    const found = await ctx.readNote(id, tx);
+    const data = found.known();
+    const source = data?.['source'] as { url?: unknown } | undefined;
+    if (data?.['kind'] !== 'recipe' || inTrash(data)) throw new ToolError(`no recipe ${id}`);
+    if (typeof source?.url !== 'string') {
+      throw new ToolError('this recipe has no link to import from');
+    }
+    if (data['importState'] === 'requested' || data['importState'] === 'working') {
+      throw new ToolError('this recipe is being read already; wait for it to finish');
+    }
+    if (data['importState'] !== 'failed') {
+      throw new ToolError('only a recipe whose import failed takes a pasted page');
+    }
+    await ctx.writeNote(tx, 'update', ref, { importState: 'working' });
+    return source.url;
+  });
+  try {
+    await fillImport(ctx, ref, id, url, await read(url));
+    return { state: 'done' };
+  } catch (err) {
+    const still = await ctx.readNote(id);
+    if (still.exists) {
+      await ctx.writeNote(null, 'update', ref, { importState: 'failed' });
+    }
+    return {
+      state: 'failed',
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+    };
+  }
+}
+
+/** Fills a claimed import in from the recipe read off its page. */
+async function fillImport(
+  ctx: ToolsContext,
+  ref: DocumentReference,
+  id: string,
+  url: string,
+  recipe: ImportedRecipe,
+): Promise<void> {
+  // Lines that do not read as a recipe's words stay out of the recipe.
+  const { recipe: kept, setAside } = screenRecipe(recipe);
+  if (!kept.ingredients.length && !kept.method.length) {
+    throw new Error('nothing on the page read as a recipe');
+  }
+  const named = kept.name ? await importedName(ctx, kept.name, url, id) : undefined;
+  const names = await ctx.names();
+  const body = recipeBody(kept);
+  const aside = setAside.length
+    ? [SET_ASIDE_HEADING, ...setAside.map((l) => `- ${l}`)].join('\n')
+    : '';
+  await ctx.db.runTransaction(async (tx) => {
+    const doc = await ctx.readNote(id, tx);
+    if (!doc.exists) return;
+    const current = doc.data()!;
+    const update: Data = {
+      importState: 'done',
+      importError: FieldValue.delete(),
+      ...ctx.stamp(),
+    };
+    const text = String(current['body'] ?? '');
+    const source = { ...(current['source'] as Data) };
+    if (untouchedRecipe(text)) {
+      update['body'] = body;
+      update['baseHash'] = await ctx.bodyHash(doc, text);
+      update['links'] = ctx.relink(body, names, current['links']);
+      if (aside) source['text'] = aside;
+    } else {
+      source['text'] = [body, aside].filter(Boolean).join('\n\n');
+    }
+    if (source['text'] !== undefined) update['source'] = source;
+    const title = String(current['title'] ?? '');
+    const rename = named && isImportPlaceholder(title, url) ? named : undefined;
+    if (rename) update['title'] = rename.title;
+    if (current['servings'] === undefined && kept.servings) {
+      update['servings'] = kept.servings;
+    }
+    const { importError: _, ...shown } = update;
+    Note.parse({ ...current, ...shown });
+    // The recipe keeps the form its text was found in.
+    await ctx.writeNote(tx, 'update', ref, update);
+    if (rename?.stub) {
+      // No text in this write, so no form to keep; none is sealed.
+      await ctx.writeNote(tx, 'update', ctx.notes().doc(rename.stub), {
+        archived: true,
+        mergedInto: id,
+        ...ctx.stamp(),
+      });
+    }
+    const after = { ...current, ...shown } as Data;
+    tx.set(
+      ...ctx.activity(
+        'import_recipe',
+        `Imported the recipe ${titleIn(after['title'], doc.forms)} from ${hostOf(url)}` +
+          (setAside.length ? `, setting aside ${plural(setAside.length, 'line')}` : ''),
+        [touched(id, after, doc.forms)],
+      ),
+    );
+  });
+}
+
+/** Kitchen's configuration (#129), defaults filling what is unset. */
+async function kitchenConfig(ctx: ToolsContext): Promise<KitchenConfig> {
+  const doc = await ctx.db.doc(paths.modules(ctx.uid)).get();
+  return schema.kitchenConfig(doc.get('kitchen.config'));
+}
+
+/** The week a date is in, refusing what is not a date. */
+async function week(
+  ctx: ToolsContext,
+  date: string,
+): Promise<{ start: string; config: KitchenConfig }> {
+  if (!isIsoDate(date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
+  const config = await kitchenConfig(ctx);
+  const plans = await ctx.queryNotes(
+    ctx.notes().where('kind', '==', 'mealplan').select('periodStart'),
+  );
+  const starts = plans.map((d) => d.get('periodStart')).filter((v) => typeof v === 'string');
+  return { start: planStartFor(date, config.weekStart, starts), config };
+}
+
+/**
+ * The plan for the week starting `start`, made if missing (#129): its
+ * slots from the configuration, the fish dinner linked to the "Fish of
+ * the week" placeholder recipe, which is made too if missing. Says
+ * whether it made the plan.
+ */
+async function ensurePlan(
+  ctx: ToolsContext,
+  start: string,
+  config: KitchenConfig,
+): Promise<{ id: string; made: boolean }> {
+  const id = planId(start);
+  const names = await ctx.names();
+  const made = await ctx.db.runTransaction(async (tx) => {
+    const ref = ctx.notes().doc(id);
+    const fish = ctx.notes().doc(FISH_ID);
+    const [plan, placeholder] = await ctx.readNotes([id, FISH_ID], tx);
+    if (plan.exists) return false;
+    const now = Timestamp.fromMillis(ctx.now());
+    const base = { links: [], tags: [], archived: false, createdAt: now, updatedAt: now };
+    const by = ctx.by();
+    const body = planBody(start, config);
+    // Both born sealed, as every note is (2026-11-15).
+    const forms = SEALED_FORMS;
+    const fishNamed = names.get(normalizeName(FISH_NAME));
+    // Not while a sealed concept or recipe's name is unknown here: it
+    // may be the placeholder's own, made with another id.
+    if (
+      body.includes(`[[${FISH_NAME}]]`) &&
+      !placeholder.exists &&
+      fishNamed === undefined &&
+      !ctx.unnamedKnown()
+    ) {
+      await ctx.writeNote(
+        tx,
+        'set',
+        fish,
+        Note.parse({
+          ...base,
+          ...by,
+          kind: 'recipe',
+          body: FISH_BODY,
+          title: FISH_NAME,
+          titleSource: 'user',
+        }),
+      );
+      names.set(normalizeName(FISH_NAME), FISH_ID);
+    }
+    await ctx.writeNote(
+      tx,
+      'set',
+      ref,
+      Note.parse({
+        ...base,
+        ...by,
+        kind: 'mealplan',
+        body,
+        title: planTitle(start),
+        titleSource: 'user',
+        periodStart: start,
+        links: resolveLinks(targetsOf(body), names),
+      }),
+    );
+    return true;
+  });
+  return { id, made };
+}
+
+/**
+ * A week's meal plan (#129): each slot with its day, date, meal, what
+ * is planned (a recipe, delivery, out, empty), whether it was made,
+ * any ratio, and the notes under it. A week not planned yet reads as
+ * its empty slots, without being made.
+ */
+export async function getMealPlan(ctx: ToolsContext, args: { date: string }) {
+  await ctx.requireModule('kitchen', 'reading the meal plan');
+  const { start, config } = await week(ctx, args.date);
+  const id = planId(start);
+  const doc = await ctx.readNote(id);
+  const body = doc.exists ? String(doc.get('body') ?? '') : planBody(start, config);
+  const names = await ctx.names();
+  return {
+    id,
+    periodStart: start,
+    exists: doc.exists,
+    slots: planSlots(body, start).map(({ line: _, ...s }) => ({
+      ...s,
+      ...(s.recipe ? { recipeId: names.get(normalizeName(s.recipe)) ?? null } : {}),
+    })),
+  };
+}
+
+/**
+ * Plans one meal (#129): the slot's text after its colon, e.g.
+ * "[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear.
+ * A [[link]] must name a recipe. The week's plan is made if missing.
+ */
+export async function planMeal(
+  ctx: ToolsContext,
+  args: { date: string; meal?: Meal; slot: string },
+) {
+  await ctx.requireModule('kitchen', 'planning a meal');
+  const { start, config } = await week(ctx, args.date);
+  const meal = args.meal ?? 'dinner';
+  if (!MEALS.includes(meal)) throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
+  const text = args.slot.trim().replace(/\s*\n\s*/g, ' ');
+  const link = /^\[\[([^\]|]+)/.exec(text)?.[1]?.trim();
+  if (link) {
+    const owner = (await ctx.names()).get(normalizeName(link));
+    const kind = owner === undefined ? undefined : (await ctx.readNote(owner)).get('kind');
+    if (kind !== 'recipe') {
+      throw new ToolError(`no recipe named ${link}; make it with create_recipe or import_recipe`);
+    }
+  }
+  const { id, made } = await ensurePlan(ctx, start, config);
+  const day = weekdayOf(args.date);
+  const when = `${day} ${meal} (${shortDate(args.date)})`;
+  let before: Slot | undefined;
+  let others: Slot[] = [];
+  const result = await ctx.editBody(
+    id,
+    'plan_meal',
+    (body) => {
+      const slots = planSlots(body, start);
+      before = slots.find((s) => s.day === day && s.meal === meal);
+      // Dinners already made need nothing more from the shop.
+      others = slots.filter((s) => s !== before && !s.made);
+      const next = setSlot(body, start, day, meal, text);
+      if (next === body) return undefined;
+      return { body: next, summary: text ? `Planned ${when}: ${text}` : `Cleared ${when}` };
+    },
+    { made },
+  );
+  const after = planSlots(`- [ ] ${day} ${meal}: ${text}`, start)[0];
+  const grocery = result.changed
+    ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
+    : { list: null, added: 0, removed: 0 };
+  return { id, periodStart: start, day, meal, slot: text, changed: result.changed, grocery };
+}
+
+/**
+ * The grocery list the plan feeds (#130): the one Kitchen's settings
+ * name, else the living note of the Shopping list template.
+ */
+async function groceryList(ctx: ToolsContext, config: KitchenConfig): Promise<string | undefined> {
+  if (config.groceryList) {
+    const named = await ctx.readNote(config.groceryList);
+    if (named.exists && named.get('archived') !== true && !inTrash(named.known())) return named.id;
+  }
+  const shopping = await shoppingTemplate(ctx);
+  if (!shopping) return undefined;
+  const living = await ctx.queryNotes(ctx.notes().where('fromTemplate', '==', shopping.id));
+  const newest = living
+    .filter((d) => d.get('archived') !== true && !inTrash(d.known()))
+    .sort((a, b) => (millis(b.get('updatedAt')) ?? 0) - (millis(a.get('updatedAt')) ?? 0))[0];
+  return newest?.id;
+}
+
+/** The Shopping list template, if there is one. */
+async function shoppingTemplate(ctx: ToolsContext) {
+  const templates = await ctx.queryNotes(ctx.notes().where('kind', '==', 'template'));
+  return templates.find(
+    (d) =>
+      d.known()!['title'] === SHOPPING_LIST_NAME &&
+      d.get('archived') !== true &&
+      !inTrash(d.known()),
+  );
+}
+
+/**
+ * The list a dinner planned into the week starting `start` goes on
+ * (#207). A list for an older week is archived, never deleted, and
+ * the week gets its own, as the app makes it: the Shopping list
+ * template's text without its instructions or Meal plan section, the
+ * old list's staples, `periodStart` and the week's name (or the one
+ * the phone started already). A list from before #207, with no week,
+ * is taken as this week's: its `periodStart` is stamped. A list for
+ * this week or a newer one, or one with no template to follow, stays.
+ * Returns the list's id and week.
+ */
+async function weekList(
+  ctx: ToolsContext,
+  current: string,
+  start: string,
+): Promise<{ id: string; start: string | undefined }> {
+  const [names, shopping] = await Promise.all([ctx.names(), shoppingTemplate(ctx)]);
+  return ctx.db.runTransaction(async (tx) => {
+    const oldRef = ctx.notes().doc(current);
+    const old = await ctx.readNote(current, tx);
+    const raw = old.get('periodStart');
+    const was = typeof raw === 'string' ? raw : undefined;
+    const stay = { id: current, start: was };
+    if (!old.exists || old.get('archived') === true || inTrash(old.known())) return stay;
+    const title = titleIn(old.get('title'), old.forms) || 'the grocery list';
+    if (was === undefined) {
+      const update = { ...ctx.stamp(), periodStart: start };
+      Note.parse({ ...old.data(), ...update });
+      await ctx.writeNote(tx, 'update', oldRef, update);
+      tx.set(
+        ...ctx.activity('plan_meal', `Made ${title} the list for the week of ${shortDate(start)}`, [
+          touched(current, old.data()!, old.forms),
+        ]),
+      );
+      return { id: current, start };
+    }
+    if (!listIsOlder(was, start)) return stay;
+    const own = old.get('fromTemplate');
+    const templateId = typeof own === 'string' ? own : shopping?.id;
+    const template = templateId ? await ctx.readNote(templateId, tx) : undefined;
+    if (!template?.exists || template.get('kind') !== 'template' || inTrash(template.known()))
+      return stay;
+    // The phone may have started the week's list already, offline.
+    let ref = ctx.notes().doc(shoppingListId(start));
+    const derived = await ctx.readNote(ref.id, tx);
+    const name = shoppingListTitle(start);
+    const forms = SEALED_FORMS;
+    if (!derived.exists || derived.get('archived') === true || inTrash(derived.known())) {
+      if (derived.exists) ref = ctx.notes().doc(newId());
+      const body = shoppingListBody(
+        String(template.get('body') ?? ''),
+        template.get('instructions') as string | undefined,
+        String(old.get('body') ?? ''),
+      );
+      const now = Timestamp.fromMillis(ctx.now());
+      const data = Note.parse({
+        kind: 'text',
+        body,
+        title: name,
+        titleSource: 'user',
+        links: resolveLinks(targetsOf(body), names),
+        tags: [],
+        fromTemplate: template.id,
+        periodStart: start,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        ...ctx.by(),
+      });
+      await ctx.writeNote(tx, 'set', ref, data);
+    }
+    const archived = { ...ctx.stamp(), archived: true };
+    Note.parse({ ...old.data(), ...archived });
+    await ctx.writeNote(tx, 'update', oldRef, archived);
+    tx.set(
+      ...ctx.activity('plan_meal', `Started ${titleIn(name, forms)} and archived ${title}`, [
+        touched(ref.id, { title: name }, forms),
+        touched(current, old.data()!, old.forms),
+      ]),
+    );
+    return { id: ref.id, start };
+  });
+}
+
+/** A slot's dinner, as the grocery list needs it: its recipe's text and ratio. */
+async function dinnerOf(
+  ctx: ToolsContext,
+  slot: Slot | undefined,
+  label: string,
+  /** Its plan's first day, for its key in Kitchen's `wrote` (#207). */
+  start?: string,
+): Promise<PlannedDinner | undefined> {
+  if (!slot?.recipe) return undefined;
+  const id = (await ctx.names()).get(normalizeName(slot.recipe));
+  const found = id === undefined ? undefined : await ctx.readNote(id);
+  if (found?.get('kind') !== 'recipe') return undefined;
+  // A sealed recipe that does not open says so, rather than shopping for nothing.
+  const recipe = found.data()!;
+  return {
+    recipe: slot.recipe,
+    recipeBody: String(recipe['body'] ?? ''),
+    day: label,
+    ratio: slot.ratio,
+    ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
+  };
+}
+
+/**
+ * A slot of the plan starting `start` changed (#130): the lines Kitchen
+ * recorded the old dinner writing come off while untouched, the new
+ * dinner's go on and are recorded (`wrote`, #207), and where the list
+ * files things is remembered in Kitchen's settings for next time. A
+ * dinner planned into a week newer than the list's starts that week's
+ * list first (`weekList`, #207); one in an older week feeds no list.
+ */
+async function replanGrocery(
+  ctx: ToolsContext,
+  start: string,
+  config: KitchenConfig,
+  before: Slot | undefined,
+  after: Slot | undefined,
+  label: string,
+  others: readonly Slot[] = [],
+): Promise<{ list: string | null; added: number; removed: number }> {
+  const [current, from, to, ...rest] = await Promise.all([
+    groceryList(ctx, config),
+    dinnerOf(ctx, before, label, start),
+    dinnerOf(ctx, after, label, start),
+    ...others.map((s) => dinnerOf(ctx, s, mealLabel(s.day, s.meal), start)),
+  ]);
+  if (!current || (!from && !to)) return { list: current ?? null, added: 0, removed: 0 };
+  // A dinner in a week older than the list's feeds no list (#207, 2026-11-09).
+  const held = (await ctx.readNote(current)).get('periodStart');
+  if (!feedsList(typeof held === 'string' ? held : undefined, start)) {
+    return { list: current, added: 0, removed: 0 };
+  }
+  const { id: list, start: listStart } = to
+    ? await weekList(ctx, current, start)
+    : { id: current, start: undefined };
+  let counts = { added: 0, removed: 0 };
+  let sections: Record<string, string> = {};
+  let wrote: Record<string, string[]> = config.wrote;
+  let week = listStart;
+  // What is on hand is not shopped for (#131).
+  const pantry = await pantryBody(ctx);
+  await ctx.editBody(list, 'plan_meal', (body, title) => {
+    sections = listSections(body);
+    const remembered = { ...config.sections, ...sections };
+    const planned = rest.filter((d): d is PlannedDinner => !!d);
+    const next = schema.replanGrocery(
+      body,
+      from,
+      to,
+      remembered,
+      onHand(pantry),
+      planned,
+      config.wrote,
+    );
+    counts = { added: next.added, removed: next.removed };
+    wrote = next.wrote;
+    if (next.body === body) return undefined;
+    const parts = [
+      next.added && `added ${plural(next.added, 'line')}`,
+      next.removed && `took off ${plural(next.removed, 'line')}`,
+    ].filter(Boolean);
+    return { body: next.body, summary: `${title}: ${parts.join(' and ')} for ${label}` };
+  });
+  if (week === undefined) {
+    const was = (await ctx.readNote(list)).get('periodStart');
+    week = typeof was === 'string' ? was : undefined;
+  }
+  const learned = { ...config.sections, ...sections };
+  // An update, not a merge, so a slot's lines taken off leave the record.
+  await ctx.db.doc(paths.modules(ctx.uid)).update({
+    'kitchen.config.sections': learned,
+    'kitchen.config.wrote': pruneWrote(wrote, week),
+    ...(list !== current ? { 'kitchen.config.groceryList': list } : {}),
+    updatedAt: Timestamp.fromMillis(ctx.now()),
+  });
+  return { list, ...counts };
+}
+
+/**
+ * After a meal (#129): Eric's words on how it went, or what a delivery
+ * was and from where, as a line under its slot on the plan; for a
+ * recipe, also a dated line under its Notes.
+ */
+export async function logMeal(
+  ctx: ToolsContext,
+  args: { date: string; meal?: Meal; note: string },
+) {
+  await ctx.requireModule('kitchen', 'noting a meal');
+  const { start } = await week(ctx, args.date);
+  const meal = args.meal ?? 'dinner';
+  const note = args.note.trim();
+  if (!note) throw new ToolError('note must have some text');
+  const id = planId(start);
+  const plan = await ctx.readNote(id);
+  if (!plan.exists) throw new ToolError(`no plan for the week of ${start}`);
+  const slot = planSlots(String(plan.get('body') ?? ''), start).find(
+    (s) => s.date === args.date && s.meal === meal,
+  );
+  if (!slot) throw new ToolError(`no ${meal} on ${args.date} in the plan`);
+  await ctx.editBody(id, 'log_meal', (body) => ({
+    body: addSlotNote(body, start, slot.day, meal, note),
+    summary: `Noted ${slot.day} ${meal} (${shortDate(args.date)}) on the plan`,
+  }));
+  const recipe = slot.recipe && (await ctx.names()).get(normalizeName(slot.recipe));
+  if (recipe && (await ctx.readNote(recipe)).get('kind') === 'recipe') {
+    await ctx.editBody(recipe, 'log_meal', (body, title) => ({
+      body: addRecipeNote(body, `- ${shortDate(args.date)}: ${note}`),
+      summary: `Noted how ${title} went`,
+    }));
+  }
+  return { id, day: slot.day, meal, recipeId: recipe || null };
+}
+
+/** What dinners just made used, taken off the pantry (#131); `always` stays. */
+export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
+  const dinners = await Promise.all(made.map((s) => dinnerOf(ctx, s, s.day)));
+  const keys = new Set(dinners.flatMap((d) => (d ? [...recipeKeys(d.recipeBody)] : [])));
+  // No pantry, or an archived one: nothing to use up (review on #140).
+  if (!keys.size || !(await pantryBody(ctx))) return [];
+  let used: string[] = [];
+  await ctx.editBody(PANTRY_ID, 'check_item', (body) => {
+    const next = schema.useUp(body, keys);
+    used = next.used;
+    if (!next.used.length) return undefined;
+    return { body: next.body, summary: `Took ${next.used.join(', ')} off what is on hand` };
+  });
+  return used;
+}
+
+/** The pantry's text, or '' while there is none. */
+async function pantryBody(ctx: ToolsContext): Promise<string> {
+  const doc = await ctx.readNote(PANTRY_ID);
+  const live = doc.exists && doc.get('archived') !== true && !inTrash(doc.known());
+  return live ? String(doc.get('body') ?? '') : '';
+}
+
+/**
+ * The pantry, made if missing (#131): its name and the store's
+ * sections. An archived one is brought back, its text as it was.
+ * Says whether it made the pantry.
+ */
+async function ensurePantry(ctx: ToolsContext): Promise<boolean> {
+  return ctx.db.runTransaction(async (tx) => {
+    const ref = ctx.notes().doc(PANTRY_ID);
+    const doc = await ctx.readNote(PANTRY_ID, tx);
+    if (doc.exists) {
+      if (doc.get('archived') === true) {
+        await ctx.writeNote(tx, 'update', ref, { archived: false, ...ctx.stamp() });
+      }
+      return false;
+    }
+    const now = Timestamp.fromMillis(ctx.now());
+    await ctx.writeNote(
+      tx,
+      'set',
+      ref,
+      Note.parse({
+        kind: 'pantry',
+        body: PANTRY_BODY,
+        title: PANTRY_TITLE,
+        titleSource: 'user',
+        links: [],
+        tags: [],
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        ...ctx.by(),
+      }),
+    );
+    return true;
+  });
+}
+
+/**
+ * Recipes to suggest (#132): not made in the week before `date`, most
+ * of what they need on hand first, then the longest since made. Each
+ * says what would need buying.
+ */
+export async function suggestRecipes(ctx: ToolsContext, args: { date: string; limit?: number }) {
+  await ctx.requireModule('kitchen', 'suggesting recipes');
+  if (!isIsoDate(args.date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
+  const [recipes, plans, pantry] = await Promise.all([
+    ctx.queryNotes(ctx.notes().where('kind', '==', 'recipe')),
+    ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan')),
+    pantryBody(ctx),
+  ]);
+  const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
+  // Sealed recipes and plans that do not open are left out, and counted.
+  const skipped = [...recipes, ...plans].filter((d) => live(d) && d.locked).length;
+  const open = (d: NoteSnap) => live(d) && !d.locked;
+  const made = madeHistory(
+    plans.filter(open).map((d) => ({
+      body: String(d.get('body') ?? ''),
+      periodStart: d.get('periodStart') as string | undefined,
+    })),
+  );
+  const suggested = schema.suggestRecipes(
+    recipes.filter(open).map((d) => ({
+      id: d.id,
+      title: String(d.get('title') ?? ''),
+      body: String(d.get('body') ?? ''),
+    })),
+    made,
+    onHand(pantry),
+    args.date,
+    Math.min(Math.max(1, args.limit ?? 5), 20),
+  );
+  return withSkipped(suggested, skipped, 'read');
+}
+
+/** What is on hand (#131): each item, its amount as written, always, its section. */
+export async function getPantry(ctx: ToolsContext, _args: object = {}) {
+  await ctx.requireModule('kitchen', 'reading what is on hand');
+  const body = await pantryBody(ctx);
+  return {
+    id: PANTRY_ID,
+    exists: body !== '',
+    items: pantryItems(body).map(({ line: _, key: __, ...p }) => p),
+  };
+}
+
+/**
+ * Changes what is on hand (#131): items added (to a section, with an
+ * amount or always), removed, or marked always. Only the lines named
+ * change. The pantry is made if missing.
+ */
+export async function updatePantry(
+  ctx: ToolsContext,
+  args: {
+    add?: { item: string; amount?: string; always?: boolean; section?: string }[];
+    remove?: string[];
+    always?: string[];
+  },
+) {
+  await ctx.requireModule('kitchen', 'changing what is on hand');
+  if (!args.add?.length && !args.remove?.length && !args.always?.length) {
+    throw new ToolError('say what to add, remove or mark always');
+  }
+  const made = await ensurePantry(ctx);
+  const result = await ctx.editBody(
+    PANTRY_ID,
+    'update_pantry',
+    (body) => {
+      const next = editPantry(body, args);
+      if (next === body) return undefined;
+      const parts = [
+        args.add?.length && `added ${args.add.map((a) => a.item).join(', ')}`,
+        args.remove?.length && `took off ${args.remove.join(', ')}`,
+        args.always?.length && `marked ${args.always.join(', ')} always`,
+      ].filter(Boolean);
+      return { body: next, summary: `On hand: ${parts.join('; ')}` };
+    },
+    { made },
+  );
+  return { changed: result.changed, ...(await getPantry(ctx)) };
+}

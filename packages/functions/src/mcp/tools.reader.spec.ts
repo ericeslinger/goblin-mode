@@ -244,6 +244,12 @@ describe('get_feed_item', () => {
  * The fake Firestore with no word index: an `array-contains` query
  * fails as Firestore's does while its index is building or not
  * deployed, so search_feed_items scans the last days word by word.
+ * What it does not cover: the indexed path itself, its paging, a search
+ * that stops with older articles unread (`truncated: true`) and the
+ * `{ items, truncated }` shape search_feed_items then gives. searchItems'
+ * indexed path, paging and `truncated` are covered in
+ * reader/search.spec.ts and reader/reader.emulator.spec.ts; the tool's
+ * `{ items, truncated }` shape is covered by no spec.
  */
 function noWordIndex(db: Firestore): Firestore {
   const building = Object.assign(new Error('9 FAILED_PRECONDITION: the query requires an index'), {

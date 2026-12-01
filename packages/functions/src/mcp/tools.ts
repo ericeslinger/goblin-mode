@@ -5,7 +5,7 @@
 // and its own deviceId, so noteHistory keeps the version it replaced.
 // Every write also records an activity entry in the same commit, shown
 // in the app as What assistants changed.
-import { driveFiles, findWikiLinks, parseNote, wikiLinkTargets } from '@mossgoblin/editor/grammar';
+import { driveFiles, findWikiLinks, parseNote } from '@mossgoblin/editor/grammar';
 import {
   Activity,
   Attachment,
@@ -18,56 +18,9 @@ import {
   conceptId,
   CONTEXT_ID,
   CONTEXT_MAX,
-  FISH_BODY,
-  FISH_ID,
-  FISH_NAME,
-  type KitchenConfig,
-  MEALS,
-  type Meal,
-  addRecipeNote,
-  addSlotNote,
-  SET_ASIDE_HEADING,
   hostOf,
-  importPlaceholder,
-  recipeSkeleton,
-  ingredients,
-  isIsoDate,
-  kitchenConfig,
-  planStartFor,
-  planBody,
-  planId,
   planSlots,
-  planTitle,
-  setSlot,
-  shortDate,
-  SHOPPING_LIST_NAME,
-  feedsList,
-  listIsOlder,
-  shoppingListBody,
-  shoppingListId,
-  shoppingListTitle,
-  pruneWrote,
-  slotKey,
-  type PlannedDinner,
   type Slot,
-  listSections,
-  PANTRY_BODY,
-  PANTRY_ID,
-  PANTRY_TITLE,
-  editPantry,
-  onHand,
-  pantryItems,
-  recipeKeys,
-  useUp,
-  madeHistory,
-  suggestRecipes,
-  mealLabel,
-  replanGrocery,
-  weekdayOf,
-  isImportPlaceholder,
-  methodSteps,
-  recipeBody,
-  untouchedRecipe,
   MODULES,
   QUEUE_MAX,
   type ModuleId,
@@ -114,7 +67,6 @@ import {
 import { getStorage } from 'firebase-admin/storage';
 import { publicFetch } from '../attachments/import';
 import { type ImportedRecipe, readRecipe } from '../kitchen/recipe-import';
-import { screenRecipe } from '../kitchen/screen';
 import type { RawProposal } from '../organize/proposals';
 import { storeSuggestions } from '../organize/store';
 import { searchItems } from '../reader/firestore-store';
@@ -124,7 +76,6 @@ import { addLines, setItem } from './lines';
 import {
   type KeyFor,
   NoteCodec,
-  type NoteForms,
   NoteSnap,
   SEALED_LEFT_OUT,
   SEALED_TITLE,
@@ -135,6 +86,19 @@ import { ToolError } from './tool-error';
 import { cutsOf, joined } from './verbatim';
 import type { ToolsContext } from './tools/context';
 import { createHabit, listHabits, logHabit, todaysHabits, updateHabit } from './tools/habits';
+import {
+  createRecipe,
+  finishPastedImport,
+  finishRecipeImport,
+  getMealPlan,
+  getPantry,
+  importRecipe,
+  logMeal,
+  planMeal,
+  suggestRecipes,
+  updatePantry,
+  useUp,
+} from './tools/kitchen';
 import { createReminder, listReminders, reminderView, updateReminder } from './tools/reminders';
 import {
   type Data,
@@ -145,7 +109,14 @@ import {
   nameList,
   newId,
   parseTime,
+  plural,
+  targetsOf,
+  skippedNote,
+  titleIn,
+  touched,
+  touchedNew,
   unique,
+  withSkipped,
   withoutDeletes,
 } from './tools/shared';
 
@@ -186,33 +157,6 @@ function named(id: string, d: Data) {
   };
 }
 
-/** The `[[names]]` in a body, as raw targets. */
-const targetsOf = (body: string) => wikiLinkTargets(parseNote(body));
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/**
- * A note the run touched, as its activity entry names it. A sealed
- * note's title is not written out there in the clear (2026-11-12): the
- * entry says "Sealed note", and the app shows the note's own title.
- * Since 2026-11-13 a note is sealed here when any of its fields is
- * (`recordForm`), so a plain title beside a sealed body is not named.
- */
-const touched = (id: string, d: Data, forms: NoteForms): Touched => ({
-  id,
-  title: shownTitle(d['title'], recordForm(forms)),
-});
-/**
- * A note the run made, so putting the run back archives it (#211). Its
- * forms are the ones it was written in (sealed throughout, as every new
- * note is since 2026-11-15), so it is named as a sealed note.
- */
-const touchedNew = (id: string, d: Data, forms: NoteForms): Touched => ({
-  ...touched(id, d, forms),
-  made: true,
-});
-/** A note as a run's summary names it: a sealed note as "a sealed note" (`recordForm`). */
-const titleIn = (title: unknown, forms: NoteForms) =>
-  shownTitle(title, recordForm(forms), 'a sealed note');
 /**
  * A note whose fields the run changed, with the value each had before,
  * null where it was absent, so putting the run back restores them
@@ -520,25 +464,6 @@ function sealedSummary(doc: NoteSnap) {
 /** A list entry's title for sorting; a sealed one left out sorts first. */
 const nameOf = (entry: object) => ('title' in entry ? String(entry.title) : '');
 
-/** How many sealed notes a search or scan could not open, said beside its result. */
-function skippedNote(n: number, what: string) {
-  return {
-    sealedSkipped: n,
-    sealed:
-      `${plural(n, 'sealed note')} could not be opened here, so ${n === 1 ? 'its' : 'their'} ` +
-      `text was not ${what}.`,
-  };
-}
-
-/**
- * A search's hits, as before; when it met sealed notes it could not
- * open, `{ items, sealedSkipped, sealed }` instead, as search_feed_items
- * says `truncated` (#197).
- */
-function withSkipped<T>(items: T[], skipped: number, what = 'searched') {
-  return skipped ? { items, ...skippedNote(skipped, what) } : items;
-}
-
 /**
  * How a note takes new material (#231), as get_note and use_template
  * show it under `takes`: the mode, set or inherited from its living
@@ -611,7 +536,18 @@ export class NotesTools {
       notes: () => this.notes(),
       reminders: () => this.reminders(),
       readNote: (id, tx) => this.readNote(id, tx),
+      readNotes: (ids, tx) => this.readNotes(ids, tx),
       queryNotes: (q) => this.queryNotes(q),
+      writeNote: (w, how, ref, data) => this.writeNote(w, how, ref, data),
+      bodyHash: (note, text) => this.bodyHash(note, text),
+      names: () => this.names(),
+      unnamedKnown: () => this.unnamedKnown(),
+      refuseWhileUnnamed: (what) => this.refuseWhileUnnamed(what),
+      relink: (body, index, stored) => this.relink(body, index, stored),
+      by: () => this.by(),
+      stamp: () => this.stamp(),
+      editBody: (id, tool, edit, opts) => this.editBody(id, tool, edit, opts),
+      fetchRecipe: this.fetchRecipe,
       requireModule: (id, what) => this.requireModule(id, what),
       checkStage: (parent, stage, tx, tags) => this.checkStage(parent, stage, tx, tags),
       activity: (tool, summary, notes, reminders) => this.activity(tool, summary, notes, reminders),
@@ -1141,713 +1077,6 @@ export class NotesTools {
       );
       return { id, title: data.title, type: data.conceptType };
     });
-  }
-
-  /**
-   * A recipe (#127): its name, ingredient lines and steps as given (the
-   * recipe's or Eric's words, not Claude's), notes, servings and source.
-   * Refused when Kitchen is off or the name already answers to a note.
-   */
-  async createRecipe(args: {
-    name: string;
-    ingredients: string[];
-    method: string[];
-    notes?: string;
-    servings?: number;
-    source?: { url?: string; text?: string };
-  }) {
-    await this.requireModule('kitchen', 'making a recipe');
-    const name = args.name.trim();
-    if (!name) throw new ToolError('name must not be empty');
-    if (name.length > MAX_NAME) throw new ToolError(`a name is at most ${MAX_NAME} characters`);
-    const names = await this.names();
-    const owner = names.get(normalizeName(name));
-    // An empty stub concept (a link written before the recipe) is folded
-    // in, archived with mergedInto, as the app does; anything else refuses.
-    const stubDoc = owner === undefined ? undefined : await this.readNote(owner);
-    // A sealed stub that does not open is not known to be empty: not folded.
-    const stub = stubDoc?.locked ? undefined : stubDoc?.data();
-    const foldable =
-      stub?.['kind'] === 'concept' &&
-      !String(stub['body'] ?? '').trim() &&
-      !((stub['synonyms'] as string[] | undefined) ?? []).length;
-    if (owner !== undefined && !foldable) {
-      throw new ToolError(`already a name in the garden: ${name} (${owner})`);
-    }
-    // A sealed concept or recipe that did not open may have this name.
-    this.refuseWhileUnnamed(`making the recipe ${name}`);
-    const body = recipeBody(args);
-    const source = Object.fromEntries(
-      Object.entries(args.source ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()),
-    );
-    const now = Timestamp.fromMillis(this.now());
-    const data = Note.parse({
-      kind: 'recipe',
-      body,
-      title: name,
-      // The name stays as given: a settle never retitles a recipe.
-      titleSource: 'user',
-      links: resolveLinks(targetsOf(body), names),
-      tags: [],
-      ...(Object.keys(source).length ? { source } : {}),
-      ...(args.servings && args.servings > 0 ? { servings: Math.round(args.servings) } : {}),
-      archived: false,
-      createdAt: now,
-      updatedAt: now,
-      ...this.by(),
-    });
-    const id = newId();
-    const batch = this.db.batch();
-    const forms = SEALED_FORMS;
-    await this.writeNote(batch, 'set', this.notes().doc(id), data);
-    if (owner !== undefined) {
-      await this.writeNote(batch, 'update', this.notes().doc(owner), {
-        archived: true,
-        mergedInto: id,
-        ...this.stamp(),
-      });
-    }
-    batch.set(
-      ...this.activity('create_recipe', `Made the recipe ${titleIn(name, forms)}`, [
-        touchedNew(id, data, forms),
-      ]),
-    );
-    await batch.commit();
-    return {
-      id,
-      title: name,
-      ingredients: ingredients(body).length,
-      steps: methodSteps(body).length,
-    };
-  }
-
-  /**
-   * The name an imported recipe takes (#128): the page's, else with its
-   * site after it, else none. An empty stub concept of that name (a
-   * [[link]] written first) is folded in, as create_recipe does.
-   */
-  private async importedName(
-    name: string,
-    url: string,
-    self?: string,
-  ): Promise<{ title: string; stub?: string } | undefined> {
-    const names = await this.names();
-    // A sealed concept or recipe that did not open may have the name:
-    // the import keeps its placeholder name rather than take it.
-    if (this.unnamedKnown()) return undefined;
-    for (const title of [name.slice(0, MAX_NAME), `${name} (${hostOf(url)})`.slice(0, MAX_NAME)]) {
-      const owner = names.get(normalizeName(title));
-      if (owner === undefined || owner === self) return { title };
-      const found = await this.readNote(owner);
-      const stub = found.locked ? undefined : found.data();
-      if (
-        stub?.['kind'] === 'concept' &&
-        !String(stub['body'] ?? '').trim() &&
-        !((stub['synonyms'] as string[] | undefined) ?? []).length
-      ) {
-        return { title, stub: owner };
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Asks for the recipe at a link (#128), as the app does: a recipe note
-   * named for its site, with the link and importState 'requested', which
-   * the recipeImport trigger reads and fills in. Claude in a chat never
-   * reads the page: what reads it on the server has no tools (Eric,
-   * 2026-10-18), and lines that do not read as a recipe are set aside.
-   */
-  async importRecipe(args: { url: string }) {
-    await this.requireModule('kitchen', 'importing a recipe');
-    const url = args.url.trim();
-    if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new ToolError('url must be an http or https link');
-    const names = await this.names();
-    // Its placeholder name may be a sealed recipe's that did not open.
-    this.refuseWhileUnnamed('importing a recipe');
-    let n = 1;
-    while (names.has(normalizeName(importPlaceholder(url, n)))) n++;
-    const title = importPlaceholder(url, n);
-    const body = recipeSkeleton();
-    const now = Timestamp.fromMillis(this.now());
-    const data = Note.parse({
-      kind: 'recipe',
-      body,
-      title,
-      titleSource: 'user',
-      links: [],
-      tags: [],
-      source: { url },
-      importState: 'requested',
-      archived: false,
-      createdAt: now,
-      updatedAt: now,
-      ...this.by(),
-    });
-    const id = newId();
-    const batch = this.db.batch();
-    const forms = SEALED_FORMS;
-    await this.writeNote(batch, 'set', this.notes().doc(id), data);
-    batch.set(
-      ...this.activity('import_recipe', `Asked to import a recipe from ${hostOf(url)}`, [
-        touchedNew(id, data, forms),
-      ]),
-    );
-    await batch.commit();
-    return {
-      id,
-      title,
-      importState: 'requested',
-      next:
-        'The server is reading the page. get_note on this id in a minute shows the recipe ' +
-        '(importState done) or why it failed (importError). Do not read the page yourself. ' +
-        'If the site does not let Mossgoblin read its pages, Eric can paste the page into ' +
-        'the recipe in the app (Paste the page instead), or tell you the recipe for ' +
-        'create_recipe.',
-    };
-  }
-
-  /**
-   * The app asked for an import (#128): a recipe note with its source
-   * url and importState 'requested'. Claims it ('working'), reads the
-   * page, and fills the note in. Text Eric has written meanwhile stays:
-   * the page's recipe then goes beside it as the original text. A name
-   * he has given stays too.
-   */
-  async finishRecipeImport(
-    id: string,
-    read: (url: string) => Promise<ImportedRecipe> = this.fetchRecipe,
-  ): Promise<'done' | 'failed' | 'skipped'> {
-    const ref = this.notes().doc(id);
-    const url = await this.db.runTransaction(async (tx) => {
-      const found = await this.readNote(id, tx);
-      const data = found.known();
-      const source = data?.['source'] as { url?: unknown } | undefined;
-      if (data?.['kind'] !== 'recipe' || data['importState'] !== 'requested') return undefined;
-      if (typeof source?.url !== 'string') return undefined;
-      await this.writeNote(tx, 'update', ref, { importState: 'working' });
-      return source.url;
-    });
-    if (url === undefined) return 'skipped';
-    // Whatever goes wrong once claimed says so: a note left 'working'
-    // would read its page forever, with no Try again (review on #136).
-    try {
-      await this.fillImport(ref, id, url, await read(url));
-      return 'done';
-    } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      const still = await this.readNote(id);
-      if (still.exists) {
-        await this.writeNote(null, 'update', ref, {
-          importState: 'failed',
-          importError: why.slice(0, 500),
-        });
-      }
-      return 'failed';
-    }
-  }
-
-  /**
-   * A failed import done again from the page Eric pasted (2026-11-14),
-   * for a site that will not let Mossgoblin read it: `read` reads the
-   * paste as the trigger reads a fetched page, and the recipe is filled
-   * in the same way, its link kept as its source, so it is marked as
-   * imported from a page. Claimed as the trigger claims, so the two
-   * never fill one recipe. A paste that holds no recipe puts the note
-   * back as it was, failed with its first reason, and says why here.
-   */
-  async finishPastedImport(
-    id: string,
-    read: (url: string) => Promise<ImportedRecipe>,
-  ): Promise<{ state: 'done' } | { state: 'failed'; error: string }> {
-    await this.requireModule('kitchen', 'importing a recipe');
-    const ref = this.notes().doc(id);
-    const url = await this.db.runTransaction(async (tx) => {
-      const found = await this.readNote(id, tx);
-      const data = found.known();
-      const source = data?.['source'] as { url?: unknown } | undefined;
-      if (data?.['kind'] !== 'recipe' || inTrash(data)) throw new ToolError(`no recipe ${id}`);
-      if (typeof source?.url !== 'string') {
-        throw new ToolError('this recipe has no link to import from');
-      }
-      if (data['importState'] === 'requested' || data['importState'] === 'working') {
-        throw new ToolError('this recipe is being read already; wait for it to finish');
-      }
-      if (data['importState'] !== 'failed') {
-        throw new ToolError('only a recipe whose import failed takes a pasted page');
-      }
-      await this.writeNote(tx, 'update', ref, { importState: 'working' });
-      return source.url;
-    });
-    try {
-      await this.fillImport(ref, id, url, await read(url));
-      return { state: 'done' };
-    } catch (err) {
-      const still = await this.readNote(id);
-      if (still.exists) {
-        await this.writeNote(null, 'update', ref, { importState: 'failed' });
-      }
-      return {
-        state: 'failed',
-        error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
-      };
-    }
-  }
-
-  /** Fills a claimed import in from the recipe read off its page. */
-  private async fillImport(
-    ref: DocumentReference,
-    id: string,
-    url: string,
-    recipe: ImportedRecipe,
-  ): Promise<void> {
-    // Lines that do not read as a recipe's words stay out of the recipe.
-    const { recipe: kept, setAside } = screenRecipe(recipe);
-    if (!kept.ingredients.length && !kept.method.length) {
-      throw new Error('nothing on the page read as a recipe');
-    }
-    const named = kept.name ? await this.importedName(kept.name, url, id) : undefined;
-    const names = await this.names();
-    const body = recipeBody(kept);
-    const aside = setAside.length
-      ? [SET_ASIDE_HEADING, ...setAside.map((l) => `- ${l}`)].join('\n')
-      : '';
-    await this.db.runTransaction(async (tx) => {
-      const doc = await this.readNote(id, tx);
-      if (!doc.exists) return;
-      const current = doc.data()!;
-      const update: Data = {
-        importState: 'done',
-        importError: FieldValue.delete(),
-        ...this.stamp(),
-      };
-      const text = String(current['body'] ?? '');
-      const source = { ...(current['source'] as Data) };
-      if (untouchedRecipe(text)) {
-        update['body'] = body;
-        update['baseHash'] = await this.bodyHash(doc, text);
-        update['links'] = this.relink(body, names, current['links']);
-        if (aside) source['text'] = aside;
-      } else {
-        source['text'] = [body, aside].filter(Boolean).join('\n\n');
-      }
-      if (source['text'] !== undefined) update['source'] = source;
-      const title = String(current['title'] ?? '');
-      const rename = named && isImportPlaceholder(title, url) ? named : undefined;
-      if (rename) update['title'] = rename.title;
-      if (current['servings'] === undefined && kept.servings) {
-        update['servings'] = kept.servings;
-      }
-      const { importError: _, ...shown } = update;
-      Note.parse({ ...current, ...shown });
-      // The recipe keeps the form its text was found in.
-      await this.writeNote(tx, 'update', ref, update);
-      if (rename?.stub) {
-        // No text in this write, so no form to keep; none is sealed.
-        await this.writeNote(tx, 'update', this.notes().doc(rename.stub), {
-          archived: true,
-          mergedInto: id,
-          ...this.stamp(),
-        });
-      }
-      const after = { ...current, ...shown } as Data;
-      tx.set(
-        ...this.activity(
-          'import_recipe',
-          `Imported the recipe ${titleIn(after['title'], doc.forms)} from ${hostOf(url)}` +
-            (setAside.length ? `, setting aside ${plural(setAside.length, 'line')}` : ''),
-          [touched(id, after, doc.forms)],
-        ),
-      );
-    });
-  }
-
-  /** Kitchen's configuration (#129), defaults filling what is unset. */
-  private async kitchenConfig(): Promise<KitchenConfig> {
-    const doc = await this.db.doc(paths.modules(this.uid)).get();
-    return kitchenConfig(doc.get('kitchen.config'));
-  }
-
-  /** The week a date is in, refusing what is not a date. */
-  private async week(date: string): Promise<{ start: string; config: KitchenConfig }> {
-    if (!isIsoDate(date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
-    const config = await this.kitchenConfig();
-    const plans = await this.queryNotes(
-      this.notes().where('kind', '==', 'mealplan').select('periodStart'),
-    );
-    const starts = plans.map((d) => d.get('periodStart')).filter((v) => typeof v === 'string');
-    return { start: planStartFor(date, config.weekStart, starts), config };
-  }
-
-  /**
-   * The plan for the week starting `start`, made if missing (#129): its
-   * slots from the configuration, the fish dinner linked to the "Fish of
-   * the week" placeholder recipe, which is made too if missing. Says
-   * whether it made the plan.
-   */
-  private async ensurePlan(
-    start: string,
-    config: KitchenConfig,
-  ): Promise<{ id: string; made: boolean }> {
-    const id = planId(start);
-    const names = await this.names();
-    const made = await this.db.runTransaction(async (tx) => {
-      const ref = this.notes().doc(id);
-      const fish = this.notes().doc(FISH_ID);
-      const [plan, placeholder] = await this.readNotes([id, FISH_ID], tx);
-      if (plan.exists) return false;
-      const now = Timestamp.fromMillis(this.now());
-      const base = { links: [], tags: [], archived: false, createdAt: now, updatedAt: now };
-      const by = this.by();
-      const body = planBody(start, config);
-      // Both born sealed, as every note is (2026-11-15).
-      const forms = SEALED_FORMS;
-      const fishNamed = names.get(normalizeName(FISH_NAME));
-      // Not while a sealed concept or recipe's name is unknown here: it
-      // may be the placeholder's own, made with another id.
-      if (
-        body.includes(`[[${FISH_NAME}]]`) &&
-        !placeholder.exists &&
-        fishNamed === undefined &&
-        !this.unnamedKnown()
-      ) {
-        await this.writeNote(
-          tx,
-          'set',
-          fish,
-          Note.parse({
-            ...base,
-            ...by,
-            kind: 'recipe',
-            body: FISH_BODY,
-            title: FISH_NAME,
-            titleSource: 'user',
-          }),
-        );
-        names.set(normalizeName(FISH_NAME), FISH_ID);
-      }
-      await this.writeNote(
-        tx,
-        'set',
-        ref,
-        Note.parse({
-          ...base,
-          ...by,
-          kind: 'mealplan',
-          body,
-          title: planTitle(start),
-          titleSource: 'user',
-          periodStart: start,
-          links: resolveLinks(targetsOf(body), names),
-        }),
-      );
-      return true;
-    });
-    return { id, made };
-  }
-
-  /**
-   * A week's meal plan (#129): each slot with its day, date, meal, what
-   * is planned (a recipe, delivery, out, empty), whether it was made,
-   * any ratio, and the notes under it. A week not planned yet reads as
-   * its empty slots, without being made.
-   */
-  async getMealPlan(args: { date: string }) {
-    await this.requireModule('kitchen', 'reading the meal plan');
-    const { start, config } = await this.week(args.date);
-    const id = planId(start);
-    const doc = await this.readNote(id);
-    const body = doc.exists ? String(doc.get('body') ?? '') : planBody(start, config);
-    const names = await this.names();
-    return {
-      id,
-      periodStart: start,
-      exists: doc.exists,
-      slots: planSlots(body, start).map(({ line: _, ...s }) => ({
-        ...s,
-        ...(s.recipe ? { recipeId: names.get(normalizeName(s.recipe)) ?? null } : {}),
-      })),
-    };
-  }
-
-  /**
-   * Plans one meal (#129): the slot's text after its colon, e.g.
-   * "[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear.
-   * A [[link]] must name a recipe. The week's plan is made if missing.
-   */
-  async planMeal(args: { date: string; meal?: Meal; slot: string }) {
-    await this.requireModule('kitchen', 'planning a meal');
-    const { start, config } = await this.week(args.date);
-    const meal = args.meal ?? 'dinner';
-    if (!MEALS.includes(meal)) throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
-    const text = args.slot.trim().replace(/\s*\n\s*/g, ' ');
-    const link = /^\[\[([^\]|]+)/.exec(text)?.[1]?.trim();
-    if (link) {
-      const owner = (await this.names()).get(normalizeName(link));
-      const kind = owner === undefined ? undefined : (await this.readNote(owner)).get('kind');
-      if (kind !== 'recipe') {
-        throw new ToolError(`no recipe named ${link}; make it with create_recipe or import_recipe`);
-      }
-    }
-    const { id, made } = await this.ensurePlan(start, config);
-    const day = weekdayOf(args.date);
-    const when = `${day} ${meal} (${shortDate(args.date)})`;
-    let before: Slot | undefined;
-    let others: Slot[] = [];
-    const result = await this.editBody(
-      id,
-      'plan_meal',
-      (body) => {
-        const slots = planSlots(body, start);
-        before = slots.find((s) => s.day === day && s.meal === meal);
-        // Dinners already made need nothing more from the shop.
-        others = slots.filter((s) => s !== before && !s.made);
-        const next = setSlot(body, start, day, meal, text);
-        if (next === body) return undefined;
-        return { body: next, summary: text ? `Planned ${when}: ${text}` : `Cleared ${when}` };
-      },
-      { made },
-    );
-    const after = planSlots(`- [ ] ${day} ${meal}: ${text}`, start)[0];
-    const grocery = result.changed
-      ? await this.replanGrocery(start, config, before, after, mealLabel(day, meal), others)
-      : { list: null, added: 0, removed: 0 };
-    return { id, periodStart: start, day, meal, slot: text, changed: result.changed, grocery };
-  }
-
-  /**
-   * The grocery list the plan feeds (#130): the one Kitchen's settings
-   * name, else the living note of the Shopping list template.
-   */
-  private async groceryList(config: KitchenConfig): Promise<string | undefined> {
-    if (config.groceryList) {
-      const named = await this.readNote(config.groceryList);
-      if (named.exists && named.get('archived') !== true && !inTrash(named.known()))
-        return named.id;
-    }
-    const shopping = await this.shoppingTemplate();
-    if (!shopping) return undefined;
-    const living = await this.queryNotes(this.notes().where('fromTemplate', '==', shopping.id));
-    const newest = living
-      .filter((d) => d.get('archived') !== true && !inTrash(d.known()))
-      .sort((a, b) => (millis(b.get('updatedAt')) ?? 0) - (millis(a.get('updatedAt')) ?? 0))[0];
-    return newest?.id;
-  }
-
-  /** The Shopping list template, if there is one. */
-  private async shoppingTemplate() {
-    const templates = await this.queryNotes(this.notes().where('kind', '==', 'template'));
-    return templates.find(
-      (d) =>
-        d.known()!['title'] === SHOPPING_LIST_NAME &&
-        d.get('archived') !== true &&
-        !inTrash(d.known()),
-    );
-  }
-
-  /**
-   * The list a dinner planned into the week starting `start` goes on
-   * (#207). A list for an older week is archived, never deleted, and
-   * the week gets its own, as the app makes it: the Shopping list
-   * template's text without its instructions or Meal plan section, the
-   * old list's staples, `periodStart` and the week's name (or the one
-   * the phone started already). A list from before #207, with no week,
-   * is taken as this week's: its `periodStart` is stamped. A list for
-   * this week or a newer one, or one with no template to follow, stays.
-   * Returns the list's id and week.
-   */
-  private async weekList(
-    current: string,
-    start: string,
-  ): Promise<{ id: string; start: string | undefined }> {
-    const [names, shopping] = await Promise.all([this.names(), this.shoppingTemplate()]);
-    return this.db.runTransaction(async (tx) => {
-      const oldRef = this.notes().doc(current);
-      const old = await this.readNote(current, tx);
-      const raw = old.get('periodStart');
-      const was = typeof raw === 'string' ? raw : undefined;
-      const stay = { id: current, start: was };
-      if (!old.exists || old.get('archived') === true || inTrash(old.known())) return stay;
-      const title = titleIn(old.get('title'), old.forms) || 'the grocery list';
-      if (was === undefined) {
-        const update = { ...this.stamp(), periodStart: start };
-        Note.parse({ ...old.data(), ...update });
-        await this.writeNote(tx, 'update', oldRef, update);
-        tx.set(
-          ...this.activity(
-            'plan_meal',
-            `Made ${title} the list for the week of ${shortDate(start)}`,
-            [touched(current, old.data()!, old.forms)],
-          ),
-        );
-        return { id: current, start };
-      }
-      if (!listIsOlder(was, start)) return stay;
-      const own = old.get('fromTemplate');
-      const templateId = typeof own === 'string' ? own : shopping?.id;
-      const template = templateId ? await this.readNote(templateId, tx) : undefined;
-      if (!template?.exists || template.get('kind') !== 'template' || inTrash(template.known()))
-        return stay;
-      // The phone may have started the week's list already, offline.
-      let ref = this.notes().doc(shoppingListId(start));
-      const derived = await this.readNote(ref.id, tx);
-      const name = shoppingListTitle(start);
-      const forms = SEALED_FORMS;
-      if (!derived.exists || derived.get('archived') === true || inTrash(derived.known())) {
-        if (derived.exists) ref = this.notes().doc(newId());
-        const body = shoppingListBody(
-          String(template.get('body') ?? ''),
-          template.get('instructions') as string | undefined,
-          String(old.get('body') ?? ''),
-        );
-        const now = Timestamp.fromMillis(this.now());
-        const data = Note.parse({
-          kind: 'text',
-          body,
-          title: name,
-          titleSource: 'user',
-          links: resolveLinks(targetsOf(body), names),
-          tags: [],
-          fromTemplate: template.id,
-          periodStart: start,
-          archived: false,
-          createdAt: now,
-          updatedAt: now,
-          ...this.by(),
-        });
-        await this.writeNote(tx, 'set', ref, data);
-      }
-      const archived = { ...this.stamp(), archived: true };
-      Note.parse({ ...old.data(), ...archived });
-      await this.writeNote(tx, 'update', oldRef, archived);
-      tx.set(
-        ...this.activity('plan_meal', `Started ${titleIn(name, forms)} and archived ${title}`, [
-          touched(ref.id, { title: name }, forms),
-          touched(current, old.data()!, old.forms),
-        ]),
-      );
-      return { id: ref.id, start };
-    });
-  }
-
-  /** A slot's dinner, as the grocery list needs it: its recipe's text and ratio. */
-  private async dinnerOf(
-    slot: Slot | undefined,
-    label: string,
-    /** Its plan's first day, for its key in Kitchen's `wrote` (#207). */
-    start?: string,
-  ): Promise<PlannedDinner | undefined> {
-    if (!slot?.recipe) return undefined;
-    const id = (await this.names()).get(normalizeName(slot.recipe));
-    const found = id === undefined ? undefined : await this.readNote(id);
-    if (found?.get('kind') !== 'recipe') return undefined;
-    // A sealed recipe that does not open says so, rather than shopping for nothing.
-    const recipe = found.data()!;
-    return {
-      recipe: slot.recipe,
-      recipeBody: String(recipe['body'] ?? ''),
-      day: label,
-      ratio: slot.ratio,
-      ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
-    };
-  }
-
-  /**
-   * A slot of the plan starting `start` changed (#130): the lines Kitchen
-   * recorded the old dinner writing come off while untouched, the new
-   * dinner's go on and are recorded (`wrote`, #207), and where the list
-   * files things is remembered in Kitchen's settings for next time. A
-   * dinner planned into a week newer than the list's starts that week's
-   * list first (`weekList`, #207); one in an older week feeds no list.
-   */
-  private async replanGrocery(
-    start: string,
-    config: KitchenConfig,
-    before: Slot | undefined,
-    after: Slot | undefined,
-    label: string,
-    others: readonly Slot[] = [],
-  ): Promise<{ list: string | null; added: number; removed: number }> {
-    const [current, from, to, ...rest] = await Promise.all([
-      this.groceryList(config),
-      this.dinnerOf(before, label, start),
-      this.dinnerOf(after, label, start),
-      ...others.map((s) => this.dinnerOf(s, mealLabel(s.day, s.meal), start)),
-    ]);
-    if (!current || (!from && !to)) return { list: current ?? null, added: 0, removed: 0 };
-    // A dinner in a week older than the list's feeds no list (#207, 2026-11-09).
-    const held = (await this.readNote(current)).get('periodStart');
-    if (!feedsList(typeof held === 'string' ? held : undefined, start)) {
-      return { list: current, added: 0, removed: 0 };
-    }
-    const { id: list, start: listStart } = to
-      ? await this.weekList(current, start)
-      : { id: current, start: undefined };
-    let counts = { added: 0, removed: 0 };
-    let sections: Record<string, string> = {};
-    let wrote: Record<string, string[]> = config.wrote;
-    let week = listStart;
-    // What is on hand is not shopped for (#131).
-    const pantry = await this.pantryBody();
-    await this.editBody(list, 'plan_meal', (body, title) => {
-      sections = listSections(body);
-      const remembered = { ...config.sections, ...sections };
-      const planned = rest.filter((d): d is PlannedDinner => !!d);
-      const next = replanGrocery(body, from, to, remembered, onHand(pantry), planned, config.wrote);
-      counts = { added: next.added, removed: next.removed };
-      wrote = next.wrote;
-      if (next.body === body) return undefined;
-      const parts = [
-        next.added && `added ${plural(next.added, 'line')}`,
-        next.removed && `took off ${plural(next.removed, 'line')}`,
-      ].filter(Boolean);
-      return { body: next.body, summary: `${title}: ${parts.join(' and ')} for ${label}` };
-    });
-    if (week === undefined) {
-      const was = (await this.readNote(list)).get('periodStart');
-      week = typeof was === 'string' ? was : undefined;
-    }
-    const learned = { ...config.sections, ...sections };
-    // An update, not a merge, so a slot's lines taken off leave the record.
-    await this.db.doc(paths.modules(this.uid)).update({
-      'kitchen.config.sections': learned,
-      'kitchen.config.wrote': pruneWrote(wrote, week),
-      ...(list !== current ? { 'kitchen.config.groceryList': list } : {}),
-      updatedAt: Timestamp.fromMillis(this.now()),
-    });
-    return { list, ...counts };
-  }
-
-  /**
-   * After a meal (#129): Eric's words on how it went, or what a delivery
-   * was and from where, as a line under its slot on the plan; for a
-   * recipe, also a dated line under its Notes.
-   */
-  async logMeal(args: { date: string; meal?: Meal; note: string }) {
-    await this.requireModule('kitchen', 'noting a meal');
-    const { start } = await this.week(args.date);
-    const meal = args.meal ?? 'dinner';
-    const note = args.note.trim();
-    if (!note) throw new ToolError('note must have some text');
-    const id = planId(start);
-    const plan = await this.readNote(id);
-    if (!plan.exists) throw new ToolError(`no plan for the week of ${start}`);
-    const slot = planSlots(String(plan.get('body') ?? ''), start).find(
-      (s) => s.date === args.date && s.meal === meal,
-    );
-    if (!slot) throw new ToolError(`no ${meal} on ${args.date} in the plan`);
-    await this.editBody(id, 'log_meal', (body) => ({
-      body: addSlotNote(body, start, slot.day, meal, note),
-      summary: `Noted ${slot.day} ${meal} (${shortDate(args.date)}) on the plan`,
-    }));
-    const recipe = slot.recipe && (await this.names()).get(normalizeName(slot.recipe));
-    if (recipe && (await this.readNote(recipe)).get('kind') === 'recipe') {
-      await this.editBody(recipe, 'log_meal', (body, title) => ({
-        body: addRecipeNote(body, `- ${shortDate(args.date)}: ${note}`),
-        summary: `Noted how ${title} went`,
-      }));
-    }
-    return { id, day: slot.day, meal, recipeId: recipe || null };
   }
 
   async updateNote(args: {
@@ -3317,147 +2546,6 @@ export class NotesTools {
     return result;
   }
 
-  /** What dinners just made used, taken off the pantry (#131); `always` stays. */
-  private async useUp(made: readonly Slot[]): Promise<string[]> {
-    const dinners = await Promise.all(made.map((s) => this.dinnerOf(s, s.day)));
-    const keys = new Set(dinners.flatMap((d) => (d ? [...recipeKeys(d.recipeBody)] : [])));
-    // No pantry, or an archived one: nothing to use up (review on #140).
-    if (!keys.size || !(await this.pantryBody())) return [];
-    let used: string[] = [];
-    await this.editBody(PANTRY_ID, 'check_item', (body) => {
-      const next = useUp(body, keys);
-      used = next.used;
-      if (!next.used.length) return undefined;
-      return { body: next.body, summary: `Took ${next.used.join(', ')} off what is on hand` };
-    });
-    return used;
-  }
-
-  /** The pantry's text, or '' while there is none. */
-  private async pantryBody(): Promise<string> {
-    const doc = await this.readNote(PANTRY_ID);
-    const live = doc.exists && doc.get('archived') !== true && !inTrash(doc.known());
-    return live ? String(doc.get('body') ?? '') : '';
-  }
-
-  /**
-   * The pantry, made if missing (#131): its name and the store's
-   * sections. An archived one is brought back, its text as it was.
-   * Says whether it made the pantry.
-   */
-  private async ensurePantry(): Promise<boolean> {
-    return this.db.runTransaction(async (tx) => {
-      const ref = this.notes().doc(PANTRY_ID);
-      const doc = await this.readNote(PANTRY_ID, tx);
-      if (doc.exists) {
-        if (doc.get('archived') === true) {
-          await this.writeNote(tx, 'update', ref, { archived: false, ...this.stamp() });
-        }
-        return false;
-      }
-      const now = Timestamp.fromMillis(this.now());
-      await this.writeNote(
-        tx,
-        'set',
-        ref,
-        Note.parse({
-          kind: 'pantry',
-          body: PANTRY_BODY,
-          title: PANTRY_TITLE,
-          titleSource: 'user',
-          links: [],
-          tags: [],
-          archived: false,
-          createdAt: now,
-          updatedAt: now,
-          ...this.by(),
-        }),
-      );
-      return true;
-    });
-  }
-
-  /**
-   * Recipes to suggest (#132): not made in the week before `date`, most
-   * of what they need on hand first, then the longest since made. Each
-   * says what would need buying.
-   */
-  async suggestRecipes(args: { date: string; limit?: number }) {
-    await this.requireModule('kitchen', 'suggesting recipes');
-    if (!isIsoDate(args.date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
-    const [recipes, plans, pantry] = await Promise.all([
-      this.queryNotes(this.notes().where('kind', '==', 'recipe')),
-      this.queryNotes(this.notes().where('kind', '==', 'mealplan')),
-      this.pantryBody(),
-    ]);
-    const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
-    // Sealed recipes and plans that do not open are left out, and counted.
-    const skipped = [...recipes, ...plans].filter((d) => live(d) && d.locked).length;
-    const open = (d: NoteSnap) => live(d) && !d.locked;
-    const made = madeHistory(
-      plans.filter(open).map((d) => ({
-        body: String(d.get('body') ?? ''),
-        periodStart: d.get('periodStart') as string | undefined,
-      })),
-    );
-    const suggested = suggestRecipes(
-      recipes.filter(open).map((d) => ({
-        id: d.id,
-        title: String(d.get('title') ?? ''),
-        body: String(d.get('body') ?? ''),
-      })),
-      made,
-      onHand(pantry),
-      args.date,
-      Math.min(Math.max(1, args.limit ?? 5), 20),
-    );
-    return withSkipped(suggested, skipped, 'read');
-  }
-
-  /** What is on hand (#131): each item, its amount as written, always, its section. */
-  async getPantry(_args: object = {}) {
-    await this.requireModule('kitchen', 'reading what is on hand');
-    const body = await this.pantryBody();
-    return {
-      id: PANTRY_ID,
-      exists: body !== '',
-      items: pantryItems(body).map(({ line: _, key: __, ...p }) => p),
-    };
-  }
-
-  /**
-   * Changes what is on hand (#131): items added (to a section, with an
-   * amount or always), removed, or marked always. Only the lines named
-   * change. The pantry is made if missing.
-   */
-  async updatePantry(args: {
-    add?: { item: string; amount?: string; always?: boolean; section?: string }[];
-    remove?: string[];
-    always?: string[];
-  }) {
-    await this.requireModule('kitchen', 'changing what is on hand');
-    if (!args.add?.length && !args.remove?.length && !args.always?.length) {
-      throw new ToolError('say what to add, remove or mark always');
-    }
-    const made = await this.ensurePantry();
-    const result = await this.editBody(
-      PANTRY_ID,
-      'update_pantry',
-      (body) => {
-        const next = editPantry(body, args);
-        if (next === body) return undefined;
-        const parts = [
-          args.add?.length && `added ${args.add.map((a) => a.item).join(', ')}`,
-          args.remove?.length && `took off ${args.remove.join(', ')}`,
-          args.always?.length && `marked ${args.always.join(', ')} always`,
-        ].filter(Boolean);
-        return { body: next, summary: `On hand: ${parts.join('; ')}` };
-      },
-      { made },
-    );
-    return { changed: result.changed, ...(await this.getPantry()) };
-  }
-
   async uncheckItem(args: { id: string; item: string }) {
     return this.setItem(args, false);
   }
@@ -3474,6 +2562,56 @@ export class NotesTools {
       if (!result.changed) return undefined;
       return { body: result.body, summary: `${done ? 'Ticked' : 'Unticked'} ${result.text}` };
     });
+  }
+
+  // Kitchen (#127 to #132, #207): its tools are in tools/kitchen.ts (#349
+  // pass 4, second slice, 2026-12-01).
+
+  createRecipe(args: Parameters<typeof createRecipe>[1]) {
+    return createRecipe(this.ctx, args);
+  }
+
+  importRecipe(args: Parameters<typeof importRecipe>[1]) {
+    return importRecipe(this.ctx, args);
+  }
+
+  /** Called by the recipeImport trigger (kitchen/triggers.ts). */
+  finishRecipeImport(id: string, read?: (url: string) => Promise<ImportedRecipe>) {
+    return finishRecipeImport(this.ctx, id, read);
+  }
+
+  /** Called by the pasted-page callable (kitchen/callables.ts). */
+  finishPastedImport(id: string, read: (url: string) => Promise<ImportedRecipe>) {
+    return finishPastedImport(this.ctx, id, read);
+  }
+
+  getMealPlan(args: Parameters<typeof getMealPlan>[1]) {
+    return getMealPlan(this.ctx, args);
+  }
+
+  planMeal(args: Parameters<typeof planMeal>[1]) {
+    return planMeal(this.ctx, args);
+  }
+
+  logMeal(args: Parameters<typeof logMeal>[1]) {
+    return logMeal(this.ctx, args);
+  }
+
+  suggestRecipes(args: Parameters<typeof suggestRecipes>[1]) {
+    return suggestRecipes(this.ctx, args);
+  }
+
+  getPantry(_args: object = {}) {
+    return getPantry(this.ctx, _args);
+  }
+
+  updatePantry(args: Parameters<typeof updatePantry>[1]) {
+    return updatePantry(this.ctx, args);
+  }
+
+  /** What dinners just made used, for check_item (#131). */
+  private useUp(made: readonly Slot[]) {
+    return useUp(this.ctx, made);
   }
 
   // Habits (#324; DESIGN.md, Habits) and reminders: their tools are in
