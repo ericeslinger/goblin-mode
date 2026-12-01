@@ -11,13 +11,13 @@ import {
   madeHistory,
   moduleOn,
   nameIndex,
+  paths,
   planId,
 } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
 import { RunsService } from '../agent/runs.service';
 import { FIREBASE, type FirebaseHandles } from '../firebase';
 import { type FakeDb, provideFakeDb } from './fake-db';
-import { HABITS_API, type HabitsApi } from '../habits/habits.service';
 import { KeysService } from '../keys/keys.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { ModulesService } from '../modules/modules.service';
@@ -227,78 +227,59 @@ export function noteRecord(id: string, body: string): NoteRecord {
   };
 }
 
+/** A day's check-in as a spec gives it: `at` in ms, the epoch unless given. */
+export interface HabitDay {
+  state: 'done' | 'skipped';
+  at?: number;
+  answer?: string;
+  noteId?: string;
+}
+
+/** A stored month log from its days; none: there is no log. */
+export function habitLogData(days?: Record<string, HabitDay>): Record<string, unknown> | undefined {
+  return (
+    days && {
+      days: Object.fromEntries(
+        Object.entries(days).map(([k, e]) => [k, { ...e, at: stamp(e.at ?? 0) }]),
+      ),
+    }
+  );
+}
+
 /**
- * A stand-in Firestore seam for HabitsService (#324): `pushHabits` is a
- * snapshot of the habits, `pushLog` one of a month log by its id; the
- * logs listened to are in `logs`, and writes in `set`.
+ * The server's side of HabitsService's reads, over a `FakeDb` made
+ * `held` (#349, 2026-12-01): a listener hears nothing until it is
+ * answered here, so a spec says when the habits and each month log are
+ * heard; once answered, it hears every write as the cache gives it
+ * back, this device's own included.
  */
-export class FakeHabitsApi implements HabitsApi {
-  private nextHabits: (docs: { id: string; data: Record<string, unknown> }[]) => void = () =>
-    undefined;
-  readonly logs = new Map<string, (data: Record<string, unknown> | undefined) => void>();
-  readonly stopped: string[] = [];
-  listenHabits = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.nextHabits = next;
-      return vi.fn();
+export function habitsServer(db: FakeDb, uid = 'u1') {
+  const logs = (stopped: boolean) =>
+    db
+      .listeners()
+      .filter((l) => l.stopped === stopped && l.path.startsWith(`${paths.habitLogs(uid)}/`))
+      .map((l) => l.path.slice(paths.habitLogs(uid).length + 1));
+  const log = (id: string, days?: Record<string, HabitDay>) => {
+    db.put(paths.habitLog(uid, id), habitLogData(days));
+    db.serve(paths.habitLog(uid, id));
+  };
+  return {
+    /** The habits the server holds, heard. */
+    habits(docs: { id: string; data: Record<string, unknown> }[]): void {
+      db.load(paths.habits(uid), docs);
+      db.serve(paths.habits(uid));
     },
-  );
-  listenLog = vi.fn(
-    (_db: unknown, path: string, next: (data: Record<string, unknown> | undefined) => void) => {
-      const id = path.split('/').pop()!;
-      this.logs.set(id, next);
-      return () => {
-        this.stopped.push(id);
-        this.logs.delete(id);
-      };
+    /** A month log the server holds, by its id, heard; no days: there is none. */
+    log,
+    /** Every month log listened to, heard as given, else as none. */
+    allLogs(given: Record<string, Record<string, HabitDay>> = {}): void {
+      for (const id of logs(false)) log(id, given[id]);
     },
-  );
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge: boolean) =>
-    Promise.resolve(),
-  );
-  /** Made, unless a spec says the server had one, or was not reached. */
-  createIfAbsent = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>) =>
-    Promise.resolve(true),
-  );
-  /** Written, unless a spec says the day held an entry, or the server was not reached. */
-  setDayIfEmpty = vi.fn(
-    (_db: unknown, _path: string, _key: string, _data: Record<string, unknown>) =>
-      Promise.resolve(true),
-  );
-  remove = () => 'DELETE';
-  timestamp = (ms: number) => stamp(ms);
-
-  pushHabits(docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.nextHabits(docs);
-  }
-
-  /** A month log's snapshot, its days as given; undefined: it does not exist. */
-  pushLog(
-    id: string,
-    days?: Record<
-      string,
-      { state: 'done' | 'skipped'; at?: number; answer?: string; noteId?: string }
-    >,
-  ): void {
-    const next = this.logs.get(id);
-    if (!next) throw new Error(`not listening to ${id}`);
-    next(
-      days && {
-        days: Object.fromEntries(
-          Object.entries(days).map(([k, e]) => [k, { ...e, at: stamp(e.at ?? 0) }]),
-        ),
-      },
-    );
-  }
-
-  /** Every month log listened to that has not been heard yet, heard as empty. */
-  pushEmptyLogs(): void {
-    for (const next of this.logs.values()) next(undefined);
-  }
+    /** The month logs listened to now, by id, in the order they were asked for. */
+    logs: () => logs(false),
+    /** The month logs no longer listened to. */
+    stopped: () => logs(true),
+  };
 }
 
 /**
@@ -426,7 +407,6 @@ export function remindersTestProviders(db: FakeDb, now: () => number) {
     { provide: READER_API, useValue: new FakeReaderApi() },
     { provide: ITEMS_API, useValue: new FakeItemsApi() },
     { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
-    { provide: HABITS_API, useValue: new FakeHabitsApi() },
     { provide: NOW, useValue: now },
     { provide: TIME_ZONE, useValue: 'America/New_York' },
   ];

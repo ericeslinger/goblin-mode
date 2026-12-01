@@ -208,15 +208,12 @@ function rank(v: unknown): number {
   throw new FakeDbError('unimplemented', `FakeDb cannot order or compare ${key(v)}`);
 }
 
-/** Whether `rank` has no place for a value: a map, an array, anything else. */
-function isUnranked(v: unknown): boolean {
-  try {
-    rank(v);
-    return false;
-  } catch {
-    return true;
-  }
-}
+/**
+ * A stored map or array; not a time, though a spec's stand-in time is
+ * a map to `isMap`.
+ */
+const isMapOrArray = (v: unknown): boolean =>
+  Array.isArray(v) || (isMap(v) && millisOf(v) === undefined);
 
 function compare(a: unknown, b: unknown): number {
   const [ra, rb] = [rank(a), rank(b)];
@@ -254,10 +251,11 @@ function run(store: Map<string, Data>, collection: string, q: Query): DocData[] 
       if (v === undefined) return false;
       if (op === '==') return same(v, value);
       if (op === 'in') return (value as unknown[]).some((x) => same(v, x));
-      // A range filter holds only values of the operand's type; a map
-      // or an array is never one here, and does not match (review of
-      // #352: it threw, where Firestore passes it over).
-      if (isUnranked(v) || isUnranked(value)) return false;
+      // A range filter holds only values of the operand's type; a
+      // stored map or array is never one here, and does not match
+      // (review of #352: it threw, where Firestore passes it over). An
+      // operand the fake cannot order still throws (review of #353).
+      if (isMapOrArray(v)) return false;
       return rank(v) === rank(value) && compare(v, value) <= 0;
     });
   }
@@ -458,10 +456,14 @@ export class FakeDb implements Db {
     while (this.pending.length) this.acknowledge();
   }
 
-  /** Each listener's server answer, after its cache one (cacheFirst) or none (held). */
-  serve(): void {
+  /**
+   * Each listener's server answer (only those on `path`, when given),
+   * after its cache one (cacheFirst) or none (held).
+   */
+  serve(path?: string): void {
+    const at = path === undefined ? undefined : norm(path);
     for (const l of this.all) {
-      if (l.stopped || l.failed || l.served) continue;
+      if (l.stopped || l.failed || l.served || (at !== undefined && l.path !== at)) continue;
       l.served = true;
       this.deliver(l, true);
     }

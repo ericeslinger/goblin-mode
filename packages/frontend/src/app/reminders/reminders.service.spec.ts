@@ -98,7 +98,7 @@ describe('RemindersService', () => {
   });
 
   it('adds a reminder with its time and push time', () => {
-    const { reminders, db, push } = setup();
+    const { reminders, db } = setup();
     reminders.add({ text: '  buy a card ', dueAt: NOW + HOUR });
     const { path, data, merge } = lastWrite(db);
     expect(path).toMatch(/^users\/u1\/reminders\/[A-Za-z0-9]{20}$/);
@@ -125,7 +125,7 @@ describe('RemindersService', () => {
   });
 
   it('adds a Someday reminder with no times, and ignores empty text', () => {
-    const { reminders, db, push } = setup();
+    const { reminders, db } = setup();
     reminders.add({ text: '   ' });
     expect(db.set).not.toHaveBeenCalled();
     reminders.add({ text: 'learn the banjo' });
@@ -137,7 +137,7 @@ describe('RemindersService', () => {
   });
 
   it('adds a repeat at the chosen time, or 9 am when none is given', () => {
-    const { reminders, db, push } = setup();
+    const { reminders, db } = setup();
     const tonight = Date.parse('2026-10-07T01:00:00Z'); // 21:00 New York
     reminders.add({ text: 'journal', dueAt: tonight, repeat: 'daily' });
     expect(lastWrite(db).data['recurrence']).toEqual({

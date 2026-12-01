@@ -17,14 +17,15 @@ export const HOUR = 60 * 60 * 1000;
 export const NOW = Date.parse('2026-10-06T14:00:00Z');
 
 /**
- * Renders a component over the real service and a `FakeDb`.
- * `before` runs ahead of the first render, to push data or set inputs.
+ * Renders a component over the real service and a `FakeDb` (`db`, when
+ * given). `before` runs ahead of the first render, to push data or set
+ * inputs.
  */
 export async function renderWithReminders<T>(
   component: Type<T>,
   before?: (ctx: { db: FakeDb; reminders: RemindersService; fixture: ComponentFixture<T> }) => void,
+  db = new FakeDb(),
 ) {
-  const db = new FakeDb();
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   await TestBed.configureTestingModule({
@@ -49,9 +50,10 @@ export async function renderWithReminders<T>(
     auth,
     db,
     reminders,
-    /** Puts `docs` on the server as u1's reminders, and waits for the view. */
+    /** Puts `docs` on the server as u1's reminders, heard; waits for the view. */
     async push(docs: DocData[]) {
       db.load(paths.reminders('u1'), docs);
+      db.serve(paths.reminders('u1'));
       await fixture.whenStable();
     },
   };

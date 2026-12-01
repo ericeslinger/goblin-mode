@@ -5,14 +5,15 @@ import { AuthService } from '../auth.service';
 import { ModulesService } from '../modules/modules.service';
 import { TICK_MS, UNDO_MS } from '../reminders/reminders.service';
 import {
-  FakeHabitsApi,
   type FakeModules,
+  type HabitDay,
   habitDoc,
+  habitsServer,
   remindersTestProviders,
   stamp,
 } from '../testing/fakes';
 import { Router } from '@angular/router';
-import { FakeDb } from '../testing/fake-db';
+import { DELETED, FakeDb, fakeStamp } from '../testing/fake-db';
 import { newDataKey, openHabitAnswer, sealHabitAnswer } from '@mossgoblin/schema';
 import { CaptureService } from '../capture/capture.service';
 import { NoteKeyService } from '../notes/note-key.service';
@@ -21,7 +22,6 @@ import { TemplatesService } from '../templates/templates.service';
 import {
   ANSWER_DRAFTS_KEY,
   FRESH_MS,
-  HABITS_API,
   HELD_ANSWERS_KEY,
   HabitsService,
   answerFields,
@@ -44,13 +44,14 @@ function setup(
     providers?: unknown[];
   },
 ) {
-  const api = new FakeHabitsApi();
-  const auth = signal<User | null | undefined>(user);
   let clock = now;
+  // Held: the server answers a listener only when a spec says so.
+  const db = new FakeDb({ held: true, now: () => clock });
+  const server = habitsServer(db);
+  const auth = signal<User | null | undefined>(user);
   TestBed.configureTestingModule({
     providers: [
-      ...remindersTestProviders(new FakeDb(), () => clock),
-      { provide: HABITS_API, useValue: api },
+      ...remindersTestProviders(db, () => clock),
       { provide: AuthService, useValue: { user: auth } },
       ...(providers as []),
     ],
@@ -61,33 +62,32 @@ function setup(
   TestBed.tick();
   return {
     habits,
-    api,
+    db,
+    server,
     auth,
     modules,
     setNow: (t: number) => (clock = t),
     /** The habits' snapshot, then every log listened to as given, else empty. */
-    push(
-      docs: ReturnType<typeof habitDoc>[],
-      logs: Record<
-        string,
-        Record<string, { state: 'done' | 'skipped'; at?: number; answer?: string; noteId?: string }>
-      > = {},
-    ) {
-      api.pushHabits(docs);
+    push(docs: ReturnType<typeof habitDoc>[], logs: Record<string, Record<string, HabitDay>> = {}) {
+      server.habits(docs);
       TestBed.tick();
-      for (const id of api.logs.keys()) api.pushLog(id, logs[id]);
+      server.allLogs(logs);
       TestBed.tick();
     },
   };
 }
 
-/** The last write, its timestamps read back as millis. */
-function lastWrite(api: FakeHabitsApi) {
-  const [, path, data, merge] = api.set.mock.lastCall!;
-  return { path, data: plain(data), merge };
+/**
+ * The last write, its timestamps read back as millis and a removed
+ * field as 'DELETE'.
+ */
+function lastWrite(db: FakeDb) {
+  const [path, data, opts] = db.set.mock.lastCall!;
+  return { path, data: plain(data), merge: !!opts?.merge };
 }
 
 function plain(v: unknown): unknown {
+  if (v === DELETED) return 'DELETE';
   if (v && typeof v === 'object') {
     const ms = (v as { toMillis?: () => number }).toMillis?.();
     if (ms !== undefined) return ms;
@@ -96,9 +96,11 @@ function plain(v: unknown): unknown {
   return v;
 }
 
-/** The server's refusal, as Firestore rejects a write it will not take. */
-const refusal = () =>
-  Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
+/** The rules refuse the next write to each of `paths`, and take the ones after. */
+function refuseOnce(db: FakeDb, ...paths: string[]): void {
+  const left = new Set(paths);
+  db.refuse((w) => left.delete(w.path));
+}
 
 /** Lets settled write promises run their handlers. */
 async function settle(): Promise<void> {
@@ -110,24 +112,26 @@ describe('HabitsService (#324)', () => {
   afterEach(() => vi.useRealTimers());
 
   it('reads nothing while the module is off, and the habits once it is on', () => {
-    const { api, modules } = setup({ on: false });
-    expect(api.listenHabits).not.toHaveBeenCalled();
+    const { db, modules } = setup({ on: false });
+    expect(db.listeners()).toEqual([]);
     modules.set('habits', true);
     TestBed.tick();
-    expect(api.listenHabits).toHaveBeenCalledWith(
-      expect.anything(),
+    // The whole collection, archived habits too, no server times estimated.
+    expect(db.listenDocs).toHaveBeenCalledWith(
       'users/u1/habits',
+      {},
+      {},
       expect.any(Function),
       expect.any(Function),
     );
   });
 
   it('listens to the month logs the strip needs, by their derived ids, at most two', () => {
-    const { api } = setup();
-    api.pushHabits([habitDoc('floss', { name: 'Floss' })]);
+    const { server } = setup();
+    server.habits([habitDoc('floss', { name: 'Floss' })]);
     TestBed.tick();
     // Tuesday the 6th: the strip reaches back to the 30th of September.
-    expect([...api.logs.keys()]).toEqual(['floss_2026-09', 'floss_2026-10']);
+    expect(server.logs()).toEqual(['floss_2026-09', 'floss_2026-10']);
   });
 
   it('lists today’s due habits by time, then name, and leaves archived ones off', () => {
@@ -143,10 +147,10 @@ describe('HabitsService (#324)', () => {
   });
 
   it('writes a tick to the month log’s derived id and the day’s key, merged', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([habitDoc('floss', { name: 'Floss' })]);
     habits.log(habits.toDo()[0], '2026-10-06', 'done');
-    expect(lastWrite(api)).toEqual({
+    expect(lastWrite(db)).toEqual({
       path: 'users/u1/habitLogs/floss_2026-10',
       merge: true,
       data: {
@@ -159,34 +163,35 @@ describe('HabitsService (#324)', () => {
   });
 
   it('takes a done or skipped habit off the list for the settled line, with Undo', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })]);
     const floss = habits.toDo().find((h) => h.id === 'floss')!;
     habits.log(floss, '2026-10-06', 'done');
     expect(habits.undoable()?.message).toBe('Floss: done');
     // The cache gives the write back at once, as it does offline.
-    api.pushLog('floss_2026-10', { '06': { state: 'done' } });
     TestBed.tick();
     expect(habits.toDo().map((h) => h.id)).toEqual(['run']);
     expect(habits.settled().map((h) => [h.id, h.state])).toEqual([['floss', 'done']]);
 
     habits.undo();
-    expect(lastWrite(api)).toMatchObject({
+    expect(lastWrite(db)).toMatchObject({
       path: 'users/u1/habitLogs/floss_2026-10',
       data: { days: { '06': 'DELETE' } },
       merge: true,
     });
     expect(habits.undoable()).toBeNull();
+    TestBed.tick();
+    expect(habits.toDo().map((h) => h.id)).toEqual(['floss', 'run']);
   });
 
   it('puts back what was there before on Undo, and lets the offer lapse', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([habitDoc('floss', { name: 'Floss' })], {
       'floss_2026-10': { '06': { state: 'skipped' } },
     });
     habits.log(habits.placed()[0], '2026-10-06', 'done');
     habits.undo();
-    expect(lastWrite(api).data).toMatchObject({
+    expect(lastWrite(db).data).toMatchObject({
       days: { '06': { state: 'skipped', answer: 'DELETE', noteId: 'DELETE' } },
     });
     habits.log(habits.placed()[0], '2026-10-06', 'done');
@@ -195,42 +200,48 @@ describe('HabitsService (#324)', () => {
   });
 
   it('keeps a tick made before the gardener is known, and writes it once he is', () => {
-    const { habits, api, auth, push } = setup();
+    const { habits, db, auth, push } = setup();
     push([habitDoc('floss', { name: 'Floss' })]);
     const floss = habits.placed()[0];
     // The session is being restored again (a reload offline).
     auth.set(undefined);
     TestBed.tick();
     habits.log(floss, '2026-10-06', 'done');
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
     auth.set({ uid: 'u1' } as User);
     TestBed.tick();
-    expect(lastWrite(api)).toMatchObject({
+    expect(lastWrite(db)).toMatchObject({
       path: 'users/u1/habitLogs/floss_2026-10',
       data: { days: { '06': { state: 'done' } } },
     });
   });
 
   it('never waits on a write: a tick offline is kept while the next is made', () => {
-    const { habits, api, push } = setup();
-    // Offline, the cache takes the write and its promise waits.
-    api.set.mockImplementation(() => new Promise<void>(() => undefined));
+    const { habits, db, push } = setup();
     push([habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })]);
+    // Offline, the cache takes the write and its promise waits.
+    db.offline();
     const [floss, run] = habits.placed();
     habits.log(floss, '2026-10-06', 'done');
     habits.log(run, '2026-10-06', 'skipped');
-    expect(api.set).toHaveBeenCalledTimes(2);
+    expect(db.set).toHaveBeenCalledTimes(2);
+    // Both shown at once, from the cache.
+    TestBed.tick();
+    expect(habits.settled().map((h) => [h.id, h.today])).toEqual([
+      ['floss', 'done'],
+      ['run', 'skipped'],
+    ]);
   });
 
   it('lets a write go while signed out', () => {
-    const { habits, api } = setup({ user: null });
+    const { habits, db } = setup({ user: null });
     habits.add({ name: 'Floss' });
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
 
   it('moves to the next day at midnight while open', () => {
     const late = Date.parse('2026-11-01T03:59:00Z'); // 23:59 on Oct 31 in New York
-    const { habits, api, setNow, push } = setup({ now: late });
+    const { habits, server, setNow, push } = setup({ now: late });
     push([habitDoc('floss', { name: 'Floss' })], {
       'floss_2026-10': { '31': { state: 'done' } },
     });
@@ -241,21 +252,21 @@ describe('HabitsService (#324)', () => {
     TestBed.tick();
     expect(habits.today()).toBe('2026-11-01');
     // The new month's log is read; done yesterday, due again today.
-    expect([...api.logs.keys()]).toEqual(['floss_2026-10', 'floss_2026-11']);
-    api.pushLog('floss_2026-11');
+    expect(server.logs()).toEqual(['floss_2026-10', 'floss_2026-11']);
+    server.log('floss_2026-11');
     TestBed.tick();
     expect(habits.toDo().map((h) => h.id)).toEqual(['floss']);
     expect(habits.placed()[0].yesterday).toBe('done');
   });
 
   it('shows a weekly habit on each day of its week until it is done', () => {
-    const { habits, setNow, push, api } = setup();
+    const { habits, setNow, push, server } = setup();
     const weekly = habitDoc('pots', { name: 'Clean the pots', schedule: 'weekly' });
     // Tuesday the 6th, in the week from Monday the 5th: nothing yet.
     push([weekly]);
     expect(habits.toDo().map((h) => h.id)).toEqual(['pots']);
     // Done on Tuesday: shown as done that day, then off the list.
-    api.pushLog('pots_2026-10', { '06': { state: 'done' } });
+    server.log('pots_2026-10', { '06': { state: 'done' } });
     TestBed.tick();
     expect(habits.settled().map((h) => h.id)).toEqual(['pots']);
     setNow(NOW + DAY);
@@ -292,11 +303,11 @@ describe('HabitsService (#324)', () => {
   });
 
   it('keeps the good days of a month log and drops a bad one, not the month', () => {
-    const { habits, api } = setup();
-    api.pushHabits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 10 * DAY })]);
+    const { habits, db, server } = setup();
+    server.habits([habitDoc('floss', { name: 'Floss', createdAt: NOW - 10 * DAY })]);
     TestBed.tick();
-    api.pushLog('floss_2026-09');
-    api.logs.get('floss_2026-10')!({
+    server.log('floss_2026-09');
+    db.put('users/u1/habitLogs/floss_2026-10', {
       days: {
         '03': { state: 'done', at: stamp(NOW) },
         '04': { state: 'maybe', at: stamp(NOW) }, // no such state
@@ -305,6 +316,7 @@ describe('HabitsService (#324)', () => {
         '06': { state: 'skipped', at: stamp(NOW), answer: 'plain words' }, // a skip holds none
       },
     });
+    db.serve('users/u1/habitLogs/floss_2026-10');
     TestBed.tick();
     const floss = habits.placed()[0];
     expect(floss.strip.slice(3).map((d) => d.state)).toEqual(['done', 'missed', 'open', 'open']);
@@ -340,7 +352,7 @@ describe('HabitsService (#324)', () => {
 
   it('reads one month more for a streak only while a screen shows it', () => {
     // Saturday the 10th: the strip and its week are October's alone.
-    const { habits, api, push } = setup({ now: NOW + 4 * DAY });
+    const { habits, server, push } = setup({ now: NOW + 4 * DAY });
     const days = Object.fromEntries(
       ['01', '02', '03', '04', '05', '06', '07', '08', '09'].map((d) => [
         d,
@@ -350,25 +362,25 @@ describe('HabitsService (#324)', () => {
     push([habitDoc('floss', { name: 'Floss', createdAt: NOW - 90 * DAY })], {
       'floss_2026-10': days,
     });
-    expect([...api.logs.keys()]).toEqual(['floss_2026-10']);
+    expect(server.logs()).toEqual(['floss_2026-10']);
     expect(habits.placed()[0].streak).toEqual({ count: 9, complete: false });
     TestBed.tick();
-    expect([...api.logs.keys()]).toEqual(['floss_2026-10']);
+    expect(server.logs()).toEqual(['floss_2026-10']);
     const stop = habits.showStreaks();
     TestBed.tick();
-    expect([...api.logs.keys()]).toContain('floss_2026-09');
+    expect(server.logs()).toContain('floss_2026-09');
     // While September is read, the streak stays as known, at least 9
     // (review of #328), and no further month is asked for yet.
     expect(habits.placed()[0].streak).toEqual({ count: 9, complete: false });
-    expect([...api.logs.keys()]).not.toContain('floss_2026-08');
-    api.pushLog('floss_2026-09', { '30': { state: 'done' } });
+    expect(server.logs()).not.toContain('floss_2026-08');
+    server.log('floss_2026-09', { '30': { state: 'done' } });
     TestBed.tick();
     expect(habits.placed()[0].streak).toEqual({ count: 10, complete: true });
     stop();
   });
 
   it('lets the months read for a streak go once no screen shows it (review of #328)', () => {
-    const { habits, api, push } = setup({ now: NOW + 4 * DAY });
+    const { habits, server, push } = setup({ now: NOW + 4 * DAY });
     const days = Object.fromEntries(
       ['01', '02', '03', '04', '05', '06', '07', '08', '09'].map((d) => [
         d,
@@ -380,13 +392,13 @@ describe('HabitsService (#324)', () => {
     });
     const stop = habits.showStreaks();
     TestBed.tick();
-    api.pushLog('floss_2026-09', { '30': { state: 'done' } });
+    server.log('floss_2026-09', { '30': { state: 'done' } });
     TestBed.tick();
-    expect([...api.logs.keys()]).toEqual(['floss_2026-10', 'floss_2026-09']);
+    expect(server.logs()).toEqual(['floss_2026-10', 'floss_2026-09']);
     stop();
     TestBed.tick();
-    expect(api.stopped).toContain('floss_2026-09');
-    expect([...api.logs.keys()]).toEqual(['floss_2026-10']);
+    expect(server.stopped()).toContain('floss_2026-09');
+    expect(server.logs()).toEqual(['floss_2026-10']);
   });
 
   describe('a stale clock (review of #328)', () => {
@@ -397,7 +409,7 @@ describe('HabitsService (#324)', () => {
     afterEach(() => delete (document as { hidden?: boolean }).hidden);
 
     it('reads the day again when the app comes back after midnight', () => {
-      const { habits, api, setNow, push } = setup({ now: late });
+      const { habits, db, setNow, push } = setup({ now: late });
       push([habitDoc('floss', { name: 'Floss', createdAt: late - 9 * DAY })]);
       expect(habits.today()).toBe('2026-10-31');
       visible(true);
@@ -409,20 +421,20 @@ describe('HabitsService (#324)', () => {
       TestBed.tick();
       expect(habits.today()).toBe('2026-11-01');
       habits.log(habits.toDo()[0], habits.today(), 'done');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: 'users/u1/habitLogs/floss_2026-11',
         data: { month: '2026-11', days: { '01': { state: 'done' } } },
       });
     });
 
     it('puts a tick made on a screen drawn before the app went away on today', () => {
-      const { habits, api, setNow, push } = setup({ now: late });
+      const { habits, db, setNow, push } = setup({ now: late });
       push([habitDoc('floss', { name: 'Floss', createdAt: late - 9 * DAY })]);
       const floss = habits.toDo()[0];
       // Back after the night, tapped before anything has redrawn.
       setNow(late + 7 * 60 * 60_000);
       habits.log(floss, '2026-10-31', 'done');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: 'users/u1/habitLogs/floss_2026-11',
         data: { days: { '01': { state: 'done' } } },
       });
@@ -431,13 +443,13 @@ describe('HabitsService (#324)', () => {
     });
 
     it('puts a Yesterday? from a screen drawn before the app went away on yesterday', () => {
-      const { habits, api, setNow, push } = setup({ now: late });
+      const { habits, db, setNow, push } = setup({ now: late });
       push([habitDoc('floss', { name: 'Floss', createdAt: late - 9 * DAY })]);
       // The screen said yesterday of the 31st, the 30th; one tick more
       // than fresh, it is yesterday of the 1st.
       setNow(late + FRESH_MS + 1);
       habits.log(habits.toDo()[0], '2026-10-30', 'done');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: 'users/u1/habitLogs/floss_2026-10',
         data: { days: { '31': { state: 'done' } } },
       });
@@ -445,14 +457,14 @@ describe('HabitsService (#324)', () => {
     });
 
     it('means the day the screen showed when midnight comes between drawing and the tap', () => {
-      const { habits, api, setNow, push } = setup({ now: late });
+      const { habits, db, setNow, push } = setup({ now: late });
       push([habitDoc('floss', { name: 'Floss', createdAt: late - 9 * DAY })]);
       const floss = habits.toDo()[0];
       expect(habits.today()).toBe('2026-10-31');
       // Shown at 23:59:50 as today, tapped at 00:00:05.
       setNow(late + 15_000);
       habits.log(floss, '2026-10-31', 'done');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: 'users/u1/habitLogs/floss_2026-10',
         data: { days: { '31': { state: 'done' } } },
       });
@@ -460,16 +472,16 @@ describe('HabitsService (#324)', () => {
       expect(habits.undoable()?.message).toBe('Floss: done yesterday');
       expect(habits.today()).toBe('2026-11-01');
       // A Yesterday? shown for the 30th is two days back now: let go.
-      api.set.mockClear();
+      db.set.mockClear();
       habits.log(floss, '2026-10-30', 'done');
-      expect(api.set).not.toHaveBeenCalled();
+      expect(db.set).not.toHaveBeenCalled();
     });
   });
 
   it('adds a daily, done-only habit with a generated id, offline as ever', () => {
-    const { habits, api } = setup();
+    const { habits, db } = setup();
     const id = habits.add({ name: '  Stretch  ', time: '07:30' });
-    const { path, data, merge } = lastWrite(api);
+    const { path, data, merge } = lastWrite(db);
     expect(path).toBe(`users/u1/habits/${id}`);
     expect(id).toMatch(/^[A-Za-z0-9]{20}$/);
     expect(merge).toBe(false);
@@ -489,16 +501,16 @@ describe('HabitsService (#324)', () => {
   });
 
   it('adds a weekly or monthly habit, and changes how often keeping its history (step 5)', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     const id = habits.add({ name: 'Gutters', schedule: 'monthly' });
-    expect(lastWrite(api).data).toMatchObject({ name: 'Gutters', schedule: 'monthly' });
+    expect(lastWrite(db).data).toMatchObject({ name: 'Gutters', schedule: 'monthly' });
     expect(id).toBeDefined();
     // Not a schedule: daily, as the schema has no other.
     habits.add({ name: 'Odd', schedule: 'hourly' as never });
-    expect(lastWrite(api).data).toMatchObject({ schedule: 'daily' });
+    expect(lastWrite(db).data).toMatchObject({ schedule: 'daily' });
 
     habits.setSchedule('floss', 'weekly');
-    expect(lastWrite(api)).toEqual({
+    expect(lastWrite(db)).toEqual({
       path: 'users/u1/habits/floss',
       data: { schedule: 'weekly', times: 'DELETE', weekday: 'DELETE', updatedAt: NOW },
       merge: true,
@@ -506,23 +518,23 @@ describe('HabitsService (#324)', () => {
     // Twice a week (2026-11-23): written with it; a target on another
     // schedule, or of one, is none.
     habits.setSchedule('floss', 'weekly', 2);
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       schedule: 'weekly',
       times: 2,
       weekday: 'DELETE',
       updatedAt: NOW,
     });
     habits.setSchedule('floss', 'monthly', 2);
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       schedule: 'monthly',
       times: 'DELETE',
       weekday: 'DELETE',
       updatedAt: NOW,
     });
     habits.add({ name: 'Pots', schedule: 'weekly', times: 2 });
-    expect(lastWrite(api).data).toMatchObject({ schedule: 'weekly', times: 2 });
+    expect(lastWrite(db).data).toMatchObject({ schedule: 'weekly', times: 2 });
     habits.add({ name: 'Bins', schedule: 'daily', times: 2 });
-    expect(lastWrite(api).data).not.toHaveProperty('times');
+    expect(lastWrite(db).data).not.toHaveProperty('times');
     habits.setSchedule('floss', 'weekly');
     // Its ticks, read again as weeks: done Monday the 5th settles the week.
     push([habitDoc('floss', { name: 'Floss', schedule: 'weekly', createdAt: NOW - 30 * DAY })], {
@@ -537,10 +549,10 @@ describe('HabitsService (#324)', () => {
 
   it('counts a weekly habit due until settled, then settled that day only (step 5)', () => {
     // Home's "N of M today" reads placed: due, and how its period stands.
-    const { habits, push, setNow, api } = setup();
+    const { habits, push, setNow, server } = setup();
     push([habitDoc('pots', { name: 'Pots', schedule: 'weekly', createdAt: NOW - 30 * DAY })]);
     expect(habits.placed().map((h) => [h.due, h.state])).toEqual([[true, 'none']]);
-    api.pushLog('pots_2026-10', { '06': { state: 'skipped' } });
+    server.log('pots_2026-10', { '06': { state: 'skipped' } });
     TestBed.tick();
     expect(habits.placed().map((h) => [h.due, h.state, h.settledOn])).toEqual([
       [true, 'skipped', '2026-10-06'],
@@ -560,7 +572,7 @@ describe('HabitsService (#324)', () => {
   });
 
   it('keeps a weekly habit to its own weekday: due, listed and logged on it only (2026-11-25)', () => {
-    const { habits, api, push, setNow } = setup();
+    const { habits, db, push, setNow } = setup();
     const made = { schedule: 'weekly', createdAt: NOW - 30 * DAY };
     // Today is Tuesday the 6th.
     push([
@@ -583,14 +595,14 @@ describe('HabitsService (#324)', () => {
     // Not its day: refused here as by the assistant.
     habits.log(by('glass'), '2026-10-06', 'done');
     habits.log(by('bins'), '2026-10-05', 'done');
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
     habits.log(by('rec'), '2026-10-05', 'done');
-    expect(lastWrite(api)).toMatchObject({
+    expect(lastWrite(db)).toMatchObject({
       path: 'users/u1/habitLogs/rec_2026-10',
       data: { days: { '05': { state: 'done' } } },
     });
     habits.log(by('bins'), '2026-10-06', 'done');
-    expect(lastWrite(api).path).toBe('users/u1/habitLogs/bins_2026-10');
+    expect(lastWrite(db).path).toBe('users/u1/habitLogs/bins_2026-10');
     // Wednesday: Glass due, Bins not, its Tuesday as yesterday.
     setNow(NOW + DAY);
     vi.advanceTimersByTime(TICK_MS);
@@ -600,30 +612,30 @@ describe('HabitsService (#324)', () => {
   });
 
   it('writes a weekly habit’s own day with its schedule, never with a target (2026-11-25)', () => {
-    const { habits, api } = setup();
+    const { habits, db } = setup();
     habits.add({ name: 'Bins', schedule: 'weekly', weekday: 'Wed' });
-    expect(lastWrite(api).data).toMatchObject({ schedule: 'weekly', weekday: 'Wed' });
+    expect(lastWrite(db).data).toMatchObject({ schedule: 'weekly', weekday: 'Wed' });
     habits.add({ name: 'Run', schedule: 'daily', weekday: 'Wed' });
-    expect(lastWrite(api).data).not.toHaveProperty('weekday');
+    expect(lastWrite(db).data).not.toHaveProperty('weekday');
     habits.add({ name: 'Pots', schedule: 'weekly', times: 2, weekday: 'Wed' });
-    expect(lastWrite(api).data).toMatchObject({ times: 2 });
-    expect(lastWrite(api).data).not.toHaveProperty('weekday');
+    expect(lastWrite(db).data).toMatchObject({ times: 2 });
+    expect(lastWrite(db).data).not.toHaveProperty('weekday');
     habits.setSchedule('bins', 'weekly', 1, 'Thu');
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       schedule: 'weekly',
       times: 'DELETE',
       weekday: 'Thu',
       updatedAt: NOW,
     });
     habits.setSchedule('bins', 'weekly', 3, 'Thu');
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       schedule: 'weekly',
       times: 3,
       weekday: 'DELETE',
       updatedAt: NOW,
     });
     habits.setSchedule('bins', 'daily', 1, 'Thu');
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       schedule: 'daily',
       times: 'DELETE',
       weekday: 'DELETE',
@@ -632,87 +644,88 @@ describe('HabitsService (#324)', () => {
   });
 
   it('renames, sets or clears the time, and archives with merged writes', () => {
-    const { habits, api } = setup();
+    const { habits, db } = setup();
     habits.rename('floss', ' Floss twice ');
-    expect(lastWrite(api)).toEqual({
+    expect(lastWrite(db)).toEqual({
       path: 'users/u1/habits/floss',
       data: { name: 'Floss twice', updatedAt: NOW },
       merge: true,
     });
     habits.setTime('floss', '21:00');
-    expect(lastWrite(api).data).toEqual({
+    expect(lastWrite(db).data).toEqual({
       time: '21:00',
       tz: 'America/New_York',
       nudge: false,
       updatedAt: NOW,
     });
     habits.setTime('floss', '21:00', true);
-    expect(lastWrite(api).data).toMatchObject({ time: '21:00', nudge: true });
+    expect(lastWrite(db).data).toMatchObject({ time: '21:00', nudge: true });
     // A nudge needs a time: with none, it goes off with it.
     habits.setTime('floss', undefined, true);
-    expect(lastWrite(api).data).toMatchObject({ time: 'DELETE', nudge: false });
+    expect(lastWrite(db).data).toMatchObject({ time: 'DELETE', nudge: false });
     habits.archive('floss', true);
-    expect(lastWrite(api).data).toEqual({ archived: true, updatedAt: NOW });
+    expect(lastWrite(db).data).toEqual({ archived: true, updatedAt: NOW });
   });
 
   it('turns a nudge on only for a habit with a time, its time and zone left alone', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([
       habitDoc('floss', { name: 'Floss', time: '21:00', tz: 'Europe/London' }),
       habitDoc('run', { name: 'Run' }),
     ]);
     expect(habits.placed().find((h) => h.id === 'floss')?.nudge).toBe(false);
-    api.set.mockClear();
+    db.set.mockClear();
     habits.setNudge('run', true);
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
     habits.setNudge('floss', true);
-    expect(lastWrite(api)).toEqual({
+    expect(lastWrite(db)).toEqual({
       path: 'users/u1/habits/floss',
       data: { nudge: true, updatedAt: NOW },
       merge: true,
     });
     habits.setNudge('run', false);
-    expect(lastWrite(api).data).toEqual({ nudge: false, updatedAt: NOW });
+    expect(lastWrite(db).data).toEqual({ nudge: false, updatedAt: NOW });
   });
 
   it('takes an archived habit off Right Now', () => {
-    const { habits, api, push } = setup();
+    const { habits, server, push } = setup();
     push([habitDoc('floss', { name: 'Floss' })]);
     expect(habits.toDo()).toHaveLength(1);
-    api.pushHabits([habitDoc('floss', { name: 'Floss', archived: true })]);
+    server.habits([habitDoc('floss', { name: 'Floss', archived: true })]);
     TestBed.tick();
     expect(habits.toDo()).toEqual([]);
     expect(habits.archived().map((h) => h.id)).toEqual(['floss']);
   });
 
   it('logs only today or yesterday', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([habitDoc('floss', { name: 'Floss' })]);
     habits.log(habits.placed()[0], '2026-10-04', 'done');
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
     habits.log(habits.placed()[0], '2026-10-05', 'skipped');
-    expect(lastWrite(api).data).toMatchObject({ days: { '05': { state: 'skipped' } } });
+    expect(lastWrite(db).data).toMatchObject({ days: { '05': { state: 'skipped' } } });
     expect(habits.undoable()?.message).toBe('Floss: skipped yesterday');
   });
 
   it('shows a habit with another kind of answer, and ticks it done', () => {
-    const { habits, api, push } = setup();
+    const { habits, db, push } = setup();
     push([habitDoc('mood', { name: 'Mood', answer: 'choice', choices: ['good', 'low'] })]);
     expect(habits.toDo().map((h) => h.id)).toEqual(['mood']);
     habits.log(habits.toDo()[0], '2026-10-06', 'done');
-    expect(lastWrite(api).path).toBe('users/u1/habitLogs/mood_2026-10');
+    expect(lastWrite(db).path).toBe('users/u1/habitLogs/mood_2026-10');
   });
 
   describe('a write the server refuses (review of #327)', () => {
     beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => undefined));
 
     it('says which habit and day, logs it, and leaves no Undo for a tick that is gone', async () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([habitDoc('floss', { name: 'Floss' })]);
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
+      db.refuse('users/u1/habitLogs/floss_2026-10');
       habits.log(habits.toDo()[0], '2026-10-06', 'done');
       expect(habits.undoable()?.message).toBe('Floss: done');
       await settle();
+      TestBed.tick();
       expect(habits.refusals()).toEqual([
         {
           key: 'log:floss:2026-10-06',
@@ -726,21 +739,21 @@ describe('HabitsService (#324)', () => {
       // Firestore puts the cache back: nothing claims the tick was made.
       expect(habits.undoable()).toBeNull();
       expect(habits.toDo().map((h) => h.id)).toEqual(['floss']);
-      expect(api.set).toHaveBeenCalledTimes(1);
+      expect(db.set).toHaveBeenCalledTimes(1);
     });
 
     it('sends the same write again on Try again, and says so again if refused', async () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([habitDoc('floss', { name: 'Floss' })]);
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
+      // Refused every time.
+      db.refuse('users/u1/habitLogs/floss_2026-10');
       habits.log(habits.toDo()[0], '2026-10-05', 'skipped');
       await settle();
       expect(habits.refusals()[0].message).toBe('Floss could not be saved for yesterday.');
-      const first = api.set.mock.lastCall!;
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
+      const first = db.set.mock.lastCall!;
       habits.retry('log:floss:2026-10-05');
-      expect(api.set).toHaveBeenCalledTimes(2);
-      expect(api.set.mock.lastCall).toEqual(first);
+      expect(db.set).toHaveBeenCalledTimes(2);
+      expect(db.set.mock.lastCall).toEqual(first);
       // Sent, and not refused yet: the line is put away meanwhile.
       expect(habits.refusals()).toEqual([]);
       await settle();
@@ -748,10 +761,9 @@ describe('HabitsService (#324)', () => {
     });
 
     it('clears the line once the same thing is next saved', async () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })]);
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
+      refuseOnce(db, 'users/u1/habitLogs/floss_2026-10', 'users/u1/habitLogs/run_2026-10');
       const [floss, run] = habits.placed();
       habits.log(floss, '2026-10-06', 'done');
       habits.log(run, '2026-10-06', 'done');
@@ -763,13 +775,13 @@ describe('HabitsService (#324)', () => {
       expect(habits.refusals().map((r) => r.name)).toEqual(['Run']);
       habits.dismiss('log:run:2026-10-06');
       expect(habits.refusals()).toEqual([]);
-      expect(api.set).toHaveBeenCalledTimes(3);
+      expect(db.set).toHaveBeenCalledTimes(3);
     });
 
     it('says nothing of a write waiting offline', async () => {
-      const { habits, api, push } = setup();
-      api.set.mockImplementation(() => new Promise<void>(() => undefined));
+      const { habits, db, push } = setup();
       push([habitDoc('floss', { name: 'Floss' })]);
+      db.offline();
       habits.log(habits.toDo()[0], '2026-10-06', 'done');
       await settle();
       vi.advanceTimersByTime(60_000);
@@ -779,10 +791,10 @@ describe('HabitsService (#324)', () => {
     });
 
     it('names a refused habit, or a refused change to one', async () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([habitDoc('floss', { name: 'Floss' })]);
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
-      api.set.mockReturnValueOnce(Promise.reject(refusal()));
+      // The two writes to come, a habit made and a habit changed, refused.
+      db.refuse(/^users\/u1\/habits\//);
       const id = habits.add({ name: 'Stretch' })!;
       habits.rename('floss', 'Floss twice');
       await settle();
@@ -799,12 +811,12 @@ describe('HabitsService (#324)', () => {
     const keys = () => TestBed.inject(NoteKeyService) as unknown as FakeNoteKeys;
 
     it('seals a choice with the note key before it is written, and opens it to show', () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       const key = newDataKey();
       keys().key.set(key);
       push([mood()]);
       habits.log(habits.toDo()[0], '2026-10-06', 'done', { text: 'calm' });
-      const { data } = lastWrite(api) as {
+      const { data } = lastWrite(db) as {
         data: { days: Record<string, { state: string; answer: string; noteId: string }> };
       };
       const entry = data.days['06'];
@@ -814,45 +826,44 @@ describe('HabitsService (#324)', () => {
       expect(entry.answer).not.toContain('calm');
       expect(openHabitAnswer(key, 'u1', 'mood', '2026-10-06', entry.answer)).toBe('calm');
       expect(habits.undoable()?.message).toBe('Mood: calm');
-      api.pushLog('mood_2026-10', { '06': { state: 'done', at: NOW, answer: entry.answer } });
+      // Heard back from the cache, sealed as written.
       TestBed.tick();
       expect(habits.placed()[0].todayAnswer).toEqual({ text: 'calm' });
       expect(habits.placed()[0].strip.at(-1)?.answer).toEqual({ text: 'calm' });
     });
 
     it('cleans a line of text to one line, and takes an empty one as done with none', () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       const key = newDataKey();
       keys().key.set(key);
       push([habitDoc('walk', { name: 'Walk', answer: 'text' })]);
       habits.log(habits.toDo()[0], '2026-10-06', 'done', { text: '  to the\nriver ' });
-      const sealed = (lastWrite(api).data as { days: Record<string, { answer: string }> }).days[
-        '06'
-      ].answer;
+      const sealed = (lastWrite(db).data as { days: Record<string, { answer: string }> }).days['06']
+        .answer;
       expect(openHabitAnswer(key, 'u1', 'walk', '2026-10-06', sealed)).toBe('to the river');
       habits.log(habits.placed()[0], '2026-10-06', 'done', { text: '   ' });
-      expect(lastWrite(api).data).toMatchObject({ days: { '06': { answer: 'DELETE' } } });
+      expect(lastWrite(db).data).toMatchObject({ days: { '06': { answer: 'DELETE' } } });
     });
 
     it('without the key, writes the tick at once and holds the answer, then seals it in', () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([mood()]);
       habits.log(habits.toDo()[0], '2026-10-06', 'done', { text: 'tired' });
       // The tick goes now, with no answer and nothing plain.
-      expect(lastWrite(api).data).toMatchObject({
+      expect(lastWrite(db).data).toMatchObject({
         days: { '06': { state: 'done', at: NOW, answer: 'DELETE' } },
       });
-      expect(JSON.stringify(api.set.mock.calls)).not.toContain('tired');
+      expect(JSON.stringify(db.set.mock.calls)).not.toContain('tired');
       // Held on the device, so a reload keeps it; the day shows it.
       expect(JSON.stringify(localStorage.getItem(HELD_ANSWERS_KEY))).toContain('tired');
-      api.pushLog('mood_2026-10', { '06': { state: 'done', at: NOW } });
+      // The tick heard back from the cache.
       TestBed.tick();
       expect(habits.placed()[0].todayAnswer).toEqual({ text: 'tired', held: true });
       // The key comes: the answer is written, sealed, into that entry alone.
       const key = newDataKey();
       keys().key.set(key);
       TestBed.tick();
-      const { data, merge } = lastWrite(api) as {
+      const { data, merge } = lastWrite(db) as {
         data: { days: Record<string, Record<string, unknown>> };
         merge: boolean;
       };
@@ -878,16 +889,16 @@ describe('HabitsService (#324)', () => {
           },
         }),
       );
-      const { habits, api, push } = setup();
+      const { habits, db, server, push } = setup();
       push([mood()], { 'mood_2026-10': { '06': { state: 'done', at: NOW - 1000 } } });
       expect(habits.placed()[0].todayAnswer).toEqual({ text: 'cross', held: true });
       // Ticked again on another device meanwhile: a different moment.
-      api.pushLog('mood_2026-10', { '06': { state: 'done', at: NOW } });
+      server.log('mood_2026-10', { '06': { state: 'done', at: NOW } });
       TestBed.tick();
-      const writes = api.set.mock.calls.length;
+      const writes = db.set.mock.calls.length;
       keys().key.set(newDataKey());
       TestBed.tick();
-      expect(api.set.mock.calls.length).toBe(writes);
+      expect(db.set.mock.calls.length).toBe(writes);
       expect(localStorage.getItem(HELD_ANSWERS_KEY)).toBe('{}');
       // Said where it had been shown, until dismissed (review of #332).
       expect(habits.lostAnswers().map((l) => l.message)).toEqual([
@@ -951,15 +962,15 @@ describe('HabitsService (#324)', () => {
     });
 
     it('keeps a held answer while its tick’s refusal stands, so Try again can carry it', async () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       push([mood()]);
-      api.set.mockImplementationOnce(() => Promise.reject(refusal()));
+      db.refuse('users/u1/habitLogs/mood_2026-10');
       habits.log(habits.toDo()[0], '2026-10-06', 'done', { text: 'tired' });
       await settle();
       expect(habits.refusals()).toHaveLength(1);
       // The cache undid the tick; the day is empty when heard.
-      api.pushLog('mood_2026-10', undefined);
       TestBed.tick();
+      expect(habits.placed()[0].today).toBeUndefined();
       keys().key.set(newDataKey());
       TestBed.tick();
       expect(habits.lostAnswers()).toEqual([]);
@@ -1000,9 +1011,9 @@ describe('HabitsService (#324)', () => {
     });
 
     it('makes and changes what a habit is answered with, its history left as it is', () => {
-      const { habits, api, push } = setup();
+      const { habits, db, push } = setup();
       const id = habits.add({ name: 'Mood', answer: 'choice', choices: [' calm ', 'tired'] })!;
-      expect(api.set.mock.lastCall![2]).toMatchObject({
+      expect(db.set.mock.lastCall![1]).toMatchObject({
         answer: 'choice',
         choices: ['calm', 'tired'],
       });
@@ -1011,24 +1022,24 @@ describe('HabitsService (#324)', () => {
       ).toBeUndefined();
       expect(habits.add({ name: 'Bad', answer: 'note' })).toBeUndefined();
       push([habitDoc(id, { name: 'Mood', answer: 'choice', choices: ['calm', 'tired'] })]);
-      const writes = api.set.mock.calls.length;
+      const writes = db.set.mock.calls.length;
       habits.setAnswer(id, 'note', undefined, 'tmpl');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: `users/u1/habits/${id}`,
         merge: true,
         data: { answer: 'note', choices: 'DELETE', template: 'tmpl' },
       });
       habits.setAnswer(id, 'choice', ['only one']);
-      expect(api.set.mock.calls.length).toBe(writes + 1);
+      expect(db.set.mock.calls.length).toBe(writes + 1);
       // No log was written by the change.
-      expect(api.set.mock.calls.some(([, path]) => String(path).includes('habitLogs'))).toBe(false);
+      expect(db.set.mock.calls.some(([path]) => String(path).includes('habitLogs'))).toBe(false);
     });
 
     it('opens a note habit’s entry from its template, marking the day done at the tap', () => {
       const use = vi.fn(() => ({ id: 'entry1', text: 'Journal\n\n' }));
       const openNote = vi.fn();
       const navigate = vi.fn(async () => true);
-      const { habits, api, push } = setup({
+      const { habits, db, push } = setup({
         providers: [
           { provide: TemplatesService, useValue: { use } },
           { provide: CaptureService, useValue: { openNote } },
@@ -1041,7 +1052,7 @@ describe('HabitsService (#324)', () => {
         text: 'Journal\n\n',
       });
       expect(use).toHaveBeenCalledWith('tmpl');
-      expect(lastWrite(api).data).toMatchObject({
+      expect(lastWrite(db).data).toMatchObject({
         days: { '06': { state: 'done', noteId: 'entry1', answer: 'DELETE' } },
       });
       expect(openNote).toHaveBeenCalledWith('entry1', 'Journal\n\n');
@@ -1052,26 +1063,29 @@ describe('HabitsService (#324)', () => {
       let n = 0;
       const use = vi.fn(() => ({ id: `entry${++n}`, text: 'Journal\n\n' }));
       const navigate = vi.fn(async () => true);
-      const { habits, api, push } = setup({
+      const { habits, db, server } = setup({
         providers: [
           { provide: TemplatesService, useValue: { use } },
           { provide: CaptureService, useValue: { openNote: vi.fn() } },
           { provide: Router, useValue: { navigate } },
         ],
       });
-      push([habitDoc('journal', { name: 'Journal', answer: 'note', template: 'tmpl' })]);
+      // The habits heard, the day's log not yet: the tick is not heard back.
+      server.habits([habitDoc('journal', { name: 'Journal', answer: 'note', template: 'tmpl' })]);
+      TestBed.tick();
       const h = habits.toDo()[0];
       habits.logNote(h, '2026-10-06');
       expect(habits.undoable()?.message).toBe('Journal: done · Undo keeps the entry');
-      const writes = api.set.mock.calls.length;
+      const writes = db.set.mock.calls.length;
       // Tapped again before the tick is heard back.
       expect(habits.logNote(h, '2026-10-06')).toBeUndefined();
       expect(use).toHaveBeenCalledTimes(1);
-      expect(api.set.mock.calls.length).toBe(writes);
+      expect(db.set.mock.calls.length).toBe(writes);
       expect(navigate).toHaveBeenLastCalledWith(['/n', 'entry1']);
-      // Heard with its entry, on a fresh service's view of it: still none.
-      api.pushLog('journal_2026-10', { '06': { state: 'done', at: NOW, noteId: 'entry1' } });
+      // Heard back with its entry, as the server holds it: still none.
+      db.serve('users/u1/habitLogs/journal_2026-10');
       TestBed.tick();
+      expect(habits.placed()[0].todayAnswer).toEqual({ noteId: 'entry1' });
       expect(habits.logNote(habits.placed()[0], '2026-10-06')).toBeUndefined();
       expect(use).toHaveBeenCalledTimes(1);
       // Cleared, the entry stays in his notes, and says so.
@@ -1079,11 +1093,11 @@ describe('HabitsService (#324)', () => {
       expect(habits.undoable()?.message).toBe(
         'Journal: cleared today · the entry stays in your notes',
       );
-      expect(api.set.mock.calls.some((c) => String(c[1]).includes('/notes/'))).toBe(false);
+      expect(db.set.mock.calls.some((c) => String(c[0]).includes('/notes/'))).toBe(false);
     });
 
     it('makes a habit the app makes itself at its id, nudged, in its zone (#324 step 7)', () => {
-      const { habits, api } = setup();
+      const { habits, db } = setup();
       expect(
         habits.add({
           id: 'journal-r1',
@@ -1095,16 +1109,61 @@ describe('HabitsService (#324)', () => {
           nudge: true,
         }),
       ).toBe('journal-r1');
-      expect(lastWrite(api)).toMatchObject({
+      expect(lastWrite(db)).toMatchObject({
         path: 'users/u1/habits/journal-r1',
         merge: false,
         data: { time: '08:00', tz: 'Europe/London', nudge: true, answer: 'note', template: 'feel' },
       });
       // A nudge needs a time; an id a habit cannot have is generated instead.
       habits.add({ id: 'bad_id', name: 'Any time', nudge: true });
-      const { path, data } = lastWrite(api) as { path: string; data: { nudge: boolean } };
+      const { path, data } = lastWrite(db) as { path: string; data: { nudge: boolean } };
       expect(path).not.toContain('bad_id');
       expect(data.nudge).toBe(false);
+    });
+
+    it('makes a habit, or marks a day, only where the server holds none (review of #333)', async () => {
+      const { habits, db, server } = setup();
+      server.habits([]);
+      TestBed.tick();
+      const habit = 'users/u1/habits/journal-r1';
+      const made = {
+        id: 'journal-r1',
+        name: 'Feelings journal: breakfast',
+        time: '08:00',
+        answer: 'note' as const,
+        template: 'feel',
+        nudge: true,
+      };
+      await expect(habits.addIfAbsent(made)).resolves.toBe(true);
+      expect(db.server.get(habit)).toMatchObject({ name: 'Feelings journal: breakfast' });
+      // Renamed on another device, not heard here: left as it is.
+      db.server.set(habit, { ...db.server.get(habit)!, name: 'Breakfast' });
+      await expect(habits.addIfAbsent(made)).resolves.toBe(false);
+      expect(db.server.get(habit)!['name']).toBe('Breakfast');
+      // A day is marked, merged into its month, only while it holds nothing.
+      const log = 'users/u1/habitLogs/journal-r1_2026-10';
+      const skipped = { state: 'skipped', at: fakeStamp(0) };
+      db.server.set(log, { habit: 'journal-r1', month: '2026-10', days: { '05': skipped } });
+      await expect(habits.markDoneIfEmpty('journal-r1', '2026-10-06')).resolves.toBe(true);
+      expect(db.server.get(log)!['days']).toEqual({
+        '05': skipped,
+        '06': { state: 'done', at: fakeStamp(NOW) },
+      });
+      const entry = { state: 'done', at: fakeStamp(0), noteId: 'entry1' };
+      db.server.set(log, { days: { '06': entry } });
+      await expect(habits.markDoneIfEmpty('journal-r1', '2026-10-06')).resolves.toBe(false);
+      expect(db.server.get(log)).toEqual({ days: { '06': entry } });
+      // Offline, neither can read the server: each rejects, writing nothing.
+      db.server.delete(log);
+      db.offline();
+      await expect(habits.markDoneIfEmpty('journal-r1', '2026-10-06')).rejects.toMatchObject({
+        code: 'unavailable',
+      });
+      await expect(habits.addIfAbsent({ ...made, id: 'journal-r2' })).rejects.toMatchObject({
+        code: 'unavailable',
+      });
+      expect(db.server.has(log)).toBe(false);
+      expect(db.server.has('users/u1/habits/journal-r2')).toBe(false);
     });
 
     it('keeps a line being typed on the device until it is saved', () => {
