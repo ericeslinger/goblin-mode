@@ -71,6 +71,8 @@ export interface ToolsContext {
       made?: boolean;
     },
   ): Promise<{ id: string; changed: boolean; body?: string }>;
+  /** Reads a text file from Storage: an attachment's extracted text (#45). */
+  readonly readText: (path: string) => Promise<string>;
   /** Reads the recipe at a link, for an import the trigger finishes (#128). */
   readonly fetchRecipe: (url: string) => Promise<ImportedRecipe>;
   /** Refuses a write that belongs to a module Eric has switched off. */

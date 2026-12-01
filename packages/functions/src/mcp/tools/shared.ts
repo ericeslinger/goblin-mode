@@ -35,6 +35,10 @@ export type Data = Record<string, unknown>;
  */
 export const inTrash = (d: Data | undefined) => d?.['deletedAt'] !== undefined;
 
+/** What a write naming a note in Trash (`inTrash`, tools/shared.ts) is refused with. */
+export const trashError = (id: string) =>
+  new ToolError(`note ${id} is in Trash: Eric deleted it, and only he can restore it`);
+
 export const newId = () => autoId((bytes) => void randomFillSync(bytes));
 
 /** A project's stages or item tags: trimmed, each once, none empty (2026-10-17). */

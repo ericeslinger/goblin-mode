@@ -29,9 +29,11 @@ const modules = readdirSync(TOOLS_DIR)
 /**
  * The collection helpers a module defines for itself, each of the
  * collection it names (checked below), so a call of one is about
- * another collection than the notes. A later slice adds its own.
+ * another collection than the notes. A later slice adds its own
+ * (the third, 2026-12-01: attachments, feeds and feedItems, each named
+ * as its `paths` function is).
  */
-const MODULE_COLLECTIONS = ['habits', 'habitLogs'] as const;
+const MODULE_COLLECTIONS = ['habits', 'habitLogs', 'attachments', 'feeds', 'feedItems'] as const;
 
 /** The one shape a module collection helper may take. */
 const helperShape = (name: string) =>
@@ -115,7 +117,9 @@ function outsideBoundary(): string[] {
  * in a module, each held to the same rules as the other.
  */
 function rulesFor(recv: 'this' | 'ctx') {
-  const helpers = recv === 'ctx' ? `|\\b(?:${MODULE_COLLECTIONS.join('|')})\\(ctx\\)` : '';
+  // A bare call only: `other.habits(ctx)` is not the module's helper,
+  // and the compiler check below sees bare calls only (review of #360).
+  const helpers = recv === 'ctx' ? `|(?<![.\\w])(?:${MODULE_COLLECTIONS.join('|')})\\(ctx\\)` : '';
   return {
     recv,
     /**
@@ -246,6 +250,7 @@ describe('the note text boundary', () => {
     const ctx = rulesFor('ctx');
     for (const planted of [
       ['const raw = await ctx.notes().doc(id).get();'],
+      ['const raw = await other.habits(ctx).doc(id).get();'],
       ["tx.update(ctx.notes().doc(id), { body: 'x' });"],
       ['const ref = ctx.notes().doc(id);', '', "await ref.set({ title: 'x' });"],
       ['const ref = ctx.db.collection(paths.notes(ctx.uid)).doc(id);', 'await ref.get();'],

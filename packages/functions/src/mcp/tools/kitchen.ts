@@ -738,6 +738,7 @@ async function replanGrocery(
   let counts = { added: 0, removed: 0 };
   let sections: Record<string, string> = {};
   let wrote: Record<string, string[]> = config.wrote;
+  // The week's key (its first day), not the module's `week` function.
   let week = listStart;
   // What is on hand is not shopped for (#131).
   const pantry = await pantryBody(ctx);

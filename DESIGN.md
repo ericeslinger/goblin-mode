@@ -6285,7 +6285,26 @@ functions share a name with the schema's pure rule they call
 module the schema's are written `schema.<name>`, the one change to
 the moved text beside `ctx`. The free helpers that several modules use
 (`targetsOf`, `plural`, `touched`, `touchedNew`, `titleIn`,
-`withSkipped`) moved to `tools/shared.ts`.
+`skippedNote`, `withSkipped`) moved to `tools/shared.ts`.
+
+*Third slice, attachments and the Reader (2026-12-01).*
+`tools/attachments.ts` holds `add_attachment`, `list_reading_queue`,
+`get_attachment_text` and `search_attachments`, with `textLabel`,
+`attachmentView` and `ownText` (an attachment's text file only in its
+own folder). `tools/reader.ts` holds `list_feed_items`,
+`get_feed_item`, `search_feed_items` and `clip_feed_item`, with the
+feeds' index and the listening queue's read. The pure views, the
+fromWeb label on every article and episode included, are in
+`tools/feed-view.ts` (`feedItemView`, `queueRanks`, `FeedIndex`,
+`QueueRanks`, `tagsOf`, `episodeView`), still exported from
+`tools.ts`. The labels moved byte for byte. The reader's own
+`queueRanks` (the read) shares its name with the pure rule it
+applies, written `feedView.queueRanks` in the module, as Kitchen's
+`schema.` names are. The context gained `readText` (the Storage read,
+class state since #45); `trashError` moved to `tools/shared.ts`; the
+collection helpers `attachments(ctx)`, `feeds(ctx)` and
+`feedItems(ctx)` joined the guard's list, each named as its `paths`
+function is. A clipping is a note, written through `writeNote`.
 
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
@@ -7969,6 +7988,9 @@ compiler's own scoping: each helper is defined once, at the top of a
 module, in the one-line shape, declared again at no module's top, and
 every call by its name resolves to that definition, so a helper
 written another way fails the guard rather than passing unchecked.
+Since the review of #360 (2026-12-01) only a bare call is exempt: a
+qualified one (`other.habits(ctx)`) is not the helper, and is read as
+a call on an unknown target.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title
