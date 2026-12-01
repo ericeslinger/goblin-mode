@@ -20,8 +20,8 @@ import {
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { inLens } from '../browse/lenses';
-import { ACTIVITY_API } from '../claude/activity';
-import { FIREBASE } from '../firebase';
+import { ACTIVITY_QUERY } from '../claude/activity';
+import { DB } from '../data/db';
 import { HabitsService } from '../habits/habits.service';
 import { GroceryService } from '../kitchen/grocery.service';
 import { ModulesService } from '../modules/modules.service';
@@ -496,8 +496,7 @@ export class Home {
   private readonly places = inject(PlacesService);
   private readonly grocery = inject(GroceryService);
   private readonly habits = inject(HabitsService);
-  private readonly activity = inject(ACTIVITY_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly now = inject(NOW);
   private readonly homeTiles = inject(HomeTilesService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -622,9 +621,10 @@ export class Home {
       stop = undefined;
       this.runs.set([]);
       if (!uid) return;
-      stop = this.activity.listen(
-        this.fb.db,
+      stop = this.db.listenDocs(
         paths.activity(uid),
+        ACTIVITY_QUERY,
+        {},
         (docs) =>
           this.runs.set(
             docs

@@ -1,19 +1,10 @@
-import {
-  Component,
-  DestroyRef,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { type DataKey, type KeepReason, agentOf, isSealed, paths } from '@mossgoblin/schema';
-import { type Firestore, collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { AuthService } from '../auth.service';
 import { CaptureService } from '../capture/capture.service';
-import { FIREBASE } from '../firebase';
+import { DB, type DocData, type Query } from '../data/db';
 import { NoteKeyService } from '../notes/note-key.service';
 import { NotesService, openField } from '../notes/notes.service';
 import { PageHeader } from '../home/page-header';
@@ -36,31 +27,11 @@ export interface VersionRecord {
   locked?: true;
 }
 
-/** The Firestore read History makes, as a seam for unit specs. */
-export interface HistoryApi {
-  /** A note's kept versions, newest first. */
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-}
-
 /** How many versions History shows; older ones stay stored. */
 export const HISTORY_SHOWN = 50;
 
-export const HISTORY_API = new InjectionToken<HistoryApi>('history-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), orderBy('savedAt', 'desc'), limit(HISTORY_SHOWN)),
-        (snap) => next(snap.docs.map((d) => ({ id: d.id, data: d.data() }))),
-        error,
-      ),
-  }),
-});
+/** A note's kept versions, newest first. */
+export const HISTORY_QUERY: Query = { orderBy: ['savedAt', 'desc'], limit: HISTORY_SHOWN };
 
 const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
 
@@ -225,8 +196,7 @@ export function reasonLabel(v: VersionRecord): string {
   `,
 })
 export class History {
-  private readonly api = inject(HISTORY_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly notes = inject(NotesService);
   private readonly keys = inject(NoteKeyService);
@@ -238,9 +208,9 @@ export class History {
    * The versions as stored, and whose; shown opened with the key, so a
    * key that arrives later opens them then (step 3a).
    */
-  private readonly docs = signal<
-    { uid: string; id: string; docs: { id: string; data: Record<string, unknown> }[] } | undefined
-  >(undefined);
+  private readonly docs = signal<{ uid: string; id: string; docs: DocData[] } | undefined>(
+    undefined,
+  );
   protected readonly versions = computed<VersionRecord[]>(() => {
     const kept = this.docs();
     if (!kept) return [];
@@ -273,9 +243,10 @@ export class History {
       stop = undefined;
       this.docs.set(undefined);
       if (!uid || !id) return;
-      stop = this.api.listen(
-        this.fb.db,
+      stop = this.db.listenDocs(
         paths.history(uid, id),
+        HISTORY_QUERY,
+        {},
         (docs) => this.docs.set({ uid, id, docs }),
         (err) => console.error('history listener', err),
       );

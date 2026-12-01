@@ -12,8 +12,8 @@ import {
   textLines,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
-import { HISTORY_API, HISTORY_SHOWN, type VersionRecord, toVersion } from '../history/history';
+import { DB, type DocData } from '../data/db';
+import { HISTORY_QUERY, HISTORY_SHOWN, type VersionRecord, toVersion } from '../history/history';
 import { NoteKeyService } from '../notes/note-key.service';
 import { type NoteRecord, NotesService, openField } from '../notes/notes.service';
 import type { RunRecord } from './activity';
@@ -388,8 +388,7 @@ export class RunChanges {
   /** The note's title as the page shows it. */
   readonly title = input.required<string>();
 
-  private readonly api = inject(HISTORY_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly notesService = inject(NotesService);
   private readonly keys = inject(NoteKeyService);
@@ -400,9 +399,9 @@ export class RunChanges {
   protected readonly sealedLine =
     'This text is sealed, and its key is not on this device yet. It shows when this device is back online and signed in.';
   /** The note's kept versions as stored, and whose. */
-  private readonly docs = signal<
-    { uid: string; id: string; docs: { id: string; data: Record<string, unknown> }[] } | undefined
-  >(undefined);
+  private readonly docs = signal<{ uid: string; id: string; docs: DocData[] } | undefined>(
+    undefined,
+  );
   /**
    * The versions, opened as the note's own text is (step 3a), derived
    * from the stored ones and the key as History does (step 3e,
@@ -504,9 +503,10 @@ export class RunChanges {
     }
     this.docs.set(undefined);
     const id = this.note().id;
-    this.stop = this.api.listen(
-      this.fb.db,
+    this.stop = this.db.listenDocs(
       paths.history(uid, id),
+      HISTORY_QUERY,
+      {},
       (docs) => this.docs.set({ uid, id, docs }),
       (err) => this.error.set((err as Error).message || 'unknown error'),
     );

@@ -4,7 +4,7 @@ import { ModulesService } from '../modules/modules.service';
 import { provideRouter } from '@angular/router';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { ACTIVITY_API, type ActivityApi } from '../claude/activity';
+import { ACTIVITY_QUERY } from '../claude/activity';
 import { LinksService } from '../links/links.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import {
@@ -15,6 +15,7 @@ import {
   remindersTestProviders,
   FakeRemindersApi,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
 import { RunsService, type RunView } from '../agent/runs.service';
 import { KeysService } from '../keys/keys.service';
 import { SAVE_DELAY_MS } from '../capture/capture.service';
@@ -41,13 +42,7 @@ async function render(
   notes.signIn([note, ...others]);
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
-  const activity: ActivityApi = {
-    listen: (_db, path, next) => {
-      expect(path).toBe('users/u1/activity');
-      next(runs);
-      return () => undefined;
-    },
-  };
+  const db = new FakeDb();
   TestBed.configureTestingModule({
     imports: [NoteBack],
     providers: [
@@ -55,7 +50,7 @@ async function render(
       ...remindersTestProviders(new FakeRemindersApi(), () => Date.now()),
       { provide: NotesService, useValue: notes },
       { provide: AuthService, useValue: auth },
-      { provide: ACTIVITY_API, useValue: activity },
+      ...provideFakeDb(db),
       { provide: KeysService, useValue: keys },
       { provide: RunsService, useValue: agentRuns },
       {
@@ -70,6 +65,9 @@ async function render(
   const fixture = TestBed.createComponent(NoteBack);
   fixture.componentRef.setInput('note', note);
   if (column) fixture.componentRef.setInput('column', true);
+  await fixture.whenStable();
+  // The runs as given, in their order: a canned snapshot of the owner's.
+  db.emit('users/u1/activity', runs, { query: ACTIVITY_QUERY });
   await fixture.whenStable();
   return { el: fixture.nativeElement as HTMLElement, notes, fixture };
 }

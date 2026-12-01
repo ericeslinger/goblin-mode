@@ -10,17 +10,11 @@ import {
 } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
-import { HISTORY_API, type VersionRecord } from '../history/history';
+import type { VersionRecord } from '../history/history';
 import { NoteKeyService } from '../notes/note-key.service';
 import { type NoteRecord, NotesService } from '../notes/notes.service';
-import {
-  FakeAuthService,
-  FakeHistoryApi,
-  FakeNotes,
-  fakeFirebase,
-  noteRecord,
-} from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { FakeAuthService, FakeNotes, noteRecord } from '../testing/fakes';
 import type { RunRecord } from './activity';
 import { RUN_SLACK_MS, RunChanges, changesText, runSides } from './run-changes';
 
@@ -183,8 +177,8 @@ async function render(
   notes: NoteRecord[],
   key?: ReturnType<typeof signal<DataKey | undefined>>,
 ) {
-  const api = new FakeHistoryApi();
-  api.versions.set('users/u1/notes/k/history', versions);
+  const db = new FakeDb();
+  db.load('users/u1/notes/k/history', versions);
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   const fakeNotes = new FakeNotes();
@@ -192,8 +186,7 @@ async function render(
   await TestBed.configureTestingModule({
     imports: [Host],
     providers: [
-      { provide: HISTORY_API, useValue: api },
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
+      ...provideFakeDb(db),
       { provide: AuthService, useValue: auth },
       { provide: NotesService, useValue: fakeNotes },
       ...(key ? [{ provide: NoteKeyService, useValue: { key } }] : []),
@@ -204,7 +197,7 @@ async function render(
   const el = fixture.nativeElement as HTMLElement;
   const toggle = el.querySelector('button')!;
   return {
-    api,
+    db,
     el,
     fixture,
     toggle,
@@ -223,17 +216,18 @@ const kept = (body: string, ms: number, by: 'user' | 'claude' = 'user') => ({
 describe('RunChanges', () => {
   it('reads nothing until opened, then marks the added lines and keeps the rest', async () => {
     const note = { ...noteRecord('k', 'Kiln log\n- bisque\n- glaze'), ...theRun };
-    const { api, el, toggle, click } = await render(
+    const { db, el, toggle, click } = await render(
       [kept('Kiln log\n- bisque', AT - 600_000)],
       [note],
     );
-    expect(api.listen).not.toHaveBeenCalled();
+    expect(db.listenDocs).not.toHaveBeenCalled();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-label')).toBe('Show changes: Kiln log');
     await click();
-    expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
+    expect(db.listenDocs).toHaveBeenCalledWith(
       'users/u1/notes/k/history',
+      { orderBy: ['savedAt', 'desc'], limit: 50 },
+      {},
       expect.any(Function),
       expect.any(Function),
     );
@@ -257,12 +251,12 @@ describe('RunChanges', () => {
   });
 
   it('closes again and stops listening', async () => {
-    const { api, el, toggle, click } = await render([], [{ ...noteRecord('k', 'x'), ...theRun }]);
+    const { db, el, toggle, click } = await render([], [{ ...noteRecord('k', 'x'), ...theRun }]);
     await click();
     await click();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector('section')).toBeNull();
-    expect(api.stops[0]).toHaveBeenCalled();
+    expect(db.listeners('users/u1/notes/k/history')).toMatchObject([{ stopped: true }]);
   });
 
   it('says when History has no version from before', async () => {
@@ -283,9 +277,10 @@ describe('RunChanges', () => {
   });
 
   it('says when History cannot be read', async () => {
-    const { api, el, click } = await render([], []);
-    api.fail = new Error('offline');
+    const { db, el, click, fixture } = await render([], []);
     await click();
+    db.fail('users/u1/notes/k/history', new Error('offline'));
+    await fixture.whenStable();
     expect(el.textContent).toContain('Could not read History: offline');
   });
 });

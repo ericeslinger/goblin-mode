@@ -831,6 +831,29 @@ spins. It acts only while `app-root` is empty: only a boot is retried,
 so nothing typed can be lost to it (review of #325, 2026-11-21). Lazy
 route chunks are not covered.
 
+**Data access: one Firestore seam (#349, 2026-12-01).** `Db` and its
+`DB` token, in `app/data/db.ts`, are the app's way to Firestore:
+listen to a query or a doc, read once, set, update, delete, commit a
+batch, write if a transaction's read allows (`setIf`), wait for
+pending writes, and the server time, delete-field and timestamp
+values. A query is plain data (`where`, one `orderBy`, `limit`), and
+reads say whether they want metadata changes and estimated server
+times, call by call, as before. The default adapter makes the same SDK
+calls through the persistent cache that each service made itself.
+Services keep their own logic: their queries as exported constants
+(`HISTORY_QUERY`, `ACTIVITY_QUERY`, `PROPOSALS_QUERY`), their mappers
+and their snapshot rules. The adapter refuses a write to a note,
+anything under one, or a share, with an error naming NotesService:
+those go only through NotesService's own sealing seam, which keeps its
+token. Specs fake it with `FakeDb` (`app/testing/fake-db.ts`), an
+in-memory store with listeners, pending writes, cache-first answers,
+refused writes and `emit` for a canned snapshot, every method a
+`vi.fn` spy. A new service that reads or writes Firestore injects `DB`
+and is specced with `FakeDb`, never with a token of its own. History,
+What assistants changed and the proposals moved first; the other
+services move in later changes of #349, one at a time, and the
+callables keep their own tokens.
+
 **Note URLs (#27, 2026-10-07).** Every note lives at `/n/<id>`, with
 no slug (Eric, 2026-10-06); `/` is the capture note, the one the
 five-minute rule picked (since 2026-11-15 the one `/` showed when the
@@ -6785,9 +6808,10 @@ back stays the way to undo.
   later write replaced it; else the next version it kept after the
   run, or the note now, each said so, since either can hold later
   edits. A note gone with nothing kept says so.
-- **Where it reads.** History through the `HISTORY_API` listener the
-  History screen uses (its latest 50 versions, from the persistent
-  cache when offline), started when the panel opens and stopped when
+- **Where it reads.** History through the query the History screen
+  uses (`HISTORY_QUERY` on `DB` since 2026-12-01: its latest 50
+  versions, from the persistent cache when offline), started when the
+  panel opens and stopped when
   it closes; the note from `NotesService`, which now keeps the stored
   `baseHash`. History's rules already let the owner read it. Versions
   are never pruned (2026-10-06), but past the 50 read the view says to
