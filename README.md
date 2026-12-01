@@ -247,6 +247,24 @@ npm run gate   # before every commit
 npm run e2e    # before every PR
 ```
 
+Two reports sit beside them (2026-12-01, #349), for finding what to
+test and what to remove; neither runs in a gate, and no number in
+them fails anything:
+
+```
+npm run coverage   # unit-test coverage, by package and file, to coverage/
+npm run unused     # files no entry point reaches, exports nothing imports
+```
+
+`npm run coverage` runs the same unit suites as the gate (vitest's
+schema, editor, functions and worker projects, then `ng test`) with
+v8 coverage, and writes `coverage/summary.txt` and
+`coverage/summary.json` (git-ignored). It does not count the rules
+tests, the functions' emulator specs or the journeys, which run only
+in `npm run e2e`. `npm run unused` reads every import with the
+TypeScript parser; `--all` also lists exports that only specs or their
+own file use, and `--json` prints the lists for a script.
+
 ## Layout
 
 ```
@@ -257,5 +275,5 @@ packages/functions    Cloud Functions
 packages/e2e          Playwright journeys
 packages/rules-tests  Firestore rules allow/deny suites
 infra/worker          Cloudflare Worker (static assets + proxy)
-scripts/              gate, e2e, deploy
+scripts/              gate, e2e, deploy, reports
 ```
