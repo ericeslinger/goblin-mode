@@ -6306,6 +6306,19 @@ collection helpers `attachments(ctx)`, `feeds(ctx)` and
 `feedItems(ctx)` joined the guard's list, each named as its `paths`
 function is. A clipping is a note, written through `writeNote`.
 
+*Fourth slice, organizing and the send queue (2026-12-01).*
+`tools/organize.ts` holds `create_concept`, `list_concepts`,
+`get_backlinks`, `link_notes`, `split_note`, `merge_notes`, `refile`,
+`suggest_changes` and `archive_note`, with `checkParent`, `linkName`,
+`withSeeAlso` (all three still exported from `tools.ts`, for put back)
+and `projectsIn`; `tools/queue.ts` holds `list_queue` and
+`finish_queued`. What a split keeps where, the word-for-word checks
+(`cutsOf`, `joined`) and a merge's order of writes (originals archived,
+never deleted) moved unchanged. The context gained `garden` and
+`touchedFieldsOf`; `named`, `linkable`, `webLabel` and `nameOf` moved
+to `tools/shared.ts`. One name changed in moved code, for the guard
+below: kitchen's `fish` ref is `fishRef`.
+
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
 detail. It replaces the MVP table and the Phase 2 list this section
@@ -7990,7 +8003,40 @@ every call by its name resolves to that definition, so a helper
 written another way fails the guard rather than passing unchecked.
 Since the review of #360 (2026-12-01) only a bare call is exempt: a
 qualified one (`other.habits(ctx)`) is not the helper, and is read as
-a call on an unknown target.
+a call on an unknown target. Since the fourth slice (2026-12-01) a
+note ref is held to a name as a transaction and a batch are: a ref to
+a note document (`notes().doc(...)`, or any `.ref`) is named `ref` or
+ends in `Ref`, and is read only for its `id`, given to `writeNote`, or
+passed to a same-file function's parameter so named; the notes
+collection is only narrowed into `queryNotes`; and a module builds no
+document of its own. The regex checks read any `*Ref` receiver as a
+ref. `checkParent`, now in `tools/organize.ts`, stays the one exempt
+function, found by its first line, defined once.
+
+Since the review of #362 (2026-12-01) the compiler pass also holds
+Firestore and the context, whatever the layout. `ctx.db` (`this.db` in
+`tools.ts`) is used only to run a transaction, start a batch, `getAll`,
+read or update the module settings (`paths.modules`), in a module's
+one-line collection helpers (in `tools.ts`, the notes, reminders and
+activity collections), or handed to the outside functions the spec
+names (`searchItems`, `storeSuggestions`): never aliased, destructured,
+returned or stored. In a module `ctx` is a parameter of that name,
+read as `ctx.<member>` (a method called at once, or `uid`, `agent`,
+`codec`, `fetchRecipe`) or passed as a call's first argument; never
+aliased, destructured, cast, indexed or renamed. A ref destructured
+from a snapshot (`{ ref }`, `{ ref: r }`) or read as `snap['ref']` is
+a note ref like `snap.ref`. `checkParent` passes only where the call
+resolves to the exempt declaration. The spec fails if `mcp/tools/`
+holds a subdirectory or a module it does not list.
+
+What the guard still cannot see: a cast or `any` on anything but
+`ctx` (`(snap as any)[key]` with a computed key, a ref hidden in an
+object of type `any`); what the outside functions do with a db they
+are handed (`searchItems`, `storeSuggestions`, and code outside
+`mcp/`, which `sealing-boundary.spec.ts` covers for note writes);
+`ctx` handed as a first argument to a function outside `mcp/tools/`
+(none today); and the document paths `tools.ts` builds itself, which
+are its own collection accessors, reviewed by hand.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title

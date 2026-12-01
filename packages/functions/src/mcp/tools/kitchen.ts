@@ -442,7 +442,7 @@ async function ensurePlan(
   const names = await ctx.names();
   const made = await ctx.db.runTransaction(async (tx) => {
     const ref = ctx.notes().doc(id);
-    const fish = ctx.notes().doc(FISH_ID);
+    const fishRef = ctx.notes().doc(FISH_ID);
     const [plan, placeholder] = await ctx.readNotes([id, FISH_ID], tx);
     if (plan.exists) return false;
     const now = Timestamp.fromMillis(ctx.now());
@@ -463,7 +463,7 @@ async function ensurePlan(
       await ctx.writeNote(
         tx,
         'set',
-        fish,
+        fishRef,
         Note.parse({
           ...base,
           ...by,
