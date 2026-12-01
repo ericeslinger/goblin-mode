@@ -251,6 +251,20 @@ function rawCalls(r: Rules, lines: string[]): string[] {
   });
 }
 
+/**
+ * The functions outside mcp/ a module may hand `ctx.db` to, by name
+ * (2026-12-01): each reads or writes its own collections, under its own
+ * guards (sealing-boundary.spec.ts sees every note write in the
+ * functions). A new one is a deliberate edit here.
+ */
+const DB_TAKERS = ['searchItems', 'storeSuggestions'];
+
+/** The collections tools.ts builds itself, each by its `paths` function. */
+const TOOLS_COLLECTIONS = ['notes', 'reminders', 'activity'];
+
+/** The context's members a module may read as values, not only call. */
+const CTX_VALUES = ['uid', 'agent', 'codec', 'fetchRecipe'];
+
 /** A name a note ref may have: `ref`, or one ending in `Ref`. */
 const REF_NAME = /^ref$|Ref$/;
 
@@ -307,7 +321,10 @@ function noteRefProblems(
         ts.isPropertyAccessExpression(n.expression) &&
         n.expression.name.text === 'doc' &&
         isNotes(n.expression.expression)) ||
-      (ts.isPropertyAccessExpression(n) && n.name.text === 'ref');
+      (ts.isPropertyAccessExpression(n) && n.name.text === 'ref') ||
+      (ts.isElementAccessExpression(n) &&
+        ts.isStringLiteralLike(n.argumentExpression) &&
+        n.argumentExpression.text === 'ref');
     const callOf = (n: ts.Node, name: string) =>
       ts.isCallExpression(n) &&
       ts.isPropertyAccessExpression(n.expression) &&
@@ -320,6 +337,16 @@ function noteRefProblems(
     const refVars = new Set<ts.Symbol>();
     const queryVars = new Set<ts.Symbol>();
     const symbolOf = (id: ts.Identifier) => checker.getSymbolAtLocation(id);
+    // A call of checkParent passes only when it names the one exempt
+    // declaration (found by its first line), not a lookalike or an import.
+    const isCheckParent = (id: ts.Identifier) => {
+      const decl = symbolOf(id)?.declarations?.[0];
+      return (
+        !!decl &&
+        ts.isFunctionDeclaration(decl) &&
+        decl.getSourceFile().text.startsWith(CHECK_PARENT, decl.getStart())
+      );
+    };
     // What an identifier names; in `{ ref }` the variable, not the property.
     const refersTo = (n: ts.Identifier, sym: ts.Symbol) =>
       (ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n
@@ -353,7 +380,7 @@ function noteRefProblems(
         } else if (!(
           ts.isCallExpression(p) &&
           (callOf(p, 'queryNotes') ||
-            (ts.isIdentifier(p.expression) && p.expression.text === 'checkParent')) &&
+            (ts.isIdentifier(p.expression) && isCheckParent(p.expression))) &&
           p.arguments.includes(n)
         )) {
           // The context hands the collection to the modules, and nothing else.
@@ -363,6 +390,20 @@ function noteRefProblems(
             ts.isPropertyAssignment(p.parent) &&
             p.parent.name.getText() === 'notes';
           if (!inContext) say(n, 'the notes collection kept or passed on');
+        }
+      }
+      // A ref taken by destructuring (`const { ref } = snap`, `{ ref: r }`,
+      // `for (const { ref } of ...)`) is a note ref under its bound name.
+      if (
+        ts.isBindingElement(n) &&
+        ts.isObjectBindingPattern(n.parent) &&
+        (n.propertyName ?? n.name).getText() === 'ref'
+      ) {
+        if (!ts.isIdentifier(n.name) || !REF_NAME.test(n.name.text))
+          say(n, 'a note ref not named ref or *Ref');
+        else {
+          const sym = symbolOf(n.name);
+          if (sym) refVars.add(sym);
         }
       }
       if (isNoteRef(n)) {
@@ -460,22 +501,82 @@ function noteRefProblems(
       };
       uses(sf);
     }
-    // A module builds no document or collection of its own.
-    if (file !== 'tools.ts') {
-      const helper = new RegExp(
-        `^  return ctx\\.db\\.collection\\(paths\\.(${MODULE_COLLECTIONS.join('|')})\\(ctx\\.uid\\)\\);$`,
+    // Firestore itself (`ctx.db`, `this.db` in tools.ts) only in the
+    // enumerated uses (DB_USES), whatever the layout: never aliased,
+    // destructured, returned, stored or chained to a document of its own.
+    const recv = file === 'tools.ts' ? 'this' : 'ctx';
+    const dbUse = (access: ts.PropertyAccessExpression): boolean => {
+      const p = access.parent;
+      if (ts.isPropertyAccessExpression(p) && p.expression === access) {
+        const call = p.parent;
+        if (!ts.isCallExpression(call) || call.expression !== p) return false;
+        const m = p.name.text;
+        if (m === 'runTransaction' || m === 'getAll') return true;
+        if (m === 'batch') return call.arguments.length === 0;
+        // Layout aside: compared with every space and line break taken out.
+        const text = call.getText().replace(/\s+/g, '');
+        if (m === 'doc') return text === `${recv}.db.doc(paths.modules(${recv}.uid))`;
+        if (m !== 'collection') return false;
+        if (recv === 'this')
+          return TOOLS_COLLECTIONS.some((c) => text === `this.db.collection(paths.${c}(this.uid))`);
+        // A module's one-line collection helper, in its one shape.
+        const fn = ts.findAncestor(call, ts.isFunctionDeclaration);
+        return MODULE_COLLECTIONS.some(
+          (c) =>
+            text === `ctx.db.collection(paths.${c}(ctx.uid))` && fn?.getText() === helperShape(c),
+        );
+      }
+      // Handed to an outside function that takes the db (DB_TAKERS).
+      if (ts.isCallExpression(p) && p.arguments.includes(access))
+        return ts.isIdentifier(p.expression) && DB_TAKERS.includes(p.expression.text);
+      // The context's own `db`, in tools.ts.
+      return (
+        recv === 'this' &&
+        ts.isPropertyAssignment(p) &&
+        p.name.getText() === 'db' &&
+        p.initializer === access
       );
-      sf.text.split('\n').forEach((line, i) => {
+    };
+    // In a module, `ctx` itself: a parameter named so, typed ToolsContext;
+    // read only as `ctx.<member>` (a method called at once, or a value
+    // member), or handed on as a call's first argument. Never aliased,
+    // destructured, cast, spread, returned, stored or indexed.
+    const ctxUse = (id: ts.Identifier): boolean => {
+      const p = id.parent;
+      if (ts.isParameter(p) && p.name === id) return true;
+      if (ts.isPropertyAccessExpression(p) && p.expression === id) {
+        const m = p.name.text;
+        if (m === 'db' || CTX_VALUES.includes(m)) return true;
+        return ts.isCallExpression(p.parent) && p.parent.expression === p;
+      }
+      return ts.isCallExpression(p) && p.arguments[0] === id;
+    };
+    const checkDb = (n: ts.Node): void => {
+      if (!isExempt(n)) {
         if (
-          /\bdb\.(doc|collection|collectionGroup)\(/.test(line) &&
-          !helper.test(line) &&
-          !/\bdb\.doc\(paths\.modules\(ctx\.uid\)\)/.test(line)
+          ts.isPropertyAccessExpression(n) &&
+          n.name.text === 'db' &&
+          (recv === 'this'
+            ? n.expression.kind === ts.SyntaxKind.ThisKeyword
+            : ts.isIdentifier(n.expression) && n.expression.text === 'ctx') &&
+          !dbUse(n)
         )
-          problems.push(
-            `${file}:${i + 1}: a document or collection built in a module: ${line.trim()}`,
-          );
-      });
-    }
+          say(n, `Firestore used other than as DB_USES allows`);
+        if (recv === 'ctx') {
+          if (ts.isIdentifier(n) && n.text === 'ctx' && !ctxUse(n))
+            say(n, 'ctx used other than as a context');
+          // A context goes by one name, so the checks above see it.
+          if (
+            (ts.isParameter(n) || ts.isVariableDeclaration(n)) &&
+            n.type?.getText() === 'ToolsContext' &&
+            !(ts.isParameter(n) && n.name.getText() === 'ctx')
+          )
+            say(n, 'a ToolsContext not named ctx');
+        }
+      }
+      ts.forEachChild(n, checkDb);
+    };
+    checkDb(sf);
   }
   return problems;
 }
@@ -491,9 +592,30 @@ const STORED = /\.stored\(\)/;
 
 describe('the note text boundary', () => {
   it('reads tools.ts and each module under mcp/tools/', () => {
+    // Every non-spec .ts file there is read, and there is nothing below it
+    // (a subdirectory would not be read: fail rather than miss it).
+    const entries = readdirSync(TOOLS_DIR, { withFileTypes: true });
+    expect(entries.filter((e) => e.isDirectory()).map((e) => e.name)).toEqual([]);
     const names = modules.map((m) => m.name);
-    for (const known of ['context.ts', 'habits.ts', 'reminders.ts', 'shared.ts'])
-      expect(names).toContain(known);
+    expect(names).toEqual(
+      entries
+        .map((e) => e.name)
+        .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+        .sort(),
+    );
+    // And the modules as they stand (2026-12-01); a new one is added here.
+    expect(names).toEqual([
+      'attachments.ts',
+      'context.ts',
+      'feed-view.ts',
+      'habits.ts',
+      'kitchen.ts',
+      'organize.ts',
+      'queue.ts',
+      'reader.ts',
+      'reminders.ts',
+      'shared.ts',
+    ]);
     // checkParent, the one exempt function, is defined exactly once.
     const defs = [source, ...modules.map((m) => m.source)].map(
       (text) => text.split(CHECK_PARENT).length - 1,
@@ -584,7 +706,7 @@ describe('the note text boundary', () => {
   // The checks above know a write by its receiver's name; a note ref
   // is held to a ref's name too, and to the places they read (#349,
   // 2026-12-01; see noteRefProblems).
-  it('names every note ref ref or *Ref, and keeps it where the checks see it', () => {
+  it('keeps note refs, Firestore and the context where the checks see them', () => {
     expect(noteRefProblems()).toEqual([]);
     const planted = (text: string) => noteRefProblems([{ file: 'planted.ts', source: text }]);
     const fine = [
@@ -618,8 +740,40 @@ describe('the note text boundary', () => {
       "async function f(ctx: ToolsContext) {\n  let q = ctx.notes().orderBy('updatedAt');\n  q = q.limit(5);\n  return q.get();\n}",
       // A note document built from a path in a module.
       "async function f(ctx: ToolsContext) {\n  return ctx.db.doc('users/u/notes/n').get();\n}",
+      // Review of #362: Firestore reached however it is laid out.
+      "async function f(ctx: ToolsContext, id: string) {\n  await ctx.db\n    .collection('users')\n    .doc(ctx.uid)\n    .collection('notes')\n    .doc(id)\n    .set({ body: 'x' });\n}",
+      "async function f(ctx: ToolsContext) {\n  const d = ctx.db;\n  await d.doc('users/u/notes/n').set({});\n}",
+      "async function f(ctx: ToolsContext, id: string) {\n  const { db } = ctx;\n  await db.collection('users/u/notes').doc(id).set({});\n}",
+      'function f(ctx: ToolsContext) {\n  return ctx.db;\n}',
+      "async function f(ctx: ToolsContext) {\n  return ctx.db.collectionGroup('notes').get();\n}",
+      // A destructured ref, renamed or not, and one read by its key.
+      "async function f(snap: NoteSnap) {\n  const { ref: r } = snap;\n  await r.update({ body: 'x' });\n}",
+      "async function f(snap: NoteSnap) {\n  const { ref } = snap;\n  await ref.update({ body: 'x' });\n}",
+      'async function f(ctx: ToolsContext) {\n  for (const { ref } of await ctx.queryNotes()) await ref.delete();\n}',
+      "async function f(snap: NoteSnap) {\n  await snap['ref'].update({ body: 'x' });\n}",
+      // The context aliased, destructured, cast, indexed or renamed.
+      'async function f(ctx: ToolsContext, id: string) {\n  const c = ctx;\n  await c.notes().doc(id).set({});\n}',
+      'async function f(ctx: ToolsContext, id: string) {\n  const { notes } = ctx;\n  await notes().doc(id).set({});\n}',
+      "async function f(ctx: ToolsContext, id: string) {\n  await ctx['notes']().doc(id).set({});\n}",
+      'async function f(ctx: ToolsContext, id: string) {\n  const n = ctx.notes;\n  await n().doc(id).set({});\n}',
+      'async function f(ctx: ToolsContext, id: string) {\n  await (ctx as any).notes().doc(id).set({});\n}',
+      'async function f(self: ToolsContext, id: string) {\n  await self.notes().doc(id).set({});\n}',
+      'async function f(ctx: ToolsContext) {\n  await g(1, ctx);\n}',
+      // A checkParent that is not the exempt one: a lookalike, or imported.
+      'async function checkParent(c: unknown) {\n  return c;\n}\nasync function f(ctx: ToolsContext) {\n  await checkParent(ctx.notes());\n}',
+      "import { checkParent } from './elsewhere';\nasync function f(ctx: ToolsContext) {\n  await checkParent(ctx.notes());\n}",
     ];
     for (const text of caught) expect(planted(text), text).not.toEqual([]);
+    // The real shapes still pass: Firestore in its enumerated uses, the
+    // context handed on first, a destructured ref given to writeNote.
+    const real = [
+      "async function f(ctx: ToolsContext, id: string) {\n  await ctx.db.runTransaction(async (tx) => {\n    await ctx.writeNote(tx, 'update', ctx.notes().doc(id), {});\n  });\n  const batch = ctx.db.batch();\n  await batch.commit();\n  const doc = await ctx.db.doc(paths.modules(ctx.uid)).get();\n  await ctx.db\n    .doc(paths.modules(ctx.uid))\n    .update({ x: 1 });\n  return doc;\n}",
+      'function habits(ctx: ToolsContext) {\n  return ctx.db.collection(paths.habits(ctx.uid));\n}\nasync function f(ctx: ToolsContext, ids: string[]) {\n  return ctx.db.getAll(...ids.map((id) => habits(ctx).doc(id)));\n}',
+      'async function f(ctx: ToolsContext, q: string) {\n  return searchItems(ctx.db, ctx.uid, q, { now: ctx.now() });\n}',
+      "async function f(ctx: ToolsContext, snap: NoteSnap) {\n  const { ref } = snap;\n  await ctx.writeNote(null, 'update', ref, {});\n  return g(ctx, ref.id, ctx.agent, ctx.codec);\n}",
+      'async function f(ctx: ToolsContext, read = ctx.fetchRecipe) {\n  return read(ctx.uid);\n}',
+    ];
+    for (const text of real) expect(planted(text), text).toEqual([]);
     // And the regex checks read a *Ref receiver as a ref.
     expect(
       rawCalls(rulesFor('ctx'), [

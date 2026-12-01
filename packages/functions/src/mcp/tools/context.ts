@@ -33,9 +33,15 @@ export interface ToolsContext {
   notes(): CollectionReference;
   /** The gardener's reminders collection. */
   reminders(): CollectionReference;
-  /** Note `id`, its text opened; in `tx` when given (the note text boundary). */
+  /**
+   * Note `id`, its text opened; in `tx` when given (the note text
+   * boundary).
+   */
   readNote(id: string, tx?: Transaction): Promise<NoteSnap>;
-  /** Notes `ids` in `tx`, in order, their text opened (the note text boundary). */
+  /**
+   * Notes `ids` in `tx`, in order, their text opened (the note text
+   * boundary).
+   */
   readNotes(ids: readonly string[], tx: Transaction): Promise<NoteSnap[]>;
   /** The notes `q` finds, their text opened (the note text boundary). */
   queryNotes(q?: Query): Promise<NoteSnap[]>;
@@ -46,28 +52,45 @@ export interface ToolsContext {
     ref: DocumentReference,
     data: Data,
   ): Promise<void>;
-  /** A body's keyed hash, as `baseHash` holds it (the note text boundary). */
+  /**
+   * A body's keyed hash, as `baseHash` holds it (the note text boundary).
+   */
   bodyHash(note: NoteSnap, text: unknown): Promise<string>;
   /** Names to ids across the gardener's notes. */
   names(): Promise<Map<string, string>>;
-  /** Every note but those in Trash, with the name index over them (bodies included). */
+  /**
+   * Every note but those in Trash, with the name index over them (bodies
+   * included).
+   */
   garden(): Promise<{
     docs: { id: string; data: Data; locked: boolean; namesLeftOut: boolean }[];
     index: Map<string, string>;
   }>;
   /** touchedFields for a note read here (the note text boundary). */
   touchedFieldsOf(note: NoteSnap, update: Data): Promise<Touched>;
-  /** How many sealed concepts or recipes seen here have a name that did not open. */
+  /**
+   * How many sealed concepts or recipes seen here have a name that did not
+   * open.
+   */
   unnamedKnown(): number;
-  /** Refuses to make a concept or recipe while a sealed one's name is unknown. */
+  /**
+   * Refuses to make a concept or recipe while a sealed one's name is
+   * unknown.
+   */
   refuseWhileUnnamed(what: string): void;
-  /** A body's links as `index` resolves them, keeping those to notes that did not open. */
+  /**
+   * A body's links as `index` resolves them, keeping those to notes that
+   * did not open.
+   */
   relink(body: string, index: Map<string, string>, stored: unknown): string[];
   /** Who wrote a note: an assistant, which one, and its device. */
   by(): { updatedBy: 'claude'; agent: string; deviceId: string };
   /** The fields every note write by Claude carries. */
   stamp(): Data;
-  /** Rewrites a note's body in one transaction, recording the run (`edit` decides). */
+  /**
+   * Rewrites a note's body in one transaction, recording the run (`edit`
+   * decides).
+   */
   editBody(
     id: string,
     tool: string,
@@ -78,20 +101,28 @@ export interface ToolsContext {
       made?: boolean;
     },
   ): Promise<{ id: string; changed: boolean; body?: string }>;
-  /** Reads a text file from Storage: an attachment's extracted text (#45). */
+  /**
+   * Reads a text file from Storage: an attachment's extracted text (#45).
+   */
   readonly readText: (path: string) => Promise<string>;
-  /** Reads the recipe at a link, for an import the trigger finishes (#128). */
+  /**
+   * Reads the recipe at a link, for an import the trigger finishes (#128).
+   */
   readonly fetchRecipe: (url: string) => Promise<ImportedRecipe>;
   /** Refuses a write that belongs to a module Eric has switched off. */
   requireModule(id: ModuleId, what: string): Promise<void>;
-  /** Refuses a stage or tags project `parent` does not list (2026-10-17). */
+  /**
+   * Refuses a stage or tags project `parent` does not list (2026-10-17).
+   */
   checkStage(
     parent: string | undefined,
     stage: string | undefined,
     tx?: Transaction,
     tags?: string[],
   ): Promise<void>;
-  /** The activity entry for a run, as a `set` for its batch or transaction. */
+  /**
+   * The activity entry for a run, as a `set` for its batch or transaction.
+   */
   activity(
     tool: string,
     summary: string,

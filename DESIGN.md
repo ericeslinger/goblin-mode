@@ -8013,6 +8013,31 @@ document of its own. The regex checks read any `*Ref` receiver as a
 ref. `checkParent`, now in `tools/organize.ts`, stays the one exempt
 function, found by its first line, defined once.
 
+Since the review of #362 (2026-12-01) the compiler pass also holds
+Firestore and the context, whatever the layout. `ctx.db` (`this.db` in
+`tools.ts`) is used only to run a transaction, start a batch, `getAll`,
+read or update the module settings (`paths.modules`), in a module's
+one-line collection helpers (in `tools.ts`, the notes, reminders and
+activity collections), or handed to the outside functions the spec
+names (`searchItems`, `storeSuggestions`): never aliased, destructured,
+returned or stored. In a module `ctx` is a parameter of that name,
+read as `ctx.<member>` (a method called at once, or `uid`, `agent`,
+`codec`, `fetchRecipe`) or passed as a call's first argument; never
+aliased, destructured, cast, indexed or renamed. A ref destructured
+from a snapshot (`{ ref }`, `{ ref: r }`) or read as `snap['ref']` is
+a note ref like `snap.ref`. `checkParent` passes only where the call
+resolves to the exempt declaration. The spec fails if `mcp/tools/`
+holds a subdirectory or a module it does not list.
+
+What the guard still cannot see: a cast or `any` on anything but
+`ctx` (`(snap as any)[key]` with a computed key, a ref hidden in an
+object of type `any`); what the outside functions do with a db they
+are handed (`searchItems`, `storeSuggestions`, and code outside
+`mcp/`, which `sealing-boundary.spec.ts` covers for note writes);
+`ctx` handed as a first argument to a function outside `mcp/tools/`
+(none today); and the document paths `tools.ts` builds itself, which
+are its own collection accessors, reviewed by hand.
+
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title
 written beside a sealed body is sealed too, since a title made from
