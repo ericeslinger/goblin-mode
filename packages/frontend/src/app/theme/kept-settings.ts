@@ -193,9 +193,9 @@ export function keepUntilAcknowledged(api: SettingsApi, storage: Storage | null)
     return t;
   };
   const kept = new KeptSettings(storage, isNow);
-  const set: SettingsApi['set'] = (db, path, data, merge) => {
+  const set: SettingsApi['set'] = (path, data, merge) => {
     const seq = kept.record(path, data, merge === true);
-    const written = api.set(db, path, data, merge);
+    const written = api.set(path, data, merge);
     if (seq !== undefined) {
       const done = () => kept.settled(path, seq);
       written.then(done, done);
@@ -203,14 +203,14 @@ export function keepUntilAcknowledged(api: SettingsApi, storage: Storage | null)
     return written;
   };
   return {
-    listen: (db, path, next, error) => {
+    listen: (path, next, error) => {
       const left = kept.takeLeft(path, now);
       if (left) {
         // A record the SDK will not take throws here, not in the
         // promise: forgotten, so the doc is still listened to, now and
         // on later loads (review on #259).
         try {
-          set(db, path, left.data, left.merge).catch((err) =>
+          set(path, left.data, left.merge).catch((err) =>
             console.error('kept settings write failed', err),
           );
         } catch (err) {
@@ -218,7 +218,7 @@ export function keepUntilAcknowledged(api: SettingsApi, storage: Storage | null)
           kept.drop(path);
         }
       }
-      return api.listen(db, path, next, error);
+      return api.listen(path, next, error);
     },
     set,
     now,

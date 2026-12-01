@@ -10,6 +10,7 @@ import {
   type SnapMeta,
   type Stop,
   type Write,
+  normalPath,
   refusal,
 } from '../data/db';
 
@@ -27,7 +28,10 @@ import {
  * acknowledged before its call returns. `offline()` holds writes
  * pending until `online()`. `cacheFirst` answers a listener from the
  * cache first and from the server on `serve()`; `held` answers it
- * nothing until `serve()` or an `emit`.
+ * nothing until `serve()` or an `emit`. Paths are read as Firestore
+ * reads them (`normalPath`), and ordering follows Firestore's order
+ * across types as far as null, booleans, numbers, times and strings;
+ * it throws on anything else rather than guess.
  */
 
 /** What `timestamp(ms)` returns, and a stored time. */
@@ -42,7 +46,8 @@ export class FakeStamp {
     return this.ms;
   }
 }
-export const stamp = (ms: number) => new FakeStamp(ms);
+/** A stored time, as `timestamp(ms)` makes it; not `testing/fakes.ts`'s `stamp`. */
+export const fakeStamp = (ms: number) => new FakeStamp(ms);
 
 /** What `serverTime()` returns: a fresh object each call, as the SDK's sentinel. */
 class ServerTime {}
@@ -125,15 +130,24 @@ function copy<T>(v: T): T {
   return v;
 }
 
-/** The SDK refuses undefined anywhere, and deleteField outside a merge or update. */
-function check(data: Data, deletes: boolean, at = ''): void {
+/**
+ * The SDK refuses undefined anywhere, and deleteField() in a set
+ * without merge, in an array, or (in an update) anywhere but at the
+ * top level, where a dotted key may name a nested field.
+ */
+function check(data: Data, kind: 'set' | 'merge' | 'update', at = ''): void {
   for (const [k, v] of Object.entries(data)) {
     if (v === undefined) throw new FakeDbError('invalid-argument', `undefined at ${at}${k}`);
-    if (v === DELETED && !deletes)
+    if (v === DELETED && kind === 'set')
       throw new FakeDbError('invalid-argument', `deleteField() at ${at}${k} outside a merge`);
-    if (isMap(v)) check(v, deletes, `${at}${k}.`);
-    if (Array.isArray(v) && v.some((x) => x === undefined))
-      throw new FakeDbError('invalid-argument', `undefined in ${at}${k}`);
+    if (v === DELETED && kind === 'update' && at)
+      throw new FakeDbError(
+        'invalid-argument',
+        `deleteField() at ${at}${k}: it can only appear at the top level of update data`,
+      );
+    if (isMap(v)) check(v, kind, `${at}${k}.`);
+    if (Array.isArray(v) && v.some((x) => x === undefined || x === DELETED))
+      throw new FakeDbError('invalid-argument', `undefined or deleteField() in ${at}${k}`);
   }
 }
 
@@ -173,17 +187,46 @@ function read(v: unknown, time: () => unknown): unknown {
 }
 
 /** Server times written, made the server's: the time of acknowledgement. */
-const acknowledged = (v: Data, ms: number) => read(v, () => stamp(ms)) as Data;
+const acknowledged = (v: Data, ms: number) => read(v, () => fakeStamp(ms)) as Data;
 
 const field = (data: Data, path: string): unknown =>
   path.split('.').reduce<unknown>((at, p) => (isMap(at) ? at[p] : undefined), data);
 
+/**
+ * Firestore's order across types, as far as the fake goes: null,
+ * booleans, numbers (NaN first), times, a pending server time (after
+ * every time), strings. Anything else throws, rather than be ordered
+ * in a way Firestore would not.
+ */
+function rank(v: unknown): number {
+  if (v === null) return 0;
+  if (typeof v === 'boolean') return 1;
+  if (typeof v === 'number') return 2;
+  if (millisOf(v) !== undefined) return 3;
+  if (v instanceof ServerTime) return 4;
+  if (typeof v === 'string') return 5;
+  throw new FakeDbError('unimplemented', `FakeDb cannot order or compare ${key(v)}`);
+}
+
 function compare(a: unknown, b: unknown): number {
-  const [ma, mb] = [millisOf(a), millisOf(b)];
-  if (ma !== undefined && mb !== undefined) return ma - mb;
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
-  return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+  const [ra, rb] = [rank(a), rank(b)];
+  if (ra !== rb) return ra - rb;
+  if (ra === 1) return Number(a) - Number(b);
+  if (ra === 2) {
+    const [x, y] = [a as number, b as number];
+    return Number.isNaN(x) ? (Number.isNaN(y) ? 0 : -1) : Number.isNaN(y) ? 1 : x - y;
+  }
+  if (ra === 3) return millisOf(a)! - millisOf(b)!;
+  if (ra === 5) {
+    // By code point, as UTF-8 bytes order, not UTF-16 units.
+    const [x, y] = [[...(a as string)], [...(b as string)]];
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!;
+      if (d) return d;
+    }
+    return x.length - y.length;
+  }
+  return 0;
 }
 
 const same = (a: unknown, b: unknown) => key(a) === key(b);
@@ -201,7 +244,8 @@ function run(store: Map<string, Data>, collection: string, q: Query): DocData[] 
       if (v === undefined) return false;
       if (op === '==') return same(v, value);
       if (op === 'in') return (value as unknown[]).some((x) => same(v, x));
-      return compare(v, value) <= 0;
+      // A range filter holds only values of the operand's type.
+      return rank(v) === rank(value) && compare(v, value) <= 0;
     });
   }
   if (q.orderBy) {
@@ -240,6 +284,7 @@ export class FakeDb implements Db {
   private readonly all: Listener[] = [];
   private readonly refusals: { match: (w: Op) => boolean; code: string }[] = [];
   private commits = 0;
+  private readonly failures: { path: string; query?: Query; err: unknown }[] = [];
 
   constructor(
     opts: { now?: () => number; online?: boolean; cacheFirst?: boolean; held?: boolean } = {},
@@ -253,46 +298,37 @@ export class FakeDb implements Db {
   // The Db, every method a spy over the store.
 
   readonly listenDocs = vi.fn<Db['listenDocs']>((path, query, opts, next, error) =>
-    this.attach({ path, query, opts, docs: next, error }),
+    this.attach({ path: norm(path), query, opts, docs: next, error }),
   );
   readonly listenDoc = vi.fn<Db['listenDoc']>((path, opts, next, error) =>
-    this.attach({ path, opts, doc: next, error }),
+    this.attach({ path: norm(path), opts, doc: next, error }),
   );
   readonly getDocs = vi.fn<Db['getDocs']>(async (path, query, opts) =>
-    this.docsOf(path, query, opts ?? {}),
+    this.docsOf(norm(path), query, opts ?? {}),
   );
-  readonly getDoc = vi.fn<Db['getDoc']>(async (path, opts) => this.docOf(path, opts ?? {}));
-  readonly set = vi.fn<Db['set']>((path, data, opts) => {
-    this.writes.push({ op: 'set', path, data, merge: !!opts?.merge });
-    return this.write([{ op: 'set', path, data, merge: !!opts?.merge }]);
-  });
-  readonly update = vi.fn<Db['update']>((path, data) => {
-    this.writes.push({ op: 'update', path, data });
-    return this.write([{ op: 'update', path, data }]);
-  });
-  readonly delete = vi.fn<Db['delete']>((path) => {
-    this.writes.push({ op: 'delete', path });
-    return this.write([{ op: 'delete', path }]);
-  });
-  readonly commit = vi.fn<Db['commit']>((writes) => {
-    const batch = this.commits++;
-    const ops: Op[] = writes.map((w) =>
-      'delete' in w
-        ? { op: 'delete', path: w.path }
-        : { op: 'set', path: w.path, data: w.data, merge: !!w.merge },
-    );
-    for (const o of ops)
-      this.writes.push(
-        o.op === 'set'
-          ? { op: 'set', path: o.path, data: o.data, merge: o.merge, batch }
-          : { op: 'delete', path: o.path, batch },
-      );
-    return this.write(ops);
-  });
-  readonly setIf = vi.fn<Db['setIf']>(async (path, when, data, opts) => {
-    const why = refusal(path);
+  readonly getDoc = vi.fn<Db['getDoc']>(async (path, opts) => this.docOf(norm(path), opts ?? {}));
+  readonly set = vi.fn<Db['set']>((path, data, opts) =>
+    this.write([{ op: 'set', path: norm(path), data, merge: !!opts?.merge }]),
+  );
+  readonly update = vi.fn<Db['update']>((path, data) =>
+    this.write([{ op: 'update', path: norm(path), data }]),
+  );
+  readonly delete = vi.fn<Db['delete']>((path) => this.write([{ op: 'delete', path: norm(path) }]));
+  readonly commit = vi.fn<Db['commit']>((writes) =>
+    this.write(
+      writes.map((w) =>
+        'delete' in w
+          ? { op: 'delete', path: norm(w.path) }
+          : { op: 'set', path: norm(w.path), data: w.data, merge: !!w.merge },
+      ),
+      true,
+    ),
+  );
+  readonly setIf = vi.fn<Db['setIf']>(async (given, when, data, opts) => {
+    const why = refusal(given);
     if (why) throw new Error(why);
-    check(data, !!opts?.merge);
+    const path = norm(given);
+    check(data, opts?.merge ? 'merge' : 'set');
     // A transaction reads the server: offline it fails.
     if (!this.connected) throw new FakeDbError('unavailable', 'offline');
     if (!when(copy(this.server.get(path)))) return false;
@@ -315,19 +351,21 @@ export class FakeDb implements Db {
   });
   readonly serverTime = vi.fn<Db['serverTime']>(() => new ServerTime());
   readonly deleteField = vi.fn<Db['deleteField']>(() => DELETED);
-  readonly timestamp = vi.fn<Db['timestamp']>((ms) => stamp(ms));
+  readonly timestamp = vi.fn<Db['timestamp']>((ms) => fakeStamp(ms));
 
   // Seeding and driving.
 
   /** Another device's write, acknowledged: `undefined` deletes. */
-  put(path: string, data: Data | undefined): void {
+  put(given: string, data: Data | undefined): void {
+    const path = norm(given);
     if (data === undefined) this.server.delete(path);
     else this.server.set(path, copy(data));
     this.notify();
   }
 
   /** Replaces a collection's docs on the server. */
-  load(collection: string, docs: DocData[]): void {
+  load(given: string, docs: DocData[]): void {
+    const collection = norm(given);
     for (const path of [...this.server.keys()])
       if (path.startsWith(`${collection}/`) && !path.slice(collection.length + 1).includes('/'))
         this.server.delete(path);
@@ -347,7 +385,7 @@ export class FakeDb implements Db {
     at: { query?: Query; fromCache?: boolean; pending?: boolean; changes?: number } = {},
   ): void {
     const list = Array.isArray(payload);
-    for (const l of this.live(path, at.query)) {
+    for (const l of this.live(norm(path), at.query)) {
       if (!!l.query !== list) continue;
       const meta = { fromCache: !!at.fromCache, pending: !!at.pending };
       // Answered from the store again only once what the store holds for it changes.
@@ -360,12 +398,26 @@ export class FakeDb implements Db {
     }
   }
 
-  /** A listener's error, to the live listeners on `path`; they hear nothing more. */
-  fail(path: string, err: unknown, at: { query?: Query } = {}): void {
+  /**
+   * A listener's error, to the live listeners on `path` (only those
+   * with `at.query`, when given), which then hear nothing more; and to
+   * every one started there afterwards, as a path the rules deny
+   * refuses each new listener, until `unfail(path)`.
+   */
+  fail(given: string, err: unknown, at: { query?: Query } = {}): void {
+    const path = norm(given);
+    this.failures.push({ path, query: at.query, err });
     for (const l of this.live(path, at.query)) {
       l.failed = true;
       l.error(err);
     }
+  }
+
+  /** Listeners started on `path` from now on are answered again. */
+  unfail(given: string): void {
+    const path = norm(given);
+    for (let i = this.failures.length - 1; i >= 0; i--)
+      if (this.failures[i].path === path) this.failures.splice(i, 1);
   }
 
   /**
@@ -375,7 +427,7 @@ export class FakeDb implements Db {
   refuse(match: string | RegExp | ((w: Write) => boolean), code = 'permission-denied'): void {
     const test =
       typeof match === 'string'
-        ? (o: Op) => o.path === match
+        ? (o: Op) => o.path === norm(match)
         : match instanceof RegExp
           ? (o: Op) => match.test(o.path)
           : (o: Op) => match(o.op === 'delete' ? { path: o.path, delete: true } : o);
@@ -407,7 +459,7 @@ export class FakeDb implements Db {
     path?: string,
   ): { path: string; query?: Query; opts: ReadOptions; stopped: boolean; failed: boolean }[] {
     return this.all
-      .filter((l) => path === undefined || l.path === path)
+      .filter((l) => path === undefined || l.path === norm(path))
       .map(({ path, query, opts, stopped, failed }) => ({ path, query, opts, stopped, failed }));
   }
 
@@ -425,7 +477,7 @@ export class FakeDb implements Db {
   }
 
   private shown(data: Data, opts: ReadOptions): Data {
-    return read(data, () => (opts.estimate ? stamp(this.now()) : null)) as Data;
+    return read(data, () => (opts.estimate ? fakeStamp(this.now()) : null)) as Data;
   }
 
   private docsOf(path: string, query: Query, opts: ReadOptions): DocData[] {
@@ -440,12 +492,16 @@ export class FakeDb implements Db {
     return data && this.shown(copy(data), opts);
   }
 
-  private write(ops: Op[]): Promise<void> {
+  /** A write made: checked, then logged (a refused or invalid one is not), then pending. */
+  private write(ops: Op[], batched = false): Promise<void> {
     for (const o of ops) {
       const why = refusal(o.path);
       if (why) return Promise.reject(new Error(why));
-      if (o.op !== 'delete') check(o.data, o.op === 'update' || o.merge);
+      if (o.op !== 'delete')
+        check(o.data, o.op === 'update' ? 'update' : o.merge ? 'merge' : 'set');
     }
+    const batch = batched ? this.commits++ : undefined;
+    for (const o of ops) this.writes.push(batch === undefined ? { ...o } : { ...o, batch });
     const entry = { ops } as Pending;
     const done = new Promise<void>((resolve, reject) => {
       entry.resolve = resolve;
@@ -493,7 +549,13 @@ export class FakeDb implements Db {
   private attach(l: Omit<Listener, 'stopped' | 'failed' | 'heard' | 'served' | 'last'>): Stop {
     const listener: Listener = { ...l, stopped: false, failed: false, heard: false, served: false };
     this.all.push(listener);
-    if (!this.held) {
+    const failure = this.failures.find(
+      (f) => f.path === l.path && (f.query === undefined || key(f.query) === key(l.query)),
+    );
+    if (failure) {
+      listener.failed = true;
+      listener.error(failure.err);
+    } else if (!this.held) {
       listener.served = !this.cacheFirst;
       this.deliver(listener, true);
     }
@@ -542,6 +604,15 @@ export class FakeDb implements Db {
       const data = raw[0].data;
       l.doc!(data && this.shown(copy(data), l.opts), meta);
     }
+  }
+}
+
+/** A path as Firestore reads it; the fake throws its own error on `//`. */
+function norm(path: string): string {
+  try {
+    return normalPath(path);
+  } catch (err) {
+    throw new FakeDbError('invalid-argument', (err as Error).message);
   }
 }
 

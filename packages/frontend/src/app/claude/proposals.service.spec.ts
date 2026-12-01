@@ -5,7 +5,7 @@ import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { NOW } from '../platform/platform';
-import { FakeDb, provideFakeDb, stamp } from '../testing/fake-db';
+import { FakeDb, fakeStamp, provideFakeDb } from '../testing/fake-db';
 import { FakeAuthService } from '../testing/fakes';
 import type { DocData } from '../data/db';
 import { FAILED_SHOWN_MS, ProposalsService } from './proposals.service';
@@ -87,8 +87,8 @@ describe('ProposalsService', () => {
     service.accept('p3');
     service.accept('p1');
     expect(db.update.mock.calls).toEqual([
-      ['users/u1/proposals/p1', { status: 'accepted', decidedAt: stamp(T) }],
-      ['users/u1/proposals/p2', { status: 'dismissed', decidedAt: stamp(T) }],
+      ['users/u1/proposals/p1', { status: 'accepted', decidedAt: fakeStamp(T) }],
+      ['users/u1/proposals/p2', { status: 'dismissed', decidedAt: fakeStamp(T) }],
     ]);
     expect(service.shown().map((p) => [p.id, p.status])).toEqual([['p1', 'accepted']]);
   });

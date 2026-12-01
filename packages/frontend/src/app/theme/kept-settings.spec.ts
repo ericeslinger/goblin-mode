@@ -28,7 +28,6 @@ class MemoryStorage implements Storage {
   }
 }
 
-const DB = {} as never;
 const APP = 'users/u1/settings/app';
 const ASSISTANT = 'users/u1/settings/assistant';
 
@@ -44,12 +43,12 @@ function inner() {
   }[] = [];
   let stamps = 0;
   const api = {
-    listen: vi.fn((_db: unknown, path: string) => {
+    listen: vi.fn((path: string) => {
       order.push(`listen ${path}`);
       return () => undefined;
     }),
     set: vi.fn(
-      (_db: unknown, path: string, data: Record<string, unknown>, merge?: boolean) =>
+      (path: string, data: Record<string, unknown>, merge?: boolean) =>
         new Promise<void>((done, fail) => {
           order.push(`set ${path}`);
           writes.push({ path, data, merge, done, fail });
@@ -77,7 +76,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 describe('keepUntilAcknowledged (#224)', () => {
   it('keeps a write at once, the server time as a marker, and forgets it once acknowledged', async () => {
     const { kept, writes, storage } = setup();
-    const written = kept.set(DB, APP, { theme: 'bog', mode: 'light', updatedAt: kept.now() });
+    const written = kept.set(APP, { theme: 'bog', mode: 'light', updatedAt: kept.now() });
     expect(writes[0].data).toEqual({ theme: 'bog', mode: 'light', updatedAt: { serverTime: 1 } });
     expect(stored(storage, APP)).toEqual({
       seq: expect.any(Number),
@@ -92,7 +91,7 @@ describe('keepUntilAcknowledged (#224)', () => {
 
   it('forgets a refused write too, and hands the refusal on', async () => {
     const { kept, writes, storage } = setup();
-    const written = kept.set(DB, APP, { theme: 'bog' });
+    const written = kept.set(APP, { theme: 'bog' });
     writes[0].fail(new Error('permission-denied'));
     await expect(written).rejects.toThrow('permission-denied');
     await settle();
@@ -101,10 +100,10 @@ describe('keepUntilAcknowledged (#224)', () => {
 
   it('gathers merge writes to one doc, maps merged field by field, a later field winning', () => {
     const { kept, storage } = setup();
-    void kept.set(DB, ASSISTANT, { digest: { push: true, timeZone: 'UTC' } }, true);
-    void kept.set(DB, ASSISTANT, { digest: { hour: 21, timeZone: 'Europe/Paris' } }, true);
-    void kept.set(DB, ASSISTANT, { gardenOnArrival: true, arrivalSkip: { tags: ['a'] } }, true);
-    void kept.set(DB, ASSISTANT, { arrivalSkip: { tags: ['b'] } }, true);
+    void kept.set(ASSISTANT, { digest: { push: true, timeZone: 'UTC' } }, true);
+    void kept.set(ASSISTANT, { digest: { hour: 21, timeZone: 'Europe/Paris' } }, true);
+    void kept.set(ASSISTANT, { gardenOnArrival: true, arrivalSkip: { tags: ['a'] } }, true);
+    void kept.set(ASSISTANT, { arrivalSkip: { tags: ['b'] } }, true);
     expect(stored(storage, ASSISTANT)).toMatchObject({
       merge: true,
       data: {
@@ -117,13 +116,13 @@ describe('keepUntilAcknowledged (#224)', () => {
 
   it('a whole write replaces what was kept, and stays whole under later merges', () => {
     const { kept, storage } = setup();
-    void kept.set(DB, APP, { theme: 'bog', startOn: 'home' }, true);
-    void kept.set(DB, APP, { theme: 'moss', mode: 'dark' });
+    void kept.set(APP, { theme: 'bog', startOn: 'home' }, true);
+    void kept.set(APP, { theme: 'moss', mode: 'dark' });
     expect(stored(storage, APP)).toMatchObject({
       merge: false,
       data: { theme: 'moss', mode: 'dark' },
     });
-    void kept.set(DB, APP, { mode: 'light' }, true);
+    void kept.set(APP, { mode: 'light' }, true);
     expect(stored(storage, APP)).toMatchObject({
       merge: false,
       data: { theme: 'moss', mode: 'light' },
@@ -132,13 +131,13 @@ describe('keepUntilAcknowledged (#224)', () => {
 
   it('an earlier write settling leaves a later one kept; the latest settling forgets it', async () => {
     const { kept, writes, storage } = setup();
-    void kept.set(DB, APP, { theme: 'bog' });
-    void kept.set(DB, APP, { theme: 'moss' });
+    void kept.set(APP, { theme: 'bog' });
+    void kept.set(APP, { theme: 'moss' });
     writes[0].done();
     await settle();
     expect(stored(storage, APP)).toMatchObject({ data: { theme: 'moss' } });
     // One more after the first settled, then the second settles: still kept.
-    void kept.set(DB, APP, { theme: 'pixel' });
+    void kept.set(APP, { theme: 'pixel' });
     writes[1].fail(new Error('offline'));
     await settle();
     expect(stored(storage, APP)).toMatchObject({ data: { theme: 'pixel' } });
@@ -150,20 +149,15 @@ describe('keepUntilAcknowledged (#224)', () => {
   it('writes what an earlier load left before listening, the same way, a fresh server time', async () => {
     const storage = new MemoryStorage();
     const first = setup(storage);
-    void first.kept.set(
-      DB,
-      ASSISTANT,
-      { digest: { push: true }, updatedAt: first.kept.now() },
-      true,
-    );
+    void first.kept.set(ASSISTANT, { digest: { push: true }, updatedAt: first.kept.now() }, true);
     // The page reloads before the write settles.
     const { kept, writes, order, api } = setup(storage);
     const stop = vi.fn();
-    api.listen.mockImplementation((_db: unknown, path: string) => {
+    api.listen.mockImplementation((path: string) => {
       order.push(`listen ${path}`);
       return stop;
     });
-    expect(kept.listen(DB, ASSISTANT, vi.fn(), vi.fn())).toBe(stop);
+    expect(kept.listen(ASSISTANT, vi.fn(), vi.fn())).toBe(stop);
     expect(order).toEqual([`set ${ASSISTANT}`, `listen ${ASSISTANT}`]);
     expect(writes[0]).toMatchObject({
       path: ASSISTANT,
@@ -180,19 +174,19 @@ describe('keepUntilAcknowledged (#224)', () => {
   it('drops a record the write throws on, and still listens (review on #259)', () => {
     const storage = new MemoryStorage();
     const first = setup(storage);
-    void first.kept.set(DB, APP, { theme: 'bog', updatedAt: first.kept.now() });
+    void first.kept.set(APP, { theme: 'bog', updatedAt: first.kept.now() });
     // The page reloads; the SDK refuses the kept data outright, by throwing.
     const { kept, api, order } = setup(storage);
     api.set.mockImplementationOnce(() => {
       throw new Error('unsupported field value');
     });
     const stop = vi.fn();
-    api.listen.mockImplementation((_db: unknown, path: string) => {
+    api.listen.mockImplementation((path: string) => {
       order.push(`listen ${path}`);
       return stop;
     });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(kept.listen(DB, APP, vi.fn(), vi.fn())).toBe(stop);
+    expect(kept.listen(APP, vi.fn(), vi.fn())).toBe(stop);
     expect(order).toEqual([`listen ${APP}`]);
     expect(stored(storage, APP)).toBeUndefined();
     vi.restoreAllMocks();
@@ -200,30 +194,30 @@ describe('keepUntilAcknowledged (#224)', () => {
 
   it('replays once a load, and never a doc already written in this one', () => {
     const storage = new MemoryStorage();
-    void setup(storage).kept.set(DB, APP, { theme: 'bog' });
-    void setup(storage).kept.set(DB, ASSISTANT, { gardenOnArrival: true }, true);
+    void setup(storage).kept.set(APP, { theme: 'bog' });
+    void setup(storage).kept.set(ASSISTANT, { gardenOnArrival: true }, true);
     const { kept, writes } = setup(storage);
-    kept.listen(DB, APP, vi.fn(), vi.fn());
-    kept.listen(DB, APP, vi.fn(), vi.fn());
+    kept.listen(APP, vi.fn(), vi.fn());
+    kept.listen(APP, vi.fn(), vi.fn());
     expect(writes.map((w) => w.path)).toEqual([APP]);
     // Written here before it is listened to: what is kept is this load's own.
-    void kept.set(DB, ASSISTANT, { gardenOnArrival: false }, true);
-    kept.listen(DB, ASSISTANT, vi.fn(), vi.fn());
+    void kept.set(ASSISTANT, { gardenOnArrival: false }, true);
+    kept.listen(ASSISTANT, vi.fn(), vi.fn());
     expect(writes.map((w) => w.data)).toEqual([{ theme: 'bog' }, { gardenOnArrival: false }]);
   });
 
   it('leaves another account’s kept write alone', () => {
     const storage = new MemoryStorage();
-    void setup(storage).kept.set(DB, APP, { theme: 'bog' });
+    void setup(storage).kept.set(APP, { theme: 'bog' });
     const { kept, writes } = setup(storage);
-    kept.listen(DB, 'users/u2/settings/app', vi.fn(), vi.fn());
+    kept.listen('users/u2/settings/app', vi.fn(), vi.fn());
     expect(writes).toEqual([]);
     expect(stored(storage, APP)).toMatchObject({ data: { theme: 'bog' } });
   });
 
   it('changes nothing when nothing is kept', () => {
     const { kept, writes, order } = setup();
-    kept.listen(DB, APP, vi.fn(), vi.fn());
+    kept.listen(APP, vi.fn(), vi.fn());
     expect(writes).toEqual([]);
     expect(order).toEqual([`listen ${APP}`]);
   });
@@ -231,9 +225,9 @@ describe('keepUntilAcknowledged (#224)', () => {
   it('writes as before when storage is missing, refused or holds something else', async () => {
     for (const storage of [null, Object.assign(new MemoryStorage(), { refuse: true })]) {
       const { kept, writes, order } = setup(storage);
-      const written = kept.set(DB, APP, { theme: 'bog' });
+      const written = kept.set(APP, { theme: 'bog' });
       expect(writes).toHaveLength(1);
-      kept.listen(DB, APP, vi.fn(), vi.fn());
+      kept.listen(APP, vi.fn(), vi.fn());
       expect(order).toEqual([`set ${APP}`, `listen ${APP}`]);
       writes[0].done();
       await expect(written).resolves.toBeUndefined();
@@ -242,18 +236,18 @@ describe('keepUntilAcknowledged (#224)', () => {
     garbled.setItem(`${KEPT_SETTINGS_KEY}.${APP}`, '{not json');
     garbled.setItem(`${KEPT_SETTINGS_KEY}.${ASSISTANT}`, JSON.stringify({ theme: 'bog' }));
     const { kept, writes } = setup(garbled);
-    kept.listen(DB, APP, vi.fn(), vi.fn());
-    kept.listen(DB, ASSISTANT, vi.fn(), vi.fn());
+    kept.listen(APP, vi.fn(), vi.fn());
+    kept.listen(ASSISTANT, vi.fn(), vi.fn());
     expect(writes).toEqual([]);
   });
 
   it('keeps no write holding a value JSON would change, and drops the older one kept', () => {
     const { kept, writes, storage } = setup();
-    void kept.set(DB, APP, { theme: 'bog' });
+    void kept.set(APP, { theme: 'bog' });
     class Stamp {
       toMillis = () => 1;
     }
-    void kept.set(DB, APP, { theme: 'moss', seenAt: { a: new Stamp() } });
+    void kept.set(APP, { theme: 'moss', seenAt: { a: new Stamp() } });
     expect(writes).toHaveLength(2);
     expect(stored(storage, APP)).toBeUndefined();
   });

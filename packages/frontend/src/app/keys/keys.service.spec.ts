@@ -2,7 +2,6 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
 import { TIME_ZONE } from '../platform/platform';
 import { SETTINGS_API, type SettingsApi } from '../theme/theme-sync.service';
 import { KEYS_API, KeysService } from './keys.service';
@@ -12,7 +11,7 @@ function setup() {
   const local = new Map<string, (data: Record<string, unknown> | undefined) => void>();
   const settles: (() => void)[] = [];
   const api = {
-    listen: vi.fn((_db, path: string, n) => {
+    listen: vi.fn((path: string, n) => {
       next.set(path, (d) => n(d, false, false));
       local.set(path, (d) => n(d, false, true));
       return () => undefined;
@@ -23,7 +22,6 @@ function setup() {
   TestBed.configureTestingModule({
     providers: [
       { provide: SETTINGS_API, useValue: api },
-      { provide: FIREBASE, useValue: { db: {} } },
       { provide: AuthService, useValue: { user: signal<User | null>({ uid: 'u1' } as User) } },
       { provide: KEYS_API, useValue: { save: vi.fn(), remove: vi.fn() } },
       { provide: TIME_ZONE, useValue: 'America/New_York' },
@@ -62,7 +60,6 @@ describe('KeysService, the daily digest (#237)', () => {
     keys.setDigestPush(true);
     expect(keys.digest()).toEqual({ push: true, hour: 7 });
     expect(api.set).toHaveBeenCalledWith(
-      {},
       'users/u1/settings/assistant',
       { digest: { push: true, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
       true,
@@ -75,7 +72,6 @@ describe('KeysService, the daily digest (#237)', () => {
     keys.setDigestHour(21);
     expect(keys.digest()).toEqual({ push: true, hour: 21 });
     expect(api.set).toHaveBeenLastCalledWith(
-      {},
       'users/u1/settings/assistant',
       { digest: { hour: 21, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
       true,
@@ -91,14 +87,12 @@ describe('KeysService, the daily digest (#237)', () => {
     assistant(undefined);
     keys.setDigestPush(true);
     expect(api.set).toHaveBeenLastCalledWith(
-      {},
       'users/u1/settings/assistant',
       { digest: { push: true, hour: 8, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
       true,
     );
     keys.setDigestHour(21);
     expect(api.set).toHaveBeenLastCalledWith(
-      {},
       'users/u1/settings/assistant',
       { digest: { hour: 21, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
       true,
@@ -115,7 +109,7 @@ describe('KeysService, the daily digest (#237)', () => {
     expect(keys.digest()).toEqual({ push: true, hour: 8 });
     keys.setDigestHour(21);
     expect(keys.digest()).toEqual({ push: true, hour: 21 });
-    const written = api.set.mock.calls.map((c) => (c as unknown[])[2]);
+    const written = api.set.mock.calls.map((c) => (c as unknown[])[1]);
     expect(written).toEqual([
       { digest: { push: true, hour: 8, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
       { digest: { hour: 21, timeZone: 'America/New_York' }, updatedAt: 'NOW' },
@@ -153,7 +147,6 @@ describe('KeysService, Garden new notes on arrival (#214, #229)', () => {
       templates: [...keys.arrivalSkip().templates, 't2'],
     });
     expect(api.set).toHaveBeenLastCalledWith(
-      {},
       'users/u1/settings/assistant',
       { arrivalSkip: { templates: ['t1', 't2'], tags: [] }, updatedAt: 'NOW' },
       true,

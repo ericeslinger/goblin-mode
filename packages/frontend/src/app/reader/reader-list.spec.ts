@@ -272,7 +272,7 @@ describe('ReaderList, a folder seen (#173)', () => {
   it('notes a folder as seen when its list opens, once, so nothing in it is new', () => {
     const { fixture, items, settings } = setup(false, 'Design');
     expect(settings.set).toHaveBeenCalledTimes(1);
-    expect(settings.set.mock.lastCall![2]['seenAt']).toEqual({ Design: NOW_MS });
+    expect(settings.set.mock.lastCall![1]['seenAt']).toEqual({ Design: NOW_MS });
     expect(items.newSince()).toEqual([]);
     fixture.detectChanges();
     expect(settings.set).toHaveBeenCalledTimes(1);

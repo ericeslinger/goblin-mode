@@ -1,8 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
-import { FakeAuthService, fakeFirebase } from '../testing/fakes';
+import { FakeAuthService } from '../testing/fakes';
 import { KEPT_SETTINGS_KEY, keepUntilAcknowledged } from './kept-settings';
 import { SETTINGS_API, type SettingsApi, ThemeSync } from './theme-sync.service';
 import { type ModeChoice, PREFERS_DARK, THEME_KEY, ThemeService } from './theme.service';
@@ -39,12 +38,12 @@ class SdkDoc implements SettingsApi {
     this.server = this.cache = cached;
   }
 
-  listen = (_db: unknown, _path: string, next: Next) => {
+  listen = (_path: string, next: Next) => {
     this.next = next;
     this.make();
     return () => (this.next = undefined);
   };
-  set = (_db: unknown, _path: string, data: Record<string, unknown>) =>
+  set = (_path: string, data: Record<string, unknown>) =>
     new Promise<void>((done) => {
       this.pending.push({ data: { ...data }, done, made: this.made });
       this.make();
@@ -119,7 +118,6 @@ function load(
   auth.user.set(undefined);
   TestBed.configureTestingModule({
     providers: [
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: AuthService, useValue: auth },
       // As in production: the SDK's doc, kept until acknowledged (#224).
       { provide: SETTINGS_API, useValue: keepUntilAcknowledged(doc, localStorage) },

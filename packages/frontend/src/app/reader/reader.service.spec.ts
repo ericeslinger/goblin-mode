@@ -388,13 +388,13 @@ describe('ReaderService (#159)', () => {
 
   it('keeps the Reader’s settings: images on until switched off, written whole', () => {
     const { reader, settings } = setup();
-    expect(settings.listen.mock.calls[0][1]).toBe('users/u1/settings/reader');
+    expect(settings.listen.mock.calls[0][0]).toBe('users/u1/settings/reader');
     expect(reader.images()).toBe(true);
     settings.push({ folderOrder: ['Games'], images: false, updatedAt: 1 });
     expect(reader.images()).toBe(false);
     reader.setImages(true);
     expect(reader.images()).toBe(true);
-    expect(settings.set.mock.lastCall!.slice(1)).toEqual([
+    expect(settings.set.mock.lastCall!.slice(0, 2)).toEqual([
       'users/u1/settings/reader',
       { folderOrder: ['Games'], images: true, updatedAt: 'SERVER_TIME' },
     ]);
@@ -407,13 +407,13 @@ describe('ReaderService (#159)', () => {
     expect(reader.readOnScroll()).toBe(false);
     reader.setReadOnScroll(true);
     expect(reader.readOnScroll()).toBe(true);
-    expect(settings.set.mock.lastCall!.slice(1)).toEqual([
+    expect(settings.set.mock.lastCall!.slice(0, 2)).toEqual([
       'users/u1/settings/reader',
       { folderOrder: ['Games'], images: false, readOnScroll: true, updatedAt: 'SERVER_TIME' },
     ]);
     reader.setReadOnScroll(false);
     expect(reader.readOnScroll()).toBe(false);
-    expect(settings.set.mock.lastCall![2]).toEqual({
+    expect(settings.set.mock.lastCall![1]).toEqual({
       folderOrder: ['Games'],
       images: false,
       readOnScroll: false,
@@ -440,7 +440,7 @@ describe('ReaderService (#159)', () => {
     expect(reader.readOnScroll()).toBe(false);
     // A folder seen now is written with the switch as shown, not as stored.
     reader.markSeen('Design', 5000);
-    expect(settings.set.mock.lastCall![2]).toMatchObject({
+    expect(settings.set.mock.lastCall![1]).toMatchObject({
       readOnScroll: false,
       seenAt: { Design: 5000 },
     });
@@ -481,7 +481,7 @@ describe('ReaderService (#159)', () => {
     expect(reader.seenAt()).toEqual({ Design: 1000, Games: 2000 });
     reader.markSeen('Design', 5000);
     expect(reader.seenAt()['Design']).toBe(5000);
-    const written = settings.set.mock.lastCall![2];
+    const written = settings.set.mock.lastCall![1];
     expect(written['seenAt']).toMatchObject({ Design: 5000, Odd: 'soon' });
     expect(written).toMatchObject({ folderOrder: [], images: true, updatedAt: 'SERVER_TIME' });
   });
@@ -493,7 +493,7 @@ describe('ReaderService (#159)', () => {
       'Keeping articles for 3 months; applied to 7 stored articles.',
     );
     expect(reader.keepMonths()).toBe(3);
-    expect(settings.set.mock.lastCall![2]).toEqual({
+    expect(settings.set.mock.lastCall![1]).toEqual({
       folderOrder: ['Games'],
       images: false,
       readOnScroll: true,
@@ -504,7 +504,7 @@ describe('ReaderService (#159)', () => {
     expect(await reader.setKeepMonths(undefined)).toBe(
       'Keeping everything; 7 articles will no longer expire.',
     );
-    expect(settings.set.mock.lastCall![2]).not.toHaveProperty('keepMonths');
+    expect(settings.set.mock.lastCall![1]).not.toHaveProperty('keepMonths');
     expect(api.applyRetention).toHaveBeenLastCalledWith(null);
     api.applyRetention.mockRejectedValueOnce(new Error('offline'));
     expect(await reader.setKeepMonths(6)).toMatch(/choose it again online/);

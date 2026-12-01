@@ -1,5 +1,5 @@
 import type { DocData, DocsMeta, Query, ReadOptions, SnapMeta } from '../data/db';
-import { DELETED, FakeDb, FakeDbError, type FakeStamp, isServerTime, stamp } from './fake-db';
+import { DELETED, FakeDb, FakeDbError, type FakeStamp, fakeStamp, isServerTime } from './fake-db';
 
 /** A query listener that keeps what it heard. */
 function listen(db: FakeDb, path: string, query: Query = {}, opts: ReadOptions = {}) {
@@ -38,15 +38,15 @@ describe('FakeDb queries', () => {
   it("where: '==', 'in' and '<=', stamps compared by their millis", async () => {
     const db = new FakeDb();
     db.load(C, [
-      { id: 'a', data: { s: 'open', n: 1, at: stamp(10) } },
-      { id: 'b', data: { s: 'snoozed', n: 2, at: stamp(20) } },
-      { id: 'c', data: { s: 'done', n: 3, at: stamp(30) } },
+      { id: 'a', data: { s: 'open', n: 1, at: fakeStamp(10) } },
+      { id: 'b', data: { s: 'snoozed', n: 2, at: fakeStamp(20) } },
+      { id: 'c', data: { s: 'done', n: 3, at: fakeStamp(30) } },
       { id: 'd', data: { n: 4 } },
     ]);
     const ids = async (q: Query) => (await db.getDocs(C, q)).map((d) => d.id);
     expect(await ids({ where: [['s', '==', 'open']] })).toEqual(['a']);
     expect(await ids({ where: [['s', 'in', ['open', 'snoozed']]] })).toEqual(['a', 'b']);
-    expect(await ids({ where: [['at', '<=', stamp(20)]] })).toEqual(['a', 'b']);
+    expect(await ids({ where: [['at', '<=', fakeStamp(20)]] })).toEqual(['a', 'b']);
     expect(await ids({ where: [['at', '==', { toMillis: () => 30 }]] })).toEqual(['c']);
   });
 
@@ -65,6 +65,35 @@ describe('FakeDb queries', () => {
     // Only the collection's own docs, not a subcollection's.
     db.put(`${C}/a/sub/x`, { q: 0 });
     expect(await ids({})).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it("orders mixed types in Firestore's type order, never as strings (review of #351)", async () => {
+    const db = new FakeDb();
+    db.load(C, [
+      { id: 's10', data: { v: '10' } },
+      { id: 's9', data: { v: '9' } },
+      { id: 'n10', data: { v: 10 } },
+      { id: 'n9', data: { v: 9 } },
+      { id: 'nan', data: { v: NaN } },
+      { id: 't', data: { v: fakeStamp(1) } },
+      { id: 'b', data: { v: true } },
+      { id: 'z', data: { v: null } },
+    ]);
+    const ids = async (q: Query) => (await db.getDocs(C, q)).map((d) => d.id);
+    expect(await ids({ orderBy: ['v'] })).toEqual(['z', 'b', 'nan', 'n9', 'n10', 't', 's10', 's9']);
+    // A range filter holds only values of its operand's type.
+    const numbers = await ids({ where: [['v', '<=', 10]] });
+    expect(numbers.filter((id) => id !== 'nan')).toEqual(['n10', 'n9']);
+    expect(await ids({ where: [['v', '<=', '9']] })).toEqual(['s10', 's9']);
+    // Strings by code point, as Firestore orders their UTF-8 bytes.
+    db.load(C, [
+      { id: 'a', data: { v: '\u{1F600}' } },
+      { id: 'b', data: { v: '\uFF5E' } },
+    ]);
+    expect(await ids({ orderBy: ['v'] })).toEqual(['b', 'a']);
+    // What it does not model, it refuses to guess.
+    db.put(`${C}/m`, { v: { x: 1 } });
+    await expect(ids({ orderBy: ['v'] })).rejects.toMatchObject({ code: 'unimplemented' });
   });
 });
 
@@ -89,6 +118,19 @@ describe('FakeDb writes', () => {
     expect(() => db.set(`${C}/a`, { m: { x: undefined } }, { merge: true })).toThrow();
     expect(() => db.set(`${C}/a`, { x: DELETED })).toThrow();
     expect(db.server.size).toBe(0);
+  });
+
+  it('update takes deleteField() only at the top level, a dotted key included, as the SDK does', async () => {
+    const db = new FakeDb();
+    db.put(`${C}/a`, { m: { p: 1, q: 2 } });
+    expect(() => db.update(`${C}/a`, { m: { p: DELETED } })).toThrow(/top level/);
+    expect(() => db.update(`${C}/a`, { l: [DELETED] })).toThrow(FakeDbError);
+    expect(db.writes).toEqual([]);
+    await db.update(`${C}/a`, { 'm.p': DELETED });
+    expect(db.server.get(`${C}/a`)).toEqual({ m: { q: 2 } });
+    // A merge takes it nested.
+    await db.set(`${C}/a`, { m: { q: DELETED } }, { merge: true });
+    expect(db.server.get(`${C}/a`)).toEqual({ m: {} });
   });
 
   it('update rejects not-found when the doc is not there; dotted keys are field paths', async () => {
@@ -137,12 +179,37 @@ describe('FakeDb writes', () => {
     });
   });
 
-  it('refuses notes and shares, as the adapter does', async () => {
+  it('refuses notes and shares, as the adapter does, and logs no refused write', async () => {
     const db = new FakeDb();
     await expect(db.set('users/u1/notes/n1', { body: 'x' })).rejects.toThrow(/NotesService/);
     await expect(db.update('shares/s1', { x: 1 })).rejects.toThrow(/NotesService/);
+    await expect(db.delete('users/u1/notes/n1/history/v1')).rejects.toThrow(/NotesService/);
+    await expect(
+      db.commit([
+        { path: `${C}/a`, data: { x: 1 } },
+        { path: 'shares/s1', delete: true },
+      ]),
+    ).rejects.toThrow(/NotesService/);
     await expect(db.setIf('users/u1/notes/n1', () => true, {})).rejects.toThrow(/NotesService/);
     expect(db.server.size).toBe(0);
+    expect(db.writes).toEqual([]);
+    // The next commit is still the first logged.
+    await db.commit([{ path: `${C}/a`, data: { x: 1 } }]);
+    expect(db.writes).toEqual([
+      { op: 'set', path: `${C}/a`, data: { x: 1 }, merge: false, batch: 0 },
+    ]);
+  });
+
+  it('reads a path as Firestore does: outer slashes dropped, // refused (review of #351)', async () => {
+    const db = new FakeDb();
+    await expect(db.set('/users/u1/notes/n1', { x: 1 })).rejects.toThrow(/NotesService/);
+    await expect(db.set('users/u1/notes/n1/', { x: 1 })).rejects.toThrow(/NotesService/);
+    await expect(db.set('/shares/s1', { x: 1 })).rejects.toThrow(/NotesService/);
+    expect(() => db.set('users/u1//notes/n1', { x: 1 })).toThrow(/\/\//);
+    await db.set(`/${C}/a/`, { x: 1 });
+    expect(db.server.get(`${C}/a`)).toEqual({ x: 1 });
+    expect(db.writes[0].path).toBe(`${C}/a`);
+    expect(await db.getDoc(`${C}/a/`)).toEqual({ x: 1 });
   });
 
   it('every method is a spy that a spec can override', async () => {
@@ -151,7 +218,7 @@ describe('FakeDb writes', () => {
     void db.set(`${C}/a`, { x: 1 });
     expect(db.set).toHaveBeenCalledWith(`${C}/a`, { x: 1 });
     expect(db.server.size).toBe(0);
-    expect(db.timestamp(5)).toEqual(stamp(5));
+    expect(db.timestamp(5)).toEqual(fakeStamp(5));
     expect((db.timestamp(5) as FakeStamp).toMillis()).toBe(5);
   });
 });
@@ -290,6 +357,28 @@ describe('FakeDb listeners', () => {
     db.put(`${C}/a`, { n: 1 });
     expect(l.ids()).toEqual([]);
     expect(db.listeners(C)).toMatchObject([{ failed: true, stopped: false }]);
+  });
+
+  it('fail errors every listener started on the path afterwards too, until unfail', () => {
+    const db = new FakeDb();
+    const err = new FakeDbError('permission-denied');
+    db.fail(`${C}/a`, err);
+    const heard = listenOne(db, `${C}/a`);
+    const errors: unknown[] = [];
+    db.listenDoc(
+      `/${C}/a`,
+      {},
+      () => undefined,
+      (e) => errors.push(e),
+    );
+    expect(heard).toEqual([]);
+    expect(errors).toEqual([err]);
+    // Another path is answered as ever.
+    expect(listen(db, C).heard.length).toBe(1);
+    db.unfail(`${C}/a`);
+    expect(listenOne(db, `${C}/a`)).toEqual([
+      { data: undefined, meta: { fromCache: false, pending: false } },
+    ]);
   });
 
   it('synced resolves once the writes so far are acknowledged', async () => {

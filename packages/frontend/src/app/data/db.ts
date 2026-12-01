@@ -112,13 +112,29 @@ export interface Db {
 export const absent = (d: Data | undefined) => d === undefined;
 
 /**
+ * A path as Firestore reads it (`ResourcePath.fromString`): one with
+ * `//` in it is refused, and leading and trailing slashes are dropped,
+ * so `/users/u/notes/n/` names `users/u/notes/n`.
+ */
+export function normalPath(path: string): string {
+  if (path.includes('//')) {
+    throw Object.assign(new Error(`Invalid path (${path}): paths must not contain //`), {
+      code: 'invalid-argument',
+    });
+  }
+  return path.replace(/^\/|\/$/g, '');
+}
+
+/**
  * Notes and shares are written by NotesService alone, through its own
  * seam, which seals them (#349, 2026-12-01): the shared Db refuses a
  * write to a note, anything under one, or a share. Returns why, or
- * undefined when the write may go.
+ * undefined when the write may go. The path is read as Firestore reads
+ * it first, so a stray slash does not slip past (review of #351).
  */
 export function refusal(path: string): string | undefined {
-  return /^users\/[^/]+\/notes\/[^/]+/.test(path) || /^shares\/[^/]+/.test(path)
+  const at = normalPath(path);
+  return /^users\/[^/]+\/notes\/[^/]+/.test(at) || /^shares\/[^/]+/.test(at)
     ? `Db refuses a write to ${path}: notes and shares are written by NotesService only`
     : undefined;
 }

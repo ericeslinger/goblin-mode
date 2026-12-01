@@ -1,10 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
 import { HOME_TILES_KEY, HomeTilesService } from '../home/home-tiles';
 import { START_ON_KEY, StartOnService } from '../home/start-on';
-import { FakeAuthService, fakeFirebase } from '../testing/fakes';
+import { STORAGE } from '../platform/platform';
+import { FakeDb, FakeStamp, isServerTime, provideFakeDb } from '../testing/fake-db';
+import { FakeAuthService } from '../testing/fakes';
 import { SETTINGS_API, type SettingsApi, ThemeSync } from './theme-sync.service';
 import { PREFERS_DARK, THEME_KEY, ThemeService } from './theme.service';
 
@@ -14,11 +15,11 @@ type Next = (data: Record<string, unknown> | undefined, fromCache: boolean, loca
 class FakeSettingsApi implements SettingsApi {
   private next: Next = () => undefined;
   readonly stop = vi.fn();
-  listen = vi.fn((_db: unknown, _path: string, next: Next) => {
+  listen = vi.fn((_path: string, next: Next) => {
     this.next = next;
     return this.stop;
   });
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>) => Promise.resolve());
+  set = vi.fn((_path: string, _data: Record<string, unknown>) => Promise.resolve());
   now = () => 'SERVER_TIME';
 
   push(data: Record<string, unknown> | undefined, fromCache = false, local = false): void {
@@ -33,7 +34,6 @@ function setup(stored?: unknown) {
   const auth = new FakeAuthService();
   TestBed.configureTestingModule({
     providers: [
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: AuthService, useValue: auth },
       { provide: SETTINGS_API, useValue: api },
       { provide: PREFERS_DARK, useValue: null },
@@ -59,7 +59,6 @@ describe('ThemeSync', () => {
     expect(api.listen).not.toHaveBeenCalled();
     signIn('u1');
     expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
       'users/u1/settings/app',
       expect.any(Function),
       expect.any(Function),
@@ -83,7 +82,7 @@ describe('ThemeSync', () => {
     api.push({ theme: 'herbarium', mode: 'system', updatedAt: 'x' });
     theme.set('moss', 'light');
     TestBed.tick();
-    expect(api.set).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenCalledExactlyOnceWith('users/u1/settings/app', {
       theme: 'moss',
       mode: 'light',
       updatedAt: 'SERVER_TIME',
@@ -94,7 +93,7 @@ describe('ThemeSync', () => {
     const { api, signIn } = setup({ theme: 'night', mode: 'dark' });
     signIn();
     api.push(undefined);
-    expect(api.set).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenCalledExactlyOnceWith('users/u1/settings/app', {
       theme: 'night',
       mode: 'dark',
       updatedAt: 'SERVER_TIME',
@@ -140,7 +139,7 @@ describe('ThemeSync', () => {
     signIn();
     api.push({ theme: 'pixel', mode: 'dark', updatedAt: 'x' });
     expect(theme.theme()).toBe('moss');
-    expect(api.set).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenCalledExactlyOnceWith('users/u1/settings/app', {
       theme: 'moss',
       mode: 'light',
       updatedAt: 'SERVER_TIME',
@@ -187,7 +186,7 @@ describe('ThemeSync', () => {
 
     startOn.set('right-now');
     TestBed.tick();
-    expect(api.set).toHaveBeenLastCalledWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/app', {
       theme: 'moss',
       mode: 'light',
       startOn: 'right-now',
@@ -196,7 +195,7 @@ describe('ThemeSync', () => {
     // A theme chosen later keeps it in the doc, which is written whole.
     theme.set('night', 'dark');
     TestBed.tick();
-    expect(api.set).toHaveBeenLastCalledWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/app', {
       theme: 'night',
       mode: 'dark',
       startOn: 'right-now',
@@ -225,7 +224,7 @@ describe('ThemeSync', () => {
     TestBed.tick();
     expect(startOn.choice()).toBe('note');
     expect(JSON.parse(localStorage.getItem(START_ON_KEY)!)).toMatchObject({ choice: 'note' });
-    expect(api.set).toHaveBeenLastCalledWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/app', {
       theme: 'herbarium',
       mode: 'system',
       startOn: 'note',
@@ -244,7 +243,7 @@ describe('ThemeSync', () => {
     tiles.reorder(['notes', 'map']);
     tiles.remove('reader');
     TestBed.tick();
-    expect(api.set).toHaveBeenLastCalledWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/app', {
       theme: 'moss',
       mode: 'light',
       homeTiles: ['notes', 'map'],
@@ -280,12 +279,49 @@ describe('ThemeSync', () => {
     expect(JSON.parse(localStorage.getItem(HOME_TILES_KEY)!)).toMatchObject({
       order: ['assistants', 'notes'],
     });
-    expect(api.set).toHaveBeenLastCalledWith(expect.anything(), 'users/u1/settings/app', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/app', {
       theme: 'herbarium',
       mode: 'system',
       homeTiles: ['assistants', 'notes'],
       homeHidden: [],
       updatedAt: 'SERVER_TIME',
     });
+  });
+});
+
+describe('SETTINGS_API over the shared Db (#349, 2026-12-01)', () => {
+  const PATH = 'users/u1/settings/app';
+
+  it('listens with metadata, passing on fromCache and its own pending writes', async () => {
+    const db = new FakeDb({ cacheFirst: true, online: false });
+    TestBed.configureTestingModule({
+      providers: [...provideFakeDb(db), { provide: STORAGE, useValue: null }],
+    });
+    const api = TestBed.inject(SETTINGS_API);
+    const heard: [Record<string, unknown> | undefined, boolean, boolean][] = [];
+    const error = vi.fn();
+    api.listen(PATH, (data, fromCache, local) => heard.push([data, fromCache, local]), error);
+    expect(db.listenDoc).toHaveBeenCalledWith(
+      PATH,
+      { metadata: true },
+      expect.any(Function),
+      error,
+    );
+    // The cache's "no doc", then the server's.
+    expect(heard).toEqual([[undefined, true, false]]);
+    db.serve();
+    expect(heard.at(-1)).toEqual([undefined, false, false]);
+    const now = api.now();
+    expect(isServerTime(now)).toBe(true);
+    const written = api.set(PATH, { theme: 'bog', updatedAt: now }, true);
+    expect(db.set).toHaveBeenCalledWith(PATH, { theme: 'bog', updatedAt: now }, { merge: true });
+    // Its own write, pending: the server time reads null, as without estimate.
+    expect(heard.at(-1)).toEqual([{ theme: 'bog', updatedAt: null }, false, true]);
+    db.online();
+    await written;
+    expect(heard.at(-1)).toMatchObject([{ theme: 'bog' }, false, false]);
+    expect(heard.at(-1)![0]!['updatedAt']).toBeInstanceOf(FakeStamp);
+    void api.set(PATH, { theme: 'moss' });
+    expect(db.set).toHaveBeenLastCalledWith(PATH, { theme: 'moss' }, { merge: false });
   });
 });
