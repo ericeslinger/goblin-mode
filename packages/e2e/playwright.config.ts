@@ -30,7 +30,10 @@ export default defineConfig({
   projects: [
     {
       name: 'phone',
-      use: { ...devices['Pixel 7'], launchOptions: { executablePath } },
+      use: {
+        ...devices['Pixel 7'],
+        ...(executablePath ? { launchOptions: { executablePath } } : { channel: 'chromium' }),
+      },
     },
   ],
 });

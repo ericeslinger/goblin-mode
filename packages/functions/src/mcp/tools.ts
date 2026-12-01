@@ -641,8 +641,6 @@ interface HabitStreakView {
   readBack?: string;
 }
 
-/** A time of day, as a habit keeps it: "HH:MM", 24-hour. */
-
 /** A weekday's whole name, as the assistant says it. */
 const WEEKDAY_NAMES: Record<Weekday, string> = {
   Mon: 'Monday',
