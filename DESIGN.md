@@ -6306,6 +6306,19 @@ collection helpers `attachments(ctx)`, `feeds(ctx)` and
 `feedItems(ctx)` joined the guard's list, each named as its `paths`
 function is. A clipping is a note, written through `writeNote`.
 
+*Fourth slice, organizing and the send queue (2026-12-01).*
+`tools/organize.ts` holds `create_concept`, `list_concepts`,
+`get_backlinks`, `link_notes`, `split_note`, `merge_notes`, `refile`,
+`suggest_changes` and `archive_note`, with `checkParent`, `linkName`,
+`withSeeAlso` (all three still exported from `tools.ts`, for put back)
+and `projectsIn`; `tools/queue.ts` holds `list_queue` and
+`finish_queued`. What a split keeps where, the word-for-word checks
+(`cutsOf`, `joined`) and a merge's order of writes (originals archived,
+never deleted) moved unchanged. The context gained `garden` and
+`touchedFieldsOf`; `named`, `linkable`, `webLabel` and `nameOf` moved
+to `tools/shared.ts`. One name changed in moved code, for the guard
+below: kitchen's `fish` ref is `fishRef`.
+
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
 detail. It replaces the MVP table and the Phase 2 list this section
@@ -7990,7 +8003,15 @@ every call by its name resolves to that definition, so a helper
 written another way fails the guard rather than passing unchecked.
 Since the review of #360 (2026-12-01) only a bare call is exempt: a
 qualified one (`other.habits(ctx)`) is not the helper, and is read as
-a call on an unknown target.
+a call on an unknown target. Since the fourth slice (2026-12-01) a
+note ref is held to a name as a transaction and a batch are: a ref to
+a note document (`notes().doc(...)`, or any `.ref`) is named `ref` or
+ends in `Ref`, and is read only for its `id`, given to `writeNote`, or
+passed to a same-file function's parameter so named; the notes
+collection is only narrowed into `queryNotes`; and a module builds no
+document of its own. The regex checks read any `*Ref` receiver as a
+ref. `checkParent`, now in `tools/organize.ts`, stays the one exempt
+function, found by its first line, defined once.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title

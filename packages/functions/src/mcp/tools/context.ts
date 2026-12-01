@@ -50,6 +50,13 @@ export interface ToolsContext {
   bodyHash(note: NoteSnap, text: unknown): Promise<string>;
   /** Names to ids across the gardener's notes. */
   names(): Promise<Map<string, string>>;
+  /** Every note but those in Trash, with the name index over them (bodies included). */
+  garden(): Promise<{
+    docs: { id: string; data: Data; locked: boolean; namesLeftOut: boolean }[];
+    index: Map<string, string>;
+  }>;
+  /** touchedFields for a note read here (the note text boundary). */
+  touchedFieldsOf(note: NoteSnap, update: Data): Promise<Touched>;
   /** How many sealed concepts or recipes seen here have a name that did not open. */
   unnamedKnown(): number;
   /** Refuses to make a concept or recipe while a sealed one's name is unknown. */
