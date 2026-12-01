@@ -854,6 +854,36 @@ What assistants changed and the proposals moved first; the other
 services move in later changes of #349, one at a time, and the
 callables keep their own tokens.
 
+**Settings and shares on the seam (#349, second change, 2026-12-01).**
+`SETTINGS_API` stays a token: it is the kept-until-acknowledged
+decorator (#224), through which theme, modules, keys, the assistant,
+the Reader's settings and run docs are read and written. It no longer
+takes a Firestore: its default is `keepUntilAcknowledged` over
+`settingsOver(inject(DB))`, which listens to a doc with metadata
+changes and without estimated server times and writes with `set`, the
+same SDK calls its factory made. Its users hear what they heard: the
+doc, `fromCache`, and `local` for this device's pending writes. The
+share watch moved into `ShareControls`, onto `listenDoc`, and
+`SHARES_API` is gone: a copy not in the cache yet is not gone; only the
+server's answer that it is not there, or a refused read
+(permission-denied), is. Share writes stay with NotesService. The
+guard reads a path as Firestore does before testing it: outer slashes
+dropped, `//` refused (review of #351). The fake changed with it:
+`fail` also errors every listener started on that path afterwards,
+until `unfail`, as a denied path refuses each new listener; a refused
+or invalid write is not logged in `writes`; `update` refuses
+deleteField() below the top level (a dotted key reaches a nested
+field), as the SDK does; ordering follows Firestore's order across
+types (null, booleans, numbers with NaN first, times, a pending server
+time, strings by code point), a range filter holds only values of its
+operand's type, and anything else throws rather than guess; and its
+time helper is `fakeStamp`, never to be confused with
+`testing/fakes.ts`'s `stamp`. The adapter's `set`, `commit` and guard
+are specced on the real SDK, with a memory cache and the network off
+(`data/db.spec.ts`). `setIf`'s transaction is not run there: it
+ignores the network switch, so it is left to the journeys of the first
+services to use it.
+
 **Note URLs (#27, 2026-10-07).** Every note lives at `/n/<id>`, with
 no slug (Eric, 2026-10-06); `/` is the capture note, the one the
 five-minute rule picked (since 2026-11-15 the one `/` showed when the

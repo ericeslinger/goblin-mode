@@ -90,7 +90,6 @@ function outcomeOf(
  */
 @Injectable({ providedIn: 'root' })
 export class RunsService {
-  private readonly fb = inject(FIREBASE);
   private readonly api = inject(RUNS_API);
   private readonly settings = inject(SETTINGS_API);
   private readonly auth = inject(AuthService);
@@ -129,7 +128,6 @@ export class RunsService {
       ),
     );
     const stop = this.settings.listen(
-      this.fb.db,
       paths.run(uid, runId),
       (data) => stored.set({ data: data ?? undefined }),
       (err) => console.error('run listener', err),

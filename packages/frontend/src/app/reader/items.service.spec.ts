@@ -579,7 +579,7 @@ describe('ItemsService (#162)', () => {
     ]);
     items.markSeen('Games');
     expect(settings.set).toHaveBeenCalledTimes(1);
-    expect(settings.set.mock.lastCall![2]['seenAt']).toEqual({
+    expect(settings.set.mock.lastCall![1]['seenAt']).toEqual({
       Design: NOW_MS - 2.5 * H,
       Games: NOW_MS,
     });
@@ -597,7 +597,7 @@ describe('ItemsService (#162)', () => {
     api.push('unread', [item('z', 'f3', -2)]);
     items.markSeen('Uncategorized');
     expect(
-      (settings.set.mock.lastCall![2]['seenAt'] as Record<string, number>)['Uncategorized'],
+      (settings.set.mock.lastCall![1]['seenAt'] as Record<string, number>)['Uncategorized'],
     ).toBe(NOW_MS + 2 * H);
     expect(items.newSince()).toEqual([]);
   });

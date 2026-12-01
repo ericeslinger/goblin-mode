@@ -20,7 +20,7 @@ function setup(key = signal<DataKey | undefined>(undefined)) {
   let push: (data: Record<string, unknown> | undefined) => void = () => undefined;
   const stop = vi.fn();
   const settings = {
-    listen: vi.fn((_db, _path, next) => {
+    listen: vi.fn((_path, next) => {
       push = next;
       return stop;
     }),
@@ -72,7 +72,6 @@ describe('RunsService.watch, a sealed outcome (step 3e)', () => {
   it('listens to the run and shows a plain one as before', () => {
     const { settings, push, seen } = setup();
     expect(settings.listen).toHaveBeenCalledWith(
-      expect.anything(),
       'users/u1/runs/r1',
       expect.any(Function),
       expect.any(Function),

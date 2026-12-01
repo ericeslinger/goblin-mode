@@ -1,15 +1,19 @@
 import { DestroyRef, Injectable, InjectionToken, effect, inject, untracked } from '@angular/core';
 import { Settings, StartOn, paths } from '@mossgoblin/schema';
-import { type Firestore, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type Data, type Db } from '../data/db';
 import { STORAGE } from '../platform/platform';
 import { HomeTilesService } from '../home/home-tiles';
 import { StartOnService } from '../home/start-on';
 import { keepUntilAcknowledged } from './kept-settings';
 import { ThemeService } from './theme.service';
 
-/** The Firestore calls ThemeSync makes, as a seam for unit specs. */
+/**
+ * The settings-doc seam: theme, modules, keys, the assistant, the
+ * Reader's settings and run docs. Its writes are kept until
+ * acknowledged (#224), which is why it stays a token over the shared
+ * Db rather than going (#349, 2026-12-01; DESIGN.md, Data access).
+ */
 export interface SettingsApi {
   /**
    * The settings doc as it stands, or undefined when there is none yet;
@@ -17,43 +21,38 @@ export interface SettingsApi {
    * `local` that it carries this device's own writes not yet sent.
    */
   listen(
-    db: Firestore,
     path: string,
-    next: (data: Record<string, unknown> | undefined, fromCache: boolean, local: boolean) => void,
+    next: (data: Data | undefined, fromCache: boolean, local: boolean) => void,
     error: (err: unknown) => void,
   ): () => void;
   /** Writes the doc; with `merge`, only the fields given, keeping the rest. */
-  set(db: Firestore, path: string, data: Record<string, unknown>, merge?: boolean): Promise<void>;
+  set(path: string, data: Data, merge?: boolean): Promise<void>;
   /** The server's time, as the write's updatedAt. */
   now(): unknown;
+}
+
+/** Settings docs over the shared Db, as they were read and written before it (#349). */
+export function settingsOver(db: Db): SettingsApi {
+  return {
+    listen: (path, next, error) =>
+      db.listenDoc(
+        path,
+        // Metadata changes too, so a cached "no doc" is followed by the
+        // server's answer.
+        { metadata: true },
+        (data, meta) => next(data, meta.fromCache, meta.pending),
+        error,
+      ),
+    set: (path, data, merge) => db.set(path, data, { merge: merge === true }),
+    now: () => db.serverTime(),
+  };
 }
 
 export const SETTINGS_API = new InjectionToken<SettingsApi>('settings-api', {
   providedIn: 'root',
   // Each write is kept on the device until acknowledged (#224), so a
   // reload in the moment before the cache takes it does not lose it.
-  factory: () =>
-    keepUntilAcknowledged(
-      {
-        listen: (db, path, next, error) =>
-          onSnapshot(
-            doc(db, path),
-            // Metadata changes too, so a cached "no doc" is followed by the
-            // server's answer.
-            { includeMetadataChanges: true },
-            (snap) =>
-              next(
-                snap.exists() ? snap.data() : undefined,
-                snap.metadata.fromCache,
-                snap.metadata.hasPendingWrites,
-              ),
-            error,
-          ),
-        set: (db, path, data, merge) => setDoc(doc(db, path), data, { merge: merge === true }),
-        now: () => serverTimestamp(),
-      },
-      inject(STORAGE),
-    ),
+  factory: () => keepUntilAcknowledged(settingsOver(inject(DB)), inject(STORAGE)),
 });
 
 /**
@@ -74,7 +73,6 @@ export const SETTINGS_API = new InjectionToken<SettingsApi>('settings-api', {
  */
 @Injectable({ providedIn: 'root' })
 export class ThemeSync {
-  private readonly fb = inject(FIREBASE);
   private readonly api = inject(SETTINGS_API);
   private readonly auth = inject(AuthService);
   private readonly theme = inject(ThemeService);
@@ -111,7 +109,6 @@ export class ThemeSync {
       this.epoch++;
       if (!uid) return;
       this.stop = this.api.listen(
-        this.fb.db,
         paths.settings(uid),
         (data, fromCache, local) => this.received(data, fromCache, local),
         (err) => console.error('settings listener', err),
@@ -222,7 +219,7 @@ export class ThemeSync {
         : {}),
       updatedAt: this.api.now(),
     };
-    const written = this.api.set(this.fb.db, paths.settings(this.uid), data);
+    const written = this.api.set(paths.settings(this.uid), data);
     const epoch = this.epoch;
     this.unacked++;
     written

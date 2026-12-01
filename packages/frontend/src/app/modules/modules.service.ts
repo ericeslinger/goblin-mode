@@ -11,7 +11,6 @@ import {
   paths,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
 import { TIME_ZONE } from '../platform/platform';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 
@@ -25,7 +24,6 @@ type Stored = Partial<Record<ModuleId, ModuleSetting>>;
  */
 @Injectable({ providedIn: 'root' })
 export class ModulesService {
-  private readonly fb = inject(FIREBASE);
   private readonly api = inject(SETTINGS_API);
   private readonly auth = inject(AuthService);
   private readonly stored = signal<Stored | undefined>(undefined);
@@ -72,7 +70,6 @@ export class ModulesService {
       this.read.set(false);
       if (!uid) return;
       this.stop = this.api.listen(
-        this.fb.db,
         paths.modules(uid),
         (data, _fromCache, local) => {
           this.read.set(true);
@@ -161,7 +158,7 @@ export class ModulesService {
     this.stored.set(next);
     this.unacked++;
     this.api
-      .set(this.fb.db, paths.modules(this.uid), { ...next, updatedAt: this.api.now() })
+      .set(paths.modules(this.uid), { ...next, updatedAt: this.api.now() })
       .catch((err) => console.error('modules write failed', err))
       .finally(() => this.unacked--);
   }

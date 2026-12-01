@@ -277,10 +277,9 @@ describe('RunChanges', () => {
   });
 
   it('says when History cannot be read', async () => {
-    const { db, el, click, fixture } = await render([], []);
-    await click();
+    const { db, el, click } = await render([], []);
     db.fail('users/u1/notes/k/history', new Error('offline'));
-    await fixture.whenStable();
+    await click();
     expect(el.textContent).toContain('Could not read History: offline');
   });
 });

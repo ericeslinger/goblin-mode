@@ -1,58 +1,12 @@
 import { DOCUMENT } from '@angular/common';
-import {
-  Component,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  input,
-  signal,
-  untracked,
-} from '@angular/core';
+import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { SHARE_PATH, paths } from '@mossgoblin/schema';
-import { type Firestore, doc, onSnapshot } from 'firebase/firestore';
-import { FIREBASE } from '../firebase';
+import { DB } from '../data/db';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { type ShareCopy, sameCopy, shareCopyOf } from './share-copy';
 
 /** A share's document as this device has it: its copy, or `gone` when there is none. */
 export type SharedDoc = Partial<ShareCopy> | 'gone';
-
-/** The Firestore read the controls make, as a seam for unit specs. */
-export interface SharesApi {
-  /**
-   * Watches one share's document, through the persistent cache: its
-   * fields, or `gone` once the server says it is not there.
-   */
-  watch(
-    db: Firestore,
-    path: string,
-    next: (shared: SharedDoc) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-}
-
-export const SHARES_API = new InjectionToken<SharesApi>('shares-api', {
-  providedIn: 'root',
-  factory: () => ({
-    watch: (db, path, next, error) =>
-      onSnapshot(
-        doc(db, path),
-        (snap) => {
-          // Not in the cache yet is not gone: only the server says that.
-          if (!snap.exists()) {
-            if (!snap.metadata.fromCache) next('gone');
-            return;
-          }
-          next(snap.data() as Partial<ShareCopy>);
-        },
-        // The rules let the owner read only a share that is there and
-        // theirs: one deleted since is refused, and is gone.
-        (err) =>
-          (err as { code?: string }).code === 'permission-denied' ? next('gone') : error(err),
-      ),
-  }),
-});
 
 /** A share's public address on this origin. */
 export function shareLink(origin: string, shareId: string): string {
@@ -175,8 +129,7 @@ export function shareLink(origin: string, shareId: string): string {
 export class ShareControls {
   readonly note = input.required<NoteRecord>();
   private readonly notes = inject(NotesService);
-  private readonly api = inject(SHARES_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly origin = inject(DOCUMENT).defaultView?.location.origin ?? '';
   /** The share's document as this device has it, while the note is shared. */
   private readonly sharedDoc = signal<SharedDoc | undefined>(undefined);
@@ -259,12 +212,27 @@ export class ShareControls {
       const wait = this.unsent();
       untracked(() => this.sharedDoc.set(undefined));
       if (!id || wait) return;
+      // Watched through the persistent cache, read only (NotesService
+      // alone writes shares): its fields, or `gone` once the server
+      // says it is not there.
       onCleanup(
-        this.api.watch(
-          this.fb.db,
+        this.db.listenDoc(
           paths.share(id),
-          (shared) => this.sharedDoc.set(shared),
-          (err) => console.error('share listener', err),
+          {},
+          (data, { fromCache }) => {
+            // Not in the cache yet is not gone: only the server says that.
+            if (data === undefined) {
+              if (!fromCache) this.sharedDoc.set('gone');
+              return;
+            }
+            this.sharedDoc.set(data as Partial<ShareCopy>);
+          },
+          // The rules let the owner read only a share that is there and
+          // theirs: one deleted since is refused, and is gone.
+          (err) =>
+            (err as { code?: string }).code === 'permission-denied'
+              ? this.sharedDoc.set('gone')
+              : console.error('share listener', err),
         ),
       );
     });

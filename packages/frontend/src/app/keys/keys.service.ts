@@ -104,7 +104,6 @@ function skipOf(v: unknown): ArrivalSkip {
  */
 @Injectable({ providedIn: 'root' })
 export class KeysService {
-  private readonly fb = inject(FIREBASE);
   private readonly api = inject(KEYS_API);
   private readonly settings = inject(SETTINGS_API);
   private readonly auth = inject(AuthService);
@@ -144,13 +143,11 @@ export class KeysService {
       this.digestHas = { push: false, hour: false };
       if (!uid) return;
       this.stop = this.settings.listen(
-        this.fb.db,
         paths.keys(uid),
         (data) => this.keys.set(data ? read(data as KeySettings) : {}),
         (err) => console.error('keys listener', err),
       );
       this.stopAssistant = this.settings.listen(
-        this.fb.db,
         paths.assistant(uid),
         (data, _fromCache, local) => {
           const stored = data?.['digest'] as Record<string, unknown> | undefined;
@@ -250,12 +247,7 @@ export class KeysService {
     if (!this.uid) return;
     this.unacked++;
     this.settings
-      .set(
-        this.fb.db,
-        paths.assistant(this.uid),
-        { ...fields, updatedAt: this.settings.now() },
-        true,
-      )
+      .set(paths.assistant(this.uid), { ...fields, updatedAt: this.settings.now() }, true)
       .catch((err) => console.error('assistant settings write', err))
       .finally(() => this.unacked--);
   }

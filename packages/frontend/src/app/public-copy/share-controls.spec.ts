@@ -1,41 +1,42 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { FIREBASE } from '../firebase';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
-import { FakeNotes, fakeFirebase, noteRecord } from '../testing/fakes';
-import { SHARES_API, type SharedDoc, ShareControls, shareLink } from './share-controls';
+import { FakeDb, FakeDbError, provideFakeDb } from '../testing/fake-db';
+import { FakeNotes, noteRecord } from '../testing/fakes';
+import { ShareControls, shareLink } from './share-controls';
+import type { ShareCopy } from './share-copy';
 import { SharedLinks } from './shared-links';
 
 const SHARE = 'AbCdEfGhIjKlMnOpQrStUvWxYz012-_9';
 
-/** A stand-in share listener: `push` is the share's document as the device has it. */
-function sharesApi() {
-  let next: (shared: SharedDoc) => void = () => undefined;
-  const api = {
-    watched: [] as string[],
-    stopped: 0,
-    watch: vi.fn((_db: unknown, path: string, fn: (shared: SharedDoc) => void) => {
-      api.watched.push(path);
-      next = fn;
-      return () => void api.stopped++;
-    }),
-    push: (shared: SharedDoc) => next(shared),
+/**
+ * The share's document through a FakeDb that answers nothing on its own
+ * (2026-12-01): `push` is the server's answer, a copy or, absent, not
+ * there; `watched` the paths listened to.
+ */
+function sharesDb(db = new FakeDb({ held: true })) {
+  return {
+    db,
+    get watched() {
+      return db.listeners().map((l) => l.path);
+    },
+    push: (copy: Partial<ShareCopy> | undefined) => {
+      for (const path of new Set(db.listeners().map((l) => l.path))) db.emit(path, copy);
+    },
   };
-  return api;
 }
 
-async function render(note: NoteRecord, { online = true } = {}) {
+async function render(note: NoteRecord, { online = true, db = new FakeDb({ held: true }) } = {}) {
   const notes = new FakeNotes();
   notes.offline = !online;
   notes.signIn([note]);
-  const api = sharesApi();
+  const api = sharesDb(db);
   TestBed.configureTestingModule({
     imports: [ShareControls],
     providers: [
       { provide: NotesService, useValue: notes },
-      { provide: SHARES_API, useValue: api },
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
+      ...provideFakeDb(db),
       { provide: ONLINE, useValue: () => online },
     ],
   });
@@ -115,6 +116,12 @@ describe('ShareControls (2026-11-26)', () => {
     expect(link.href).toMatch(new RegExp(`/s/${SHARE}$`));
     expect(link.rel).toBe('noopener noreferrer');
     expect(api.watched).toEqual([`shares/${SHARE}`]);
+    expect(api.db.listenDoc).toHaveBeenCalledWith(
+      `shares/${SHARE}`,
+      {},
+      expect.any(Function),
+      expect.any(Function),
+    );
   });
 
   it('offers Update the shared copy only when the note says something the copy does not', async () => {
@@ -240,12 +247,41 @@ describe('ShareControls (2026-11-26)', () => {
 
   it('says a copy it cannot read could not be read, never that it is gone', async () => {
     const { el, api, fixture, button } = await render({ ...glaze(), shareId: SHARE });
-    api.push('gone');
+    api.push(undefined);
     await fixture.whenStable();
     expect(el.textContent).toContain('This copy could not be read here.');
     expect(el.textContent).not.toMatch(/not there any more|answers nothing/);
     expect(button('Copy link')).toBeUndefined();
     expect(button('Stop sharing')).toBeTruthy();
+  });
+
+  it('takes a copy not in the cache yet as unknown, not gone: only the server says gone', async () => {
+    const db = new FakeDb({ cacheFirst: true });
+    const { el, fixture, button } = await render({ ...glaze(), shareId: SHARE }, { db });
+    await fixture.whenStable();
+    expect(db.listeners(`shares/${SHARE}`)).toHaveLength(1);
+    expect(el.textContent).not.toContain('could not be read');
+    expect(button('Copy link')).toBeTruthy();
+    db.serve();
+    await fixture.whenStable();
+    expect(el.textContent).toContain('This copy could not be read here.');
+  });
+
+  it('takes a refused read as gone, and any other error as nothing known', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refused = await render({ ...glaze(), shareId: SHARE });
+    refused.api.db.fail(`shares/${SHARE}`, new FakeDbError('permission-denied'));
+    await refused.fixture.whenStable();
+    expect(refused.el.textContent).toContain('This copy could not be read here.');
+    expect(error).not.toHaveBeenCalled();
+    TestBed.resetTestingModule();
+    const failed = await render({ ...glaze(), shareId: SHARE });
+    failed.api.db.fail(`shares/${SHARE}`, new FakeDbError('unavailable'));
+    await failed.fixture.whenStable();
+    expect(failed.el.textContent).not.toContain('could not be read');
+    expect(failed.button('Copy link')).toBeTruthy();
+    expect(error).toHaveBeenCalledWith('share listener', expect.any(FakeDbError));
+    error.mockRestore();
   });
 
   it('copies the link, or says it when the clipboard refuses', async () => {

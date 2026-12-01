@@ -2,7 +2,6 @@ import { TestBed } from '@angular/core/testing';
 import type { User } from 'firebase/auth';
 import { signal } from '@angular/core';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
 import { TIME_ZONE } from '../platform/platform';
 import { SETTINGS_API, type SettingsApi } from '../theme/theme-sync.service';
 import { ModulesService } from './modules.service';
@@ -12,7 +11,7 @@ let ack: Promise<void> = Promise.resolve();
 function setup(tz = 'America/New_York') {
   let next: (data: Record<string, unknown> | undefined, local?: boolean) => void = () => undefined;
   const api = {
-    listen: vi.fn((_db, _path, n) => {
+    listen: vi.fn((_path, n) => {
       next = (d, local = false) => n(d, false, local);
       return () => undefined;
     }),
@@ -23,7 +22,6 @@ function setup(tz = 'America/New_York') {
   TestBed.configureTestingModule({
     providers: [
       { provide: SETTINGS_API, useValue: api },
-      { provide: FIREBASE, useValue: { db: {} } },
       { provide: AuthService, useValue: { user } },
       { provide: TIME_ZONE, useValue: tz },
     ],
@@ -41,7 +39,6 @@ describe('ModulesService (#126)', () => {
   it('reads settings/modules, Projects on until it says otherwise', () => {
     const { modules, api, push } = setup();
     expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
       'users/u1/settings/modules',
       expect.any(Function),
       expect.any(Function),
@@ -59,7 +56,7 @@ describe('ModulesService (#126)', () => {
     push({ projects: { enabled: true, config: { x: 1 } } });
     modules.set('projects', false);
     expect(modules.projects()).toBe(false);
-    expect(api.set).toHaveBeenCalledWith({}, 'users/u1/settings/modules', {
+    expect(api.set).toHaveBeenCalledWith('users/u1/settings/modules', {
       projects: { enabled: false, config: { x: 1 } },
       updatedAt: 'NOW',
     });
@@ -80,7 +77,7 @@ describe('ModulesService (#126)', () => {
       sections: {},
       wrote: {},
     });
-    expect(api.set).toHaveBeenLastCalledWith({}, 'users/u1/settings/modules', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/modules', {
       kitchen: {
         enabled: true,
         config: {
@@ -106,7 +103,7 @@ describe('ModulesService (#126)', () => {
       quietTo: '06:00',
       tz,
     });
-    expect(api.set).toHaveBeenLastCalledWith({}, 'users/u1/settings/modules', {
+    expect(api.set).toHaveBeenLastCalledWith('users/u1/settings/modules', {
       habits: {
         enabled: true,
         config: { weekStart: 'Sun', quietFrom: '23:00', quietTo: '06:00', tz },
@@ -126,7 +123,7 @@ describe('ModulesService (#126)', () => {
       push(modulesWith('America/New_York'));
       TestBed.tick();
       expect(api.set).toHaveBeenCalledTimes(1);
-      expect(api.set).toHaveBeenCalledWith({}, 'users/u1/settings/modules', {
+      expect(api.set).toHaveBeenCalledWith('users/u1/settings/modules', {
         habits: {
           enabled: true,
           config: { weekStart: 'Sun', quietFrom: '22:00', quietTo: '06:00', tz: 'Europe/Paris' },
@@ -164,7 +161,6 @@ describe('ModulesService (#126)', () => {
       TestBed.tick();
       expect(api.set).toHaveBeenCalledTimes(1);
       expect(api.set).toHaveBeenCalledWith(
-        {},
         'users/u1/settings/modules',
         expect.objectContaining({
           habits: expect.objectContaining({
@@ -189,7 +185,6 @@ describe('ModulesService (#126)', () => {
       TestBed.tick();
       expect(api.set).toHaveBeenCalledTimes(1);
       expect(api.set).toHaveBeenLastCalledWith(
-        {},
         'users/u1/settings/modules',
         expect.objectContaining({
           habits: expect.objectContaining({
@@ -228,7 +223,6 @@ describe('ModulesService (#126)', () => {
       TestBed.tick();
       expect(api.set).toHaveBeenCalledTimes(2);
       expect(api.set).toHaveBeenLastCalledWith(
-        {},
         'users/u1/settings/modules',
         expect.objectContaining({
           habits: expect.objectContaining({

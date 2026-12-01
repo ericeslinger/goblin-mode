@@ -25,7 +25,7 @@ import {
   fakeFirebase,
   noteRecord,
 } from '../testing/fakes';
-import { FakeDb, provideFakeDb, stamp } from '../testing/fake-db';
+import { FakeDb, fakeStamp, provideFakeDb } from '../testing/fake-db';
 import { Home } from './home';
 import { type Arrangement, HOME_TILES_KEY, HomeTilesService } from './home-tiles';
 
@@ -111,7 +111,7 @@ async function render(setup: Setup = {}) {
   const db = new FakeDb();
   db.load(
     'users/u1/activity',
-    (setup.runs ?? []).map((at, i) => ({ id: `r${i}`, data: { at: stamp(at) } })),
+    (setup.runs ?? []).map((at, i) => ({ id: `r${i}`, data: { at: fakeStamp(at) } })),
   );
   await TestBed.configureTestingModule({
     imports: [Home],

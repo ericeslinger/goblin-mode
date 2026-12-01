@@ -509,7 +509,6 @@ export class ReaderService {
       this.settingsRead.set(false);
       if (!uid) return;
       const stopSettings = this.settingsApi.listen(
-        this.fb.db,
         paths.reader(uid),
         (data, _fromCache, local) => {
           const stored = data ? readSettings(data) : undefined;
@@ -1064,7 +1063,7 @@ export class ReaderService {
     const next = overlaid(this.stored(), this.unheard()) ?? DEFAULT_SETTINGS;
     this.settingsUnacked++;
     void this.settingsApi
-      .set(this.fb.db, paths.reader(uid), { ...next, updatedAt: this.settingsApi.now() })
+      .set(paths.reader(uid), { ...next, updatedAt: this.settingsApi.now() })
       .catch((err) => {
         console.error('reader settings not saved', err);
         // What this write set, unless changed again since.

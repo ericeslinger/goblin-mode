@@ -537,7 +537,6 @@ export class FakeSettingsApi implements SettingsApi {
   readonly stop = vi.fn();
   listen = vi.fn(
     (
-      _db: unknown,
       _path: string,
       next: (data: Record<string, unknown> | undefined, fromCache: boolean, local: boolean) => void,
     ) => {
@@ -545,7 +544,7 @@ export class FakeSettingsApi implements SettingsApi {
       return this.stop;
     },
   );
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge?: boolean) =>
+  set = vi.fn((_path: string, _data: Record<string, unknown>, _merge?: boolean) =>
     Promise.resolve(),
   );
   now = () => 'SERVER_TIME';
