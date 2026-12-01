@@ -3,9 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { ACTIVITY_API } from '../claude/activity';
-import { ProposalsService } from '../claude/proposals.service';
 import { FIREBASE } from '../firebase';
+import { ProposalsService } from '../claude/proposals.service';
 import { HabitsService } from '../habits/habits.service';
 import { GroceryService } from '../kitchen/grocery.service';
 import { ModulesService } from '../modules/modules.service';
@@ -26,6 +25,7 @@ import {
   fakeFirebase,
   noteRecord,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb, stamp } from '../testing/fake-db';
 import { Home } from './home';
 import { type Arrangement, HOME_TILES_KEY, HomeTilesService } from './home-tiles';
 
@@ -108,19 +108,11 @@ async function render(setup: Setup = {}) {
   // No feed in both folders here: five articles, each new once.
   items.newSinceTotal.set(5);
   const proposals = new FakeProposals();
-  const activity = {
-    listen: vi.fn(
-      (_db, _path, next: (docs: { id: string; data: Record<string, unknown> }[]) => void) => {
-        next(
-          (setup.runs ?? []).map((at, i) => ({
-            id: `r${i}`,
-            data: { at: { toMillis: () => at } },
-          })),
-        );
-        return () => undefined;
-      },
-    ),
-  };
+  const db = new FakeDb();
+  db.load(
+    'users/u1/activity',
+    (setup.runs ?? []).map((at, i) => ({ id: `r${i}`, data: { at: stamp(at) } })),
+  );
   await TestBed.configureTestingModule({
     imports: [Home],
     providers: [
@@ -143,7 +135,7 @@ async function render(setup: Setup = {}) {
       ...(setup.habits
         ? [{ provide: HabitsService, useValue: { placed: signal(setup.habits) } }]
         : []),
-      { provide: ACTIVITY_API, useValue: activity },
+      ...provideFakeDb(db),
       { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: NOW, useValue: () => NOW_MS },
     ],

@@ -1,12 +1,4 @@
-import {
-  Component,
-  DestroyRef,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   agentOf,
@@ -16,9 +8,8 @@ import {
   putBackId,
   yesterdayIn,
 } from '@mossgoblin/schema';
-import { type Firestore, collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type Query } from '../data/db';
 import { NotesService } from '../notes/notes.service';
 import { ProposalsService } from './proposals.service';
 import { PutBack } from './put-back';
@@ -43,31 +34,11 @@ export interface RunRecord {
   reminders: { id: string; title: string }[];
 }
 
-/** The Firestore read the page makes, as a seam for unit specs. */
-export interface ActivityApi {
-  /** The latest runs, newest first. */
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-}
-
 /** How many runs the page shows; older ones stay stored. */
 export const RUNS_SHOWN = 100;
 
-export const ACTIVITY_API = new InjectionToken<ActivityApi>('activity-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), orderBy('at', 'desc'), limit(RUNS_SHOWN)),
-        (snap) => next(snap.docs.map((d) => ({ id: d.id, data: d.data() }))),
-        error,
-      ),
-  }),
-});
+/** The latest runs, newest first. */
+export const ACTIVITY_QUERY: Query = { orderBy: ['at', 'desc'], limit: RUNS_SHOWN };
 
 const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
 
@@ -338,8 +309,7 @@ export function digestLine(
   `,
 })
 export class Activity {
-  private readonly api = inject(ACTIVITY_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly notes = inject(NotesService);
   protected readonly proposals = inject(ProposalsService);
@@ -375,9 +345,10 @@ export class Activity {
       this.runs.set([]);
       this.loaded.set(false);
       if (!uid) return;
-      stop = this.api.listen(
-        this.fb.db,
+      stop = this.db.listenDocs(
         paths.activity(uid),
+        ACTIVITY_QUERY,
+        {},
         (docs) => {
           this.runs.set(docs.map((d) => toRun(d.id, d.data)));
           this.loaded.set(true);

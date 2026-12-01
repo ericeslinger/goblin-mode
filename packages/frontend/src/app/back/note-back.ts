@@ -32,9 +32,9 @@ import {
 import { RunsService, type RunView, SEALED_OUTCOME } from '../agent/runs.service';
 import { AuthService } from '../auth.service';
 import { KeysService } from '../keys/keys.service';
-import { ACTIVITY_API, putBackState, toRun, type RunRecord } from '../claude/activity';
+import { ACTIVITY_QUERY, putBackState, toRun, type RunRecord } from '../claude/activity';
 import { PutBack } from '../claude/put-back';
-import { FIREBASE } from '../firebase';
+import { DB } from '../data/db';
 import { GroceryService } from '../kitchen/grocery.service';
 import { ConceptHeader } from '../links/concept-header';
 import { NoteLinks } from '../links/note-links';
@@ -568,8 +568,7 @@ export class NoteBack {
   protected readonly notes = inject(NotesService);
   /** Kitchen off, a recipe is a plain note (review on #135). */
   protected readonly modules = inject(ModulesService);
-  private readonly api = inject(ACTIVITY_API);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
 
   /** The latest runs (the last hundred, as What assistants changed shows). */
@@ -747,9 +746,10 @@ export class NoteBack {
       stop?.();
       stop = undefined;
       if (!uid) return;
-      stop = this.api.listen(
-        this.fb.db,
+      stop = this.db.listenDocs(
         paths.activity(uid),
+        ACTIVITY_QUERY,
+        {},
         (docs) => {
           this.runs.set(docs.map((d) => toRun(d.id, d.data)));
           this.loaded.set(true);

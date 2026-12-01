@@ -14,7 +14,8 @@ import {
   fakeFirebase,
   noteRecord,
 } from '../testing/fakes';
-import { ACTIVITY_API, Activity, type ActivityApi, digestLine, toRun } from './activity';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { Activity, digestLine, toRun } from './activity';
 import { type ProposalRecord, ProposalsService } from './proposals.service';
 
 const at = (ms: number) => ({ toMillis: () => ms });
@@ -23,13 +24,8 @@ const at = (ms: number) => ({ toMillis: () => ms });
 const LATER = Date.parse('2026-12-01T15:00:00Z');
 
 async function render(suggestions: ProposalRecord[] = [], now = LATER) {
-  let push: Parameters<ActivityApi['listen']>[2] = () => undefined;
-  const api = {
-    listen: vi.fn((_db, _path, next) => {
-      push = next;
-      return vi.fn();
-    }),
-  } satisfies ActivityApi;
+  // Held: the runs arrive when a spec pushes them.
+  const db = new FakeDb({ held: true });
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   const notes = new FakeNotes();
@@ -44,7 +40,7 @@ async function render(suggestions: ProposalRecord[] = [], now = LATER) {
     imports: [Activity],
     providers: [
       provideRouter([]),
-      { provide: ACTIVITY_API, useValue: api },
+      ...provideFakeDb(db),
       { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: AuthService, useValue: auth },
       { provide: NotesService, useValue: notes },
@@ -59,12 +55,12 @@ async function render(suggestions: ProposalRecord[] = [], now = LATER) {
   const el = fixture.nativeElement as HTMLElement;
   return {
     el,
-    api,
+    db,
     auth,
     fixture,
     proposals,
     async push(docs: { id: string; data: Record<string, unknown> }[]) {
-      push(docs);
+      db.emit('users/u1/activity', docs);
       await fixture.whenStable();
     },
   };
@@ -72,10 +68,11 @@ async function render(suggestions: ProposalRecord[] = [], now = LATER) {
 
 describe('Activity', () => {
   it("listens to the owner's runs, loading first, then says when there are none", async () => {
-    const { el, api, push } = await render();
-    expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
+    const { el, db, push } = await render();
+    expect(db.listenDocs).toHaveBeenCalledWith(
       'users/u1/activity',
+      { orderBy: ['at', 'desc'], limit: 100 },
+      {},
       expect.any(Function),
       expect.any(Function),
     );
@@ -207,11 +204,11 @@ describe('Activity', () => {
   });
 
   it('stops listening when the owner signs out', async () => {
-    const { api, auth, fixture } = await render();
-    const stop = api.listen.mock.results[0].value as ReturnType<typeof vi.fn>;
+    const { db, auth, fixture } = await render();
+    expect(db.listeners('users/u1/activity')).toMatchObject([{ stopped: false }]);
     auth.user.set(null);
     await fixture.whenStable();
-    expect(stop).toHaveBeenCalled();
+    expect(db.listeners('users/u1/activity')).toMatchObject([{ stopped: true }]);
   });
 
   it('shows each suggestion in words, with Accept and Dismiss, and what became of it', async () => {

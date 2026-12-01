@@ -1,13 +1,4 @@
-import {
-  DestroyRef,
-  Injectable,
-  InjectionToken,
-  Injector,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { DestroyRef, Injectable, Injector, computed, effect, inject, signal } from '@angular/core';
 import {
   type DataKey,
   type ProposalKind,
@@ -15,19 +6,8 @@ import {
   isSealed,
   paths,
 } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  Timestamp,
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  updateDoc,
-} from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type DocData, type Query } from '../data/db';
 import { NoteKeyService } from '../notes/note-key.service';
 import { openRecordField } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
@@ -60,37 +40,13 @@ type Opener = (
   value: string,
 ) => string | undefined;
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
-export interface ProposalsApi {
-  /** The latest proposals, newest first. */
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  /** Accept or dismiss: the only change the rules allow the app. */
-  decide(db: Firestore, path: string, status: 'accepted' | 'dismissed', at: number): Promise<void>;
-}
-
 /** How many proposals the app reads; older ones stay stored. */
 export const PROPOSALS_READ = 100;
 /** How long a failed suggestion stays in view, with why. */
 export const FAILED_SHOWN_MS = 3 * 86_400_000;
 
-export const PROPOSALS_API = new InjectionToken<ProposalsApi>('proposals-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), orderBy('createdAt', 'desc'), limit(PROPOSALS_READ)),
-        (snap) => next(snap.docs.map((d) => ({ id: d.id, data: d.data() }))),
-        error,
-      ),
-    decide: (db, path, status, at) =>
-      updateDoc(doc(db, path), { status, decidedAt: Timestamp.fromMillis(at) }),
-  }),
-});
+/** The latest proposals, newest first. */
+export const PROPOSALS_QUERY: Query = { orderBy: ['createdAt', 'desc'], limit: PROPOSALS_READ };
 
 const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
@@ -147,16 +103,13 @@ export function toRecord(
  */
 @Injectable({ providedIn: 'root' })
 export class ProposalsService {
-  private readonly fb = inject(FIREBASE);
-  private readonly api = inject(PROPOSALS_API);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly now = inject(NOW);
   private readonly injector = inject(Injector);
 
   /** The proposals as stored, and whose (step 3e): shown opened with the key. */
-  private readonly docs = signal<
-    { uid: string; docs: { id: string; data: Record<string, unknown> }[] } | undefined
-  >(undefined);
+  private readonly docs = signal<{ uid: string; docs: DocData[] } | undefined>(undefined);
   /** Accepted or dismissed here, shown at once until the listener confirms it. */
   private readonly decided = signal(
     new Map<string, { status: 'accepted' | 'dismissed'; at: number }>(),
@@ -212,9 +165,10 @@ export class ProposalsService {
       this.decided.set(new Map());
       this.loaded.set(false);
       if (!uid) return;
-      this.stop = this.api.listen(
-        this.fb.db,
+      this.stop = this.db.listenDocs(
         paths.proposals(uid),
+        PROPOSALS_QUERY,
+        {},
         (docs) => {
           this.docs.set({ uid, docs });
           this.loaded.set(true);
@@ -240,8 +194,9 @@ export class ProposalsService {
     const at = this.now();
     // Shown at once; the listener confirms it.
     this.decided.update((m) => new Map(m).set(id, { status, at }));
-    this.api
-      .decide(this.fb.db, `${paths.proposals(this.uid)}/${id}`, status, at)
+    // Accept or dismiss: the only change the rules allow the app.
+    this.db
+      .update(`${paths.proposals(this.uid)}/${id}`, { status, decidedAt: this.db.timestamp(at) })
       .catch((err) => console.error('proposal decision', err));
   }
 }

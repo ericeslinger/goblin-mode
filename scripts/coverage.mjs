@@ -102,7 +102,16 @@ writeFileSync(
 );
 
 const cell = (m) => `${pct(m).toFixed(1).padStart(6)}%`;
+const failed = [!unitsOk && 'the vitest suites', !frontendOk && 'ng test'].filter(Boolean);
 const lines = [
+  // Said in the report itself, not only on the terminal (review of
+  // #350): a failed suite leaves numbers that read as whole.
+  ...(failed.length
+    ? [`INCOMPLETE: ${failed.join(' and ')} failed under coverage; these numbers are short.`, '']
+    : []),
+  'Unit tests only. A Firestore adapter, trigger or stand-in whose specs run',
+  'in npm run e2e shows low here: check its emulator spec before adding tests.',
+  '',
   'package      lines   branches  functions  files',
   ...Object.entries(packages)
     .sort(([a], [b]) => a.localeCompare(b))

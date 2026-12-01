@@ -82,6 +82,8 @@ stack playbook and the `house-style` plugin (enabled in
   it, and a web-search model that writes findings has no tools.
 - **Ids are derived or generated client-side**, never typed by hand, so
   a note exists the moment it is created offline.
+- **New Firestore access goes through `DB`** (`app/data/db.ts`,
+  2026-12-01, #349), specced with `FakeDb`; no new per-service token.
 
 ## Prose
 

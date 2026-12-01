@@ -24,15 +24,7 @@ import { NoteEditorComponent } from '../note-editor/note-editor';
 import { LastPlaceService, type PlaceSource } from './last-place.service';
 import { AttachmentsService } from '../attachments/attachments.service';
 import { SHARE_INBOX } from '../share/share-inbox';
-import { ACTIVITY_API, type ActivityApi } from '../claude/activity';
-
-/** No Claude runs yet. */
-const quietActivity: ActivityApi = {
-  listen: (_db, _path, next) => {
-    next([]);
-    return () => undefined;
-  },
-};
+import { provideFakeDb } from '../testing/fake-db';
 
 async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: string } = {}) {
   localStorage.clear();
@@ -45,7 +37,8 @@ async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: st
       { provide: AuthService, useValue: auth },
       { provide: NotesService, useValue: notes },
       ...remindersTestProviders(new FakeRemindersApi(), () => Date.now()),
-      { provide: ACTIVITY_API, useValue: quietActivity },
+      // No assistant runs yet.
+      ...provideFakeDb(),
     ],
   });
   const harness = await RouterTestingHarness.create();

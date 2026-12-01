@@ -261,9 +261,15 @@ schema, editor, functions and worker projects, then `ng test`) with
 v8 coverage, and writes `coverage/summary.txt` and
 `coverage/summary.json` (git-ignored). It does not count the rules
 tests, the functions' emulator specs or the journeys, which run only
-in `npm run e2e`. `npm run unused` reads every import with the
-TypeScript parser; `--all` also lists exports that only specs or their
-own file use, and `--json` prints the lists for a script.
+in `npm run e2e`, so a Firestore adapter, a trigger or an emulator
+stand-in shows low or at nothing here without being untested: look for
+its emulator spec before adding tests or deleting it. If a suite fails
+under coverage, the report's first line says INCOMPLETE. `npm run
+unused` reads every import with the TypeScript parser; `--all` also
+lists exports that only specs or their own file use, and `--json`
+prints the lists for a script. An export counts as used when any
+non-test file imports it, even one nothing reaches, so a chain of dead
+files lists only its head: run it again after each deletion.
 
 ## Layout
 

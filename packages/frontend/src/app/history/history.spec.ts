@@ -5,22 +5,16 @@ import { Router, provideRouter } from '@angular/router';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
 import { CaptureService } from '../capture/capture.service';
-import { FIREBASE } from '../firebase';
 import { NoteKeyService } from '../notes/note-key.service';
 import { NotesService } from '../notes/notes.service';
-import { FakeAuthService, FakeNotes, fakeFirebase, noteRecord } from '../testing/fakes';
-import { HISTORY_API, History, type HistoryApi, reasonLabel } from './history';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { FakeAuthService, FakeNotes, noteRecord } from '../testing/fakes';
+import { History, reasonLabel } from './history';
 
 const at = (ms: number) => ({ toMillis: () => ms });
 
 async function render(noteId = 'n1') {
-  let push: Parameters<HistoryApi['listen']>[2] = () => undefined;
-  const api = {
-    listen: vi.fn((_db, _path, next) => {
-      push = next;
-      return vi.fn();
-    }),
-  } satisfies HistoryApi;
+  const db = new FakeDb();
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   const notes = new FakeNotes();
@@ -31,8 +25,7 @@ async function render(noteId = 'n1') {
     imports: [History],
     providers: [
       provideRouter([{ path: 'history', component: History }]),
-      { provide: HISTORY_API, useValue: api },
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
+      ...provideFakeDb(db),
       { provide: AuthService, useValue: auth },
       { provide: NotesService, useValue: notes },
       { provide: CaptureService, useValue: capture },
@@ -46,7 +39,7 @@ async function render(noteId = 'n1') {
   const el = fixture.nativeElement as HTMLElement;
   return {
     el,
-    api,
+    db,
     capture,
     router,
     async setKey(k: DataKey | undefined) {
@@ -54,7 +47,7 @@ async function render(noteId = 'n1') {
       await fixture.whenStable();
     },
     async push(docs: { id: string; data: Record<string, unknown> }[]) {
-      push(docs);
+      db.emit(`users/u1/notes/${noteId}/history`, docs);
       await fixture.whenStable();
     },
   };
@@ -65,10 +58,11 @@ const button = (el: HTMLElement, text: string) =>
 
 describe('History', () => {
   it("listens to the note's history and says so when there is none", async () => {
-    const { el, api, push } = await render();
-    expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
+    const { el, db, push } = await render();
+    expect(db.listenDocs).toHaveBeenCalledWith(
       'users/u1/notes/n1/history',
+      { orderBy: ['savedAt', 'desc'], limit: 50 },
+      {},
       expect.any(Function),
       expect.any(Function),
     );

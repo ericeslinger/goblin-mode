@@ -3,37 +3,24 @@ import { TestBed } from '@angular/core/testing';
 import { type DataKey, aadFor, newDataKey, recordAadFor, sealText } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
 import { NoteKeyService } from '../notes/note-key.service';
 import { NOW } from '../platform/platform';
-import { FakeAuthService, fakeFirebase } from '../testing/fakes';
-import {
-  FAILED_SHOWN_MS,
-  PROPOSALS_API,
-  type ProposalsApi,
-  ProposalsService,
-} from './proposals.service';
+import { FakeDb, provideFakeDb, stamp } from '../testing/fake-db';
+import { FakeAuthService } from '../testing/fakes';
+import type { DocData } from '../data/db';
+import { FAILED_SHOWN_MS, ProposalsService } from './proposals.service';
 
 const T = Date.parse('2026-10-07T12:00:00Z');
 const at = (ms: number) => ({ toMillis: () => ms });
 
 function setup(key = signal<DataKey | undefined>(undefined)) {
-  let push: Parameters<ProposalsApi['listen']>[2] = () => undefined;
-  const stop = vi.fn();
-  const api = {
-    listen: vi.fn((_db, _path, next) => {
-      push = next;
-      return stop;
-    }),
-    // Offline, the write never settles; nothing may wait on it.
-    decide: vi.fn(() => new Promise<void>(() => undefined)),
-  } satisfies ProposalsApi;
+  // Offline, a decision never settles; nothing may wait on it.
+  const db = new FakeDb({ online: false });
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   TestBed.configureTestingModule({
     providers: [
-      { provide: PROPOSALS_API, useValue: api },
-      { provide: FIREBASE, useValue: fakeFirebase(true) },
+      ...provideFakeDb(db),
       { provide: AuthService, useValue: auth },
       { provide: NOW, useValue: () => T },
       { provide: NoteKeyService, useValue: { key } },
@@ -41,7 +28,12 @@ function setup(key = signal<DataKey | undefined>(undefined)) {
   });
   const service = TestBed.inject(ProposalsService);
   TestBed.tick();
-  return { service, api, auth, stop, push: (docs: Parameters<typeof push>[0]) => push(docs) };
+  return {
+    service,
+    db,
+    auth,
+    push: (docs: DocData[]) => db.emit('users/u1/proposals', docs),
+  };
 }
 
 const doc = (id: string, status: string, over: Record<string, unknown> = {}) => ({
@@ -61,10 +53,11 @@ const doc = (id: string, status: string, over: Record<string, unknown> = {}) => 
 
 describe('ProposalsService', () => {
   it("listens to the owner's proposals and shows the ones still in play", () => {
-    const { service, api, push } = setup();
-    expect(api.listen).toHaveBeenCalledWith(
-      expect.anything(),
+    const { service, db, push } = setup();
+    expect(db.listenDocs).toHaveBeenCalledWith(
       'users/u1/proposals',
+      { orderBy: ['createdAt', 'desc'], limit: 100 },
+      {},
       expect.any(Function),
       expect.any(Function),
     );
@@ -87,25 +80,25 @@ describe('ProposalsService', () => {
   });
 
   it('accepts and dismisses at once, through the cache, only while open', () => {
-    const { service, api, push } = setup();
+    const { service, db, push } = setup();
     push([doc('p1', 'open'), doc('p2', 'open'), doc('p3', 'applied')]);
     service.accept('p1');
     service.dismiss('p2');
     service.accept('p3');
     service.accept('p1');
-    expect(api.decide.mock.calls).toEqual([
-      [expect.anything(), 'users/u1/proposals/p1', 'accepted', T],
-      [expect.anything(), 'users/u1/proposals/p2', 'dismissed', T],
+    expect(db.update.mock.calls).toEqual([
+      ['users/u1/proposals/p1', { status: 'accepted', decidedAt: stamp(T) }],
+      ['users/u1/proposals/p2', { status: 'dismissed', decidedAt: stamp(T) }],
     ]);
     expect(service.shown().map((p) => [p.id, p.status])).toEqual([['p1', 'accepted']]);
   });
 
   it('stops listening and forgets everything on sign-out', () => {
-    const { service, auth, stop, push } = setup();
+    const { service, auth, db, push } = setup();
     push([doc('p1', 'open')]);
     auth.user.set(null);
     TestBed.tick();
-    expect(stop).toHaveBeenCalled();
+    expect(db.listeners('users/u1/proposals')).toMatchObject([{ stopped: true }]);
     expect(service.shown()).toEqual([]);
   });
 });

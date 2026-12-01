@@ -3,7 +3,6 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
-import { ACTIVITY_API } from '../claude/activity';
 import { ProposalsService } from '../claude/proposals.service';
 import { FIREBASE } from '../firebase';
 import { Home } from '../home/home';
@@ -27,6 +26,7 @@ import {
   fakeFirebase,
   noteRecord,
 } from '../testing/fakes';
+import { provideFakeDb } from '../testing/fake-db';
 import { STORAGE } from '../platform/platform';
 import {
   OPENED_AT,
@@ -126,15 +126,7 @@ function configure(setup: Setup = {}) {
           isList: (n: NoteRecord) => n.id === setup.listId,
         },
       },
-      {
-        provide: ACTIVITY_API,
-        useValue: {
-          listen: (_db: unknown, _path: string, next: (docs: never[]) => void) => {
-            next([]);
-            return () => undefined;
-          },
-        },
-      },
+      ...provideFakeDb(),
       { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: NOW, useValue: () => new Date(2026, 10, 16, 18).getTime() },
     ],
