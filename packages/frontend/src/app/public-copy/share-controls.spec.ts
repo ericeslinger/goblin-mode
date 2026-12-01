@@ -124,6 +124,14 @@ describe('ShareControls (2026-11-26)', () => {
     );
   });
 
+  it('stops watching a copy when the note stops being shared (review of #352)', async () => {
+    const { api, notes, refresh } = await render({ ...glaze(), shareId: SHARE });
+    expect(api.db.listeners(`shares/${SHARE}`).map((l) => l.stopped)).toEqual([false]);
+    notes.notes.update((l) => l.map(({ shareId: _, ...n }) => n));
+    await refresh();
+    expect(api.db.listeners(`shares/${SHARE}`).map((l) => l.stopped)).toEqual([true]);
+  });
+
   it('offers Update the shared copy only when the note says something the copy does not', async () => {
     const { el, api, notes, button, fixture } = await render({ ...glaze(), shareId: SHARE });
     api.push({ kind: 'note', title: 'Glaze', body: 'Two parts' });

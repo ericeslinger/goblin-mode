@@ -854,6 +854,27 @@ What assistants changed and the proposals moved first; the other
 services move in later changes of #349, one at a time, and the
 callables keep their own tokens.
 
+**Reminders and the reading queue on the seam (#349, third change,
+2026-12-01).** `REMINDERS_API` and `READING_API` are gone, with their
+fakes. RemindersService listens to `REMINDERS_OPEN` (status in open or
+snoozed) without estimated times and writes with `set`, merged or not
+as before, and `delete`; ReadingService listens to `READING_QUERY`
+(toRead is true) with estimated times, so a link saved offline shows
+at once with its time, and writes with `set`. Their specs, and every
+spec that renders Right Now, give their reminders and reading items to
+`FakeDb` as stored documents, so the queries are run in the specs;
+`remindersTestProviders` takes the `FakeDb`. Habits was meant to move
+in the same change and did not: its service would move as mechanically,
+but its four specs (about 3,200 lines) lean on the old fake, under
+which nothing was heard until a spec pushed it and no write came back
+to a listener. Under `FakeDb` a habit made by `setIf` comes back to the
+habits listener and drives the feelings journal's move on before those
+specs say the habits were heard. It moves in a change of its own, the
+first production caller of `setIf`. Until then `HABITS_API` and
+`FakeHabitsApi` stay, and the habits specs fake only their reminders
+with `FakeDb`, as canned snapshots (`emit`) where a delete must not
+come back.
+
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
 decorator (#224), through which theme, modules, keys, the assistant,

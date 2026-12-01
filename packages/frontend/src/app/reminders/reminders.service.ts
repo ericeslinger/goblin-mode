@@ -1,12 +1,4 @@
-import {
-  DestroyRef,
-  Injectable,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
 import {
   type Recurrence,
   type ReminderStatus,
@@ -21,20 +13,8 @@ import {
   snoozeUntil,
   agentOf,
 } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  Timestamp,
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  onSnapshot,
-  query,
-  setDoc,
-  where,
-} from 'firebase/firestore';
 import { AuthService } from '../auth.service';
-import { FIREBASE } from '../firebase';
+import { DB, type Query } from '../data/db';
 import { NOW, RANDOM_BYTES, TIME_ZONE } from '../platform/platform';
 
 /** A reminder as Right Now shows it; times in milliseconds. */
@@ -61,38 +41,8 @@ export interface PlacedReminder extends ReminderRecord {
   section: Section;
 }
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
-export interface RemindersApi {
-  /** Open and snoozed reminders; done ones are never listed. */
-  listen(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  set(db: Firestore, path: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
-  /** Deletes a reminder's document. */
-  drop(db: Firestore, path: string): Promise<void>;
-  /** Marks a field for removal in a merged write. */
-  remove(): unknown;
-  timestamp(ms: number): unknown;
-}
-
-export const REMINDERS_API = new InjectionToken<RemindersApi>('reminders-api', {
-  providedIn: 'root',
-  factory: () => ({
-    listen: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), where('status', 'in', ['open', 'snoozed'])),
-        (snap) => next(snap.docs.map((d) => ({ id: d.id, data: d.data() }))),
-        error,
-      ),
-    set: (db, path, data, merge) => setDoc(doc(db, path), data, { merge }),
-    drop: (db, path) => deleteDoc(doc(db, path)),
-    remove: () => deleteField(),
-    timestamp: (ms) => Timestamp.fromMillis(ms),
-  }),
-});
+/** Open and snoozed reminders; done ones are never listed. */
+export const REMINDERS_OPEN: Query = { where: [['status', 'in', ['open', 'snoozed']]] };
 
 /** How often Right Now re-sorts, so items slide into Overdue on time. */
 export const TICK_MS = 30_000;
@@ -150,8 +100,7 @@ function toRecord(id: string, data: Record<string, unknown>): ReminderRecord {
  */
 @Injectable({ providedIn: 'root' })
 export class RemindersService {
-  private readonly fb = inject(FIREBASE);
-  private readonly api = inject(REMINDERS_API);
+  private readonly db = inject(DB);
   private readonly auth = inject(AuthService);
   private readonly random = inject(RANDOM_BYTES);
   private readonly now = inject(NOW);
@@ -206,9 +155,10 @@ export class RemindersService {
       this.reminders.set([]);
       this.undoable.set(null);
       if (!uid) return;
-      this.stop = this.api.listen(
-        this.fb.db,
+      this.stop = this.db.listenDocs(
         paths.reminders(uid),
+        REMINDERS_OPEN,
+        {},
         (docs) => this.reminders.set(docs.map((d) => toRecord(d.id, d.data))),
         (err) => console.error('reminders listener', err),
       );
@@ -238,8 +188,8 @@ export class RemindersService {
     }
     const data: Record<string, unknown> = { text, status: 'open', createdBy: 'user' };
     if (dueAt !== undefined) {
-      data['dueAt'] = this.api.timestamp(dueAt);
-      data['nextFireAt'] = this.api.timestamp(dueAt);
+      data['dueAt'] = this.db.timestamp(dueAt);
+      data['nextFireAt'] = this.db.timestamp(dueAt);
     }
     if (recurrence) data['recurrence'] = recurrence;
     if (input.noteId) data['noteId'] = input.noteId;
@@ -255,7 +205,7 @@ export class RemindersService {
    */
   setItem(r: ReminderRecord, change: { stage?: string | null; tags?: string[] }): void {
     const data: Record<string, unknown> = {};
-    if (change.stage === null) data['stage'] = this.api.remove();
+    if (change.stage === null) data['stage'] = this.db.deleteField();
     else if (change.stage !== undefined) data['stage'] = change.stage;
     if (change.tags) data['tags'] = change.tags;
     if (Object.keys(data).length) this.write(r.id, data, true);
@@ -288,7 +238,7 @@ export class RemindersService {
   remove(id: string): boolean {
     const uid = this.owner();
     if (!uid) return false;
-    this.api.drop(this.fb.db, `${paths.reminders(uid)}/${id}`).catch((err) => {
+    this.db.delete(`${paths.reminders(uid)}/${id}`).catch((err) => {
       console.error('reminder delete failed', err);
     });
     return true;
@@ -310,7 +260,7 @@ export class RemindersService {
   /** Writes the time fields, removing the ones `times` leaves out. */
   private apply(id: string, times: ReminderTimes): void {
     const field = (ms: number | undefined) =>
-      ms === undefined ? this.api.remove() : this.api.timestamp(ms);
+      ms === undefined ? this.db.deleteField() : this.db.timestamp(ms);
     this.write(
       id,
       {
@@ -327,7 +277,7 @@ export class RemindersService {
     const uid = this.owner();
     if (!uid) return;
     const path = `${paths.reminders(uid)}/${id}`;
-    this.api.set(this.fb.db, path, data, merge).catch((err) => {
+    this.db.set(path, data, { merge }).catch((err) => {
       console.error('reminder write failed', err);
     });
   }

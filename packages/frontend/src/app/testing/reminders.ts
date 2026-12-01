@@ -3,10 +3,13 @@
 import type { Type } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { paths } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
 import { AuthService } from '../auth.service';
 import { NotesService } from '../notes/notes.service';
-import { FakeAuthService, FakeNotes, FakeRemindersApi, remindersTestProviders } from './fakes';
+import { type DocData } from '../data/db';
+import { FakeDb } from './fake-db';
+import { FakeAuthService, FakeNotes, remindersTestProviders } from './fakes';
 import { RemindersService } from '../reminders/reminders.service';
 
 export const HOUR = 60 * 60 * 1000;
@@ -14,25 +17,21 @@ export const HOUR = 60 * 60 * 1000;
 export const NOW = Date.parse('2026-10-06T14:00:00Z');
 
 /**
- * Renders a component over the real service and a fake Firestore seam.
+ * Renders a component over the real service and a `FakeDb`.
  * `before` runs ahead of the first render, to push data or set inputs.
  */
 export async function renderWithReminders<T>(
   component: Type<T>,
-  before?: (ctx: {
-    api: FakeRemindersApi;
-    reminders: RemindersService;
-    fixture: ComponentFixture<T>;
-  }) => void,
+  before?: (ctx: { db: FakeDb; reminders: RemindersService; fixture: ComponentFixture<T> }) => void,
 ) {
-  const api = new FakeRemindersApi();
+  const db = new FakeDb();
   const auth = new FakeAuthService();
   auth.user.set({ uid: 'u1' } as User);
   await TestBed.configureTestingModule({
     imports: [component],
     providers: [
       provideRouter([]),
-      ...remindersTestProviders(api, () => NOW),
+      ...remindersTestProviders(db, () => NOW),
       { provide: AuthService, useValue: auth },
       // Right Now's Reader line (#173) reaches it through ItemsService.
       { provide: NotesService, useValue: new FakeNotes() },
@@ -41,18 +40,18 @@ export async function renderWithReminders<T>(
   const fixture = TestBed.createComponent(component);
   document.body.appendChild(fixture.nativeElement);
   const reminders = TestBed.inject(RemindersService);
-  before?.({ api, reminders, fixture });
+  before?.({ db, reminders, fixture });
   await fixture.whenStable();
   const el = fixture.nativeElement as HTMLElement;
   return {
     fixture,
     el,
     auth,
-    api,
+    db,
     reminders,
-    /** Delivers a snapshot and waits for the view. */
-    async push(docs: Parameters<FakeRemindersApi['push']>[0]) {
-      api.push(docs);
+    /** Puts `docs` on the server as u1's reminders, and waits for the view. */
+    async push(docs: DocData[]) {
+      db.load(paths.reminders('u1'), docs);
       await fixture.whenStable();
     },
   };

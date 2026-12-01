@@ -69,7 +69,7 @@ describe('RightNow', () => {
   });
 
   it('adds a reminder from +, which then closes the form', async () => {
-    const { el, api, fixture } = await renderWithReminders(RightNow);
+    const { el, db, fixture } = await renderWithReminders(RightNow);
     buttonNamed(el, 'Add a reminder')!.click();
     await fixture.whenStable();
     const text = el.querySelector<HTMLInputElement>('input[name="text"]')!;
@@ -82,7 +82,7 @@ describe('RightNow', () => {
     expect(el.textContent).toContain('Starts at 9:00 am.');
     buttonNamed(el, 'Add')!.click();
     await fixture.whenStable();
-    expect(api.set.mock.lastCall![2]).toMatchObject({
+    expect(db.set.mock.lastCall![1]).toMatchObject({
       text: 'buy stamps',
       recurrence: { freq: 'weekly', time: '09:00' },
     });
@@ -110,13 +110,13 @@ describe('RightNow', () => {
   });
 
   it('closes the form on Cancel without adding', async () => {
-    const { el, api, fixture } = await renderWithReminders(RightNow);
+    const { el, db, fixture } = await renderWithReminders(RightNow);
     buttonNamed(el, 'Add a reminder')!.click();
     await fixture.whenStable();
     buttonNamed(el, 'Cancel')!.click();
     await fixture.whenStable();
     expect(el.querySelector('form')).toBeNull();
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
   it('says what is new in the Reader (#173) under the reminders: three folders, then how many more', async () => {
     const { el, fixture } = await renderWithReminders(RightNow);

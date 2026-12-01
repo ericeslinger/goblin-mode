@@ -101,7 +101,11 @@ describe('firestoreDb, on the SDK offline', () => {
 
   /** Unacknowledged for good: its rejection at terminate is not this spec's. */
   const unsettled = (p: Promise<unknown>) => void p.catch(() => undefined);
-  const settle = () => new Promise((r) => setTimeout(r, 20));
+  /**
+   * Until what the SDK delivered is as expected, not for a fixed pause
+   * (review of #352: 20 ms was a guess a loaded machine could beat).
+   */
+  const heardThat = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 5 });
   /** A listener's error, other than the one every listener hears at terminate. */
   let errors: unknown[] = [];
   const fail = (err: unknown) => {
@@ -120,17 +124,20 @@ describe('firestoreDb, on the SDK offline', () => {
     const path = 'users/u1/settings/theme';
     const doc = watchDoc(path, { metadata: true });
     unsettled(db.set(path, { theme: 'moss', mode: 'dark', n: 1 }));
-    await settle();
-    expect(doc.last()).toEqual({
-      data: { theme: 'moss', mode: 'dark', n: 1 },
-      meta: { fromCache: true, pending: true },
+    await heardThat(() => {
+      expect(doc.last()).toEqual({
+        data: { theme: 'moss', mode: 'dark', n: 1 },
+        meta: { fromCache: true, pending: true },
+      });
     });
     unsettled(db.set(path, { mode: 'light', n: db.deleteField() }, { merge: true }));
-    await settle();
-    expect(doc.last().data).toEqual({ theme: 'moss', mode: 'light' });
+    await heardThat(() => {
+      expect(doc.last().data).toEqual({ theme: 'moss', mode: 'light' });
+    });
     unsettled(db.set(path, { theme: 'fern' }));
-    await settle();
-    expect(doc.last().data).toEqual({ theme: 'fern' });
+    await heardThat(() => {
+      expect(doc.last().data).toEqual({ theme: 'fern' });
+    });
     expect(await db.getDoc(path)).toEqual({ theme: 'fern' });
     doc.stop();
   });
@@ -140,9 +147,10 @@ describe('firestoreDb, on the SDK offline', () => {
     const plain = watchDoc(path);
     const estimated = watchDoc(path, { estimate: true });
     unsettled(db.set(path, { at: db.serverTime() }));
-    await settle();
-    expect(plain.last().data).toEqual({ at: null });
-    expect(estimated.last().data?.['at']).toBeInstanceOf(Timestamp);
+    await heardThat(() => {
+      expect(plain.last().data).toEqual({ at: null });
+      expect(estimated.last().data?.['at']).toBeInstanceOf(Timestamp);
+    });
   });
 
   it('commit lands its sets and deletes together, and a query hears them', async () => {
@@ -162,19 +170,21 @@ describe('firestoreDb, on the SDK offline', () => {
         { path: 'users/u1/feeds/d', data: { k: 2, o: 4 } },
       ]),
     );
-    await settle();
-    expect(heard[heard.length - 1].docs.map((d) => d.id)).toEqual(['c', 'b']);
+    await heardThat(() => {
+      expect(heard[heard.length - 1].docs.map((d) => d.id)).toEqual(['c', 'b']);
+    });
     unsettled(
       db.commit([
         { path: 'users/u1/feeds/c', delete: true },
         { path: 'users/u1/feeds/b', data: { x: 1 }, merge: true },
       ]),
     );
-    await settle();
-    expect(heard[heard.length - 1].docs).toEqual([
-      { id: 'b', data: { k: 1, o: 2, x: 1 } },
-      { id: 'a', data: { k: 1, o: 1 } },
-    ]);
+    await heardThat(() => {
+      expect(heard[heard.length - 1].docs).toEqual([
+        { id: 'b', data: { k: 1, o: 2, x: 1 } },
+        { id: 'a', data: { k: 1, o: 1 } },
+      ]);
+    });
   });
 
   it('a refused write never reaches the cache', async () => {
@@ -187,10 +197,11 @@ describe('firestoreDb, on the SDK offline', () => {
       ]),
     ).rejects.toThrow(/NotesService/);
     const other = watchDoc('users/u1/feeds/a');
-    await settle();
-    expect(doc.heard.length).toBeGreaterThan(0);
+    await heardThat(() => {
+      expect(doc.heard.length).toBeGreaterThan(0);
+      expect(other.heard.length).toBeGreaterThan(0);
+    });
     expect(doc.heard.every((h) => h.data === undefined)).toBe(true);
-    expect(other.heard.length).toBeGreaterThan(0);
     expect(other.heard.every((h) => h.data === undefined)).toBe(true);
   });
 });

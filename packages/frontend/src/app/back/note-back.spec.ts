@@ -13,9 +13,8 @@ import {
   FakeNotes,
   noteRecord,
   remindersTestProviders,
-  FakeRemindersApi,
 } from '../testing/fakes';
-import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { FakeDb } from '../testing/fake-db';
 import { RunsService, type RunView } from '../agent/runs.service';
 import { KeysService } from '../keys/keys.service';
 import { SAVE_DELAY_MS } from '../capture/capture.service';
@@ -47,10 +46,9 @@ async function render(
     imports: [NoteBack],
     providers: [
       provideRouter([]),
-      ...remindersTestProviders(new FakeRemindersApi(), () => Date.now()),
+      ...remindersTestProviders(db, () => Date.now()),
       { provide: NotesService, useValue: notes },
       { provide: AuthService, useValue: auth },
-      ...provideFakeDb(db),
       { provide: KeysService, useValue: keys },
       { provide: RunsService, useValue: agentRuns },
       {
