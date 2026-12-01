@@ -12,7 +12,9 @@ import type {
   Firestore,
   Query,
   Transaction,
+  WriteBatch,
 } from 'firebase-admin/firestore';
+import type { ImportedRecipe } from '../../kitchen/recipe-import';
 import type { NoteCodec, NoteSnap } from '../note-text';
 import type { Data } from './shared';
 
@@ -33,8 +35,44 @@ export interface ToolsContext {
   reminders(): CollectionReference;
   /** Note `id`, its text opened; in `tx` when given (the note text boundary). */
   readNote(id: string, tx?: Transaction): Promise<NoteSnap>;
+  /** Notes `ids` in `tx`, in order, their text opened (the note text boundary). */
+  readNotes(ids: readonly string[], tx: Transaction): Promise<NoteSnap[]>;
   /** The notes `q` finds, their text opened (the note text boundary). */
   queryNotes(q?: Query): Promise<NoteSnap[]>;
+  /** Writes a note, its sealed fields sealed (the note text boundary). */
+  writeNote(
+    w: Transaction | WriteBatch | null,
+    how: 'set' | 'update',
+    ref: DocumentReference,
+    data: Data,
+  ): Promise<void>;
+  /** A body's keyed hash, as `baseHash` holds it (the note text boundary). */
+  bodyHash(note: NoteSnap, text: unknown): Promise<string>;
+  /** Names to ids across the gardener's notes. */
+  names(): Promise<Map<string, string>>;
+  /** How many sealed concepts or recipes seen here have a name that did not open. */
+  unnamedKnown(): number;
+  /** Refuses to make a concept or recipe while a sealed one's name is unknown. */
+  refuseWhileUnnamed(what: string): void;
+  /** A body's links as `index` resolves them, keeping those to notes that did not open. */
+  relink(body: string, index: Map<string, string>, stored: unknown): string[];
+  /** Who wrote a note: an assistant, which one, and its device. */
+  by(): { updatedBy: 'claude'; agent: string; deviceId: string };
+  /** The fields every note write by Claude carries. */
+  stamp(): Data;
+  /** Rewrites a note's body in one transaction, recording the run (`edit` decides). */
+  editBody(
+    id: string,
+    tool: string,
+    edit: (body: string, title: string) => { body: string; summary: string } | undefined,
+    opts?: {
+      names?: Map<string, string>;
+      also?: (tx: Transaction) => Promise<void>;
+      made?: boolean;
+    },
+  ): Promise<{ id: string; changed: boolean; body?: string }>;
+  /** Reads the recipe at a link, for an import the trigger finishes (#128). */
+  readonly fetchRecipe: (url: string) => Promise<ImportedRecipe>;
   /** Refuses a write that belongs to a module Eric has switched off. */
   requireModule(id: ModuleId, what: string): Promise<void>;
   /** Refuses a stage or tags project `parent` does not list (2026-10-17). */

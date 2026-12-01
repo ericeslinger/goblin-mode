@@ -6267,6 +6267,26 @@ from `context.ts`. Moved so far, verbatim but for `this.` becoming
 `update_reminder`). Kitchen, the Reader and attachments, organizing
 and the notes core follow in their own changes.
 
+*Second slice, Kitchen (2026-12-01).* `tools/kitchen.ts` holds
+`create_recipe`, `import_recipe`, `get_meal_plan`, `plan_meal`,
+`log_meal`, `suggest_recipes`, `get_pantry` and `update_pantry`, the
+import's finishing for the recipeImport trigger and the pasted-page
+callable (`finishRecipeImport`, `finishPastedImport`, still called on
+`NotesTools` with the same signatures), and their helpers (the plan,
+the week's grocery list, the pantry). Its recipes, plans, lists and
+pantry are notes, so the context gained the rest of the note text
+boundary (`readNotes`, `writeNote`, `bodyHash`) and what a note write
+needs from the class (`names`, `unnamedKnown`, `refuseWhileUnnamed`,
+`relink`, `by`, `stamp`, `editBody`, `fetchRecipe`); no module reaches a
+note but through them. `check_item` stays in `tools.ts` and reaches
+the module's `useUp` through a private method. Four of the module's
+functions share a name with the schema's pure rule they call
+(`kitchenConfig`, `useUp`, `suggestRecipes`, `replanGrocery`); in the
+module the schema's are written `schema.<name>`, the one change to
+the moved text beside `ctx`. The free helpers that several modules use
+(`targetsOf`, `plural`, `touched`, `touchedNew`, `titleIn`,
+`withSkipped`) moved to `tools/shared.ts`.
+
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
 detail. It replaces the MVP table and the Phase 2 list this section
@@ -7943,7 +7963,12 @@ unsaid. Since 2026-12-01 (#349 pass 4), as tools move out of
 too, the directory rather than a list: in a module `ctx.` is held to
 what `this.` is in `tools.ts`, a module's own collection helper
 (`habits(ctx)`) passes only when it returns that collection, no module
-builds the notes collection itself, and none reads `.stored()`.
+builds the notes collection itself, and none reads `.stored()`. Since
+the review of #359 (2026-12-01) the helper rule is checked with the
+compiler's own scoping: each helper is defined once, at the top of a
+module, in the one-line shape, declared again at no module's top, and
+every call by its name resolves to that definition, so a helper
+written another way fails the guard rather than passing unchecked.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title
