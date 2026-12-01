@@ -17,7 +17,7 @@ import {
 import type { User } from 'firebase/auth';
 import { RunsService } from '../agent/runs.service';
 import { FIREBASE, type FirebaseHandles } from '../firebase';
-import { type FakeDb, provideFakeDb } from './fake-db';
+import { type FakeDb, isServerTime, provideFakeDb } from './fake-db';
 import { KeysService } from '../keys/keys.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { ModulesService } from '../modules/modules.service';
@@ -42,7 +42,6 @@ import type { AudioLike } from '../reader/player.service';
 import {
   type DiscoveredFeed,
   type FeedRecord,
-  type FeedWrite,
   READER_API,
   type ReaderApi,
   type SearchOutcome,
@@ -412,35 +411,41 @@ export function remindersTestProviders(db: FakeDb, now: () => number) {
   ];
 }
 
-/** A stand-in Firestore seam for ReaderService (#159); `push` is a snapshot. */
+/** Matches a `FakeDb.serverTime()` inside `toEqual`, `toMatchObject` and `toHaveBeenCalledWith`. */
+export const aServerTime = { asymmetricMatch: isServerTime, toString: () => 'aServerTime' };
+
+/**
+ * The feeds the server holds, heard by ReaderService's listener: a
+ * `held` FakeDb answers it now, and once heard, each later call
+ * replaces them, as `FakeReaderApi.push` did (#349, fifth change).
+ */
+export function serveFeeds(
+  db: FakeDb,
+  docs: { id: string; data: Record<string, unknown> }[],
+  uid = 'u1',
+): void {
+  db.load(paths.feeds(uid), docs);
+  db.serve(paths.feeds(uid));
+}
+
+/** A stand-in for ReaderService's callables (#159); its feeds are FakeDb's. */
 export class FakeReaderApi implements ReaderApi {
-  private next: (docs: { id: string; data: Record<string, unknown> }[]) => void = () => undefined;
-  listen = vi.fn(
-    (
-      _db: unknown,
-      _path: string,
-      next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    ) => {
-      this.next = next;
-      return vi.fn();
-    },
-  );
-  set = vi.fn((_db: unknown, _path: string, _data: Record<string, unknown>, _merge: boolean) =>
-    Promise.resolve(),
-  );
-  remove = vi.fn((_db: unknown, _path: string) => Promise.resolve());
-  batch = vi.fn((_db: unknown, _writes: FeedWrite[]) => Promise.resolve());
-  serverTime = () => 'SERVER_TIME';
-  clear = () => 'CLEAR';
   refresh = vi.fn(async () => ({ fetched: 2, added: 5, failed: 0, skipped: 0 }));
   applyRetention = vi.fn(async (_keepMonths: number | null) => ({ touched: 7 }));
   sweep = vi.fn(async () => ({ removed: 3 }));
-  /** Every entry new unless its link is in `known` (#176). */
+  /**
+   * Every entry new unless its link is in `known` (#176); its id one a
+   * document can have (no slashes), as the server's are.
+   */
   readonly knownLinks = new Set<string>();
   importFeedlySaves = vi.fn(async (entries: FeedlyEntry[]) => {
     const fresh = entries
       .filter((e) => !this.knownLinks.has(e.url))
-      .map((e) => ({ id: `i-${e.url}`, link: e.url, published: e.published ?? 0 }));
+      .map((e) => ({
+        id: `i-${e.url.replace(/\W+/g, '-')}`,
+        link: e.url,
+        published: e.published ?? 0,
+      }));
     return { added: fresh.length, known: entries.length - fresh.length, skipped: 0, fresh };
   });
   discoverFeeds = vi.fn(async (_url: string) => [
@@ -452,10 +457,6 @@ export class FakeReaderApi implements ReaderApi {
     truncated: false,
   }));
   indexArticles = vi.fn(async () => ({ indexed: 4 }));
-
-  push(docs: { id: string; data: Record<string, unknown> }[]): void {
-    this.next(docs);
-  }
 }
 
 /** A stand-in for the settings-doc seam (theme, modules, reader settings). */

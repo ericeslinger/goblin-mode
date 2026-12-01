@@ -9,24 +9,20 @@ import {
   untracked,
 } from '@angular/core';
 import { MAX_ATTACHMENT_BYTES, SNIFF_BYTES, paths, sniffType } from '@mossgoblin/schema';
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { getBlob, ref, uploadBytes } from 'firebase/storage';
 import { AuthService } from '../auth.service';
+import { DB, type Data } from '../data/db';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
 import { type QueuedUpload, UPLOAD_QUEUE, type UploadQueue, memoryQueue } from './upload-queue';
 
-/** The Firebase calls attachments make; a seam for specs. */
+/**
+ * The Storage calls attachments make; a seam for specs. Their records
+ * go through `DB` (#349, 2026-12-01).
+ */
 export interface AttachmentsApi {
-  /** Writes an attachment's record (through the offline cache). */
-  record(path: string, data: Record<string, unknown>): void;
-  /** The Storage paths an attachment's record names: its file, and its thumbnail. */
-  files(path: string): Promise<{ path?: string; thumbPath?: string }>;
   upload(path: string, blob: Blob, contentType: string): Promise<void>;
   download(path: string): Promise<Blob>;
-  serverTime(): unknown;
-  /** Follows a record's fields as they change; returns how to stop. */
-  watch(path: string, next: (data: Record<string, unknown> | undefined) => void): () => void;
 }
 
 export const ATTACHMENTS_API = new InjectionToken<AttachmentsApi>('attachments-api', {
@@ -34,23 +30,9 @@ export const ATTACHMENTS_API = new InjectionToken<AttachmentsApi>('attachments-a
   factory: () => {
     const fb = inject(FIREBASE);
     return {
-      // A merge: the server may have added the thumbnail already.
-      record: (path, data) => void setDoc(doc(fb.db, path), data, { merge: true }).catch(report),
-      files: async (path) => {
-        const snap = await getDoc(doc(fb.db, path));
-        const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
-        return { path: text(snap.get('path')), thumbPath: text(snap.get('thumbPath')) };
-      },
       upload: async (path, blob, contentType) =>
         void (await uploadBytes(ref(fb.storage, path), blob, { contentType })),
       download: (path) => getBlob(ref(fb.storage, path)),
-      serverTime: () => serverTimestamp(),
-      watch: (path, next) =>
-        onSnapshot(
-          doc(fb.db, path),
-          (snap) => next(snap.data()),
-          (err) => report(err),
-        ),
     };
   },
 });
@@ -100,6 +82,7 @@ export class AttachmentsService {
   private readonly auth = inject(AuthService);
   private readonly notes = inject(NotesService);
   private readonly api = inject(ATTACHMENTS_API);
+  private readonly db = inject(DB);
   /** Swapped for memory if the device's store fails (quota, private mode). */
   private queue: UploadQueue = inject(UPLOAD_QUEUE);
   private readonly urls$ = inject(OBJECT_URLS);
@@ -250,8 +233,8 @@ export class AttachmentsService {
       return () => undefined;
     }
     const path = `${paths.attachments(uid)}/${id}`;
-    this.api.record(path, { transcribe: 'requested', updatedAt: this.api.serverTime() });
-    return this.api.watch(path, (data) => {
+    this.record(path, { transcribe: 'requested', updatedAt: this.db.serverTime() });
+    return this.watch(path, (data) => {
       const status = data?.['transcribe'];
       const started = (
         data?.['transcribeStartedAt'] as { toMillis?: () => number } | undefined
@@ -276,7 +259,7 @@ export class AttachmentsService {
     const uid = this.auth.user()?.uid;
     if (!uid) return undefined;
     try {
-      const { path } = await this.api.files(`${paths.attachments(uid)}/${id}`);
+      const { path } = await this.files(`${paths.attachments(uid)}/${id}`);
       if (!path) return undefined;
       const url = this.urls$.create(await this.api.download(path));
       this.fullUrls.set(id, url);
@@ -347,8 +330,8 @@ export class AttachmentsService {
   private writeRecord(item: QueuedUpload): void {
     const uid = this.auth.user()?.uid;
     if (!uid) return;
-    const now = this.api.serverTime();
-    this.api.record(`${paths.attachments(uid)}/${item.id}`, {
+    const now = this.db.serverTime();
+    this.record(`${paths.attachments(uid)}/${item.id}`, {
       kind: item.contentType === 'application/pdf' ? 'pdf' : 'image',
       name: item.name,
       path: this.filePath(uid, item),
@@ -366,13 +349,33 @@ export class AttachmentsService {
     void this.queue.put(item).catch(report);
   }
 
+  /**
+   * Writes an attachment's record through the offline cache, never
+   * awaited. A merge: the server may have added the thumbnail already.
+   */
+  private record(path: string, data: Data): void {
+    void this.db.set(path, data, { merge: true }).catch(report);
+  }
+
+  /** The Storage paths an attachment's record names: its file, and its thumbnail. */
+  private async files(path: string): Promise<{ path?: string; thumbPath?: string }> {
+    const data = await this.db.getDoc(path);
+    const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
+    return { path: text(data?.['path']), thumbPath: text(data?.['thumbPath']) };
+  }
+
+  /** Follows a record's fields as they change, reporting its own errors; returns how to stop. */
+  private watch(path: string, next: (data: Data | undefined) => void): () => void {
+    return this.db.listenDoc(path, {}, next, (err) => report(err));
+  }
+
   private async fetch(id: string): Promise<void> {
     const uid = this.auth.user()?.uid;
     if (!uid || this.loading.has(id)) return;
     if (Date.now() - (this.failedAt.get(id) ?? -Infinity) < RETRY_MS) return;
     this.loading.add(id);
     try {
-      const files = await this.api.files(`${paths.attachments(uid)}/${id}`);
+      const files = await this.files(`${paths.attachments(uid)}/${id}`);
       if (!files.path && !files.thumbPath) throw new Error('no record');
       // Inline, the thumbnail when the server has made one (#44); the
       // photo itself if there is none, or it cannot be had.

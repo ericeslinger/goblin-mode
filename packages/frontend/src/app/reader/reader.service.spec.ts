@@ -6,11 +6,20 @@ import { AuthService } from '../auth.service';
 import { FIREBASE } from '../firebase';
 import { ModulesService } from '../modules/modules.service';
 import { SETTINGS_API } from '../theme/theme-sync.service';
-import { FakeModules, FakeReaderApi, FakeSettingsApi, fakeFirebase } from '../testing/fakes';
+import { DELETED, FakeDb, provideFakeDb } from '../testing/fake-db';
+import {
+  FakeModules,
+  FakeReaderApi,
+  FakeSettingsApi,
+  aServerTime,
+  fakeFirebase,
+  serveFeeds,
+} from '../testing/fakes';
 import { ReadingService } from '../reading/reading.service';
 import { zipOf } from '../testing/zip';
 import { renamedFolder } from './reader-feeds';
 import {
+  FEEDS_QUERY,
   READER_API,
   ReaderService,
   SAVES_QUEUED,
@@ -30,12 +39,16 @@ const OPML = `<opml><body>
 
 function setup(reading?: { save: (url: string) => string | undefined }) {
   const api = new FakeReaderApi();
+  // Held: the feeds are not heard until a spec says so (`feeds`).
+  const db = new FakeDb({ held: true });
+  const feeds = (docs: { id: string; data: Record<string, unknown> }[]) => serveFeeds(db, docs);
   const settings = new FakeSettingsApi();
   const modules = new FakeModules();
   modules.set('reader', true);
   const user = signal<User | null | undefined>({ uid: 'u1' } as User);
   TestBed.configureTestingModule({
     providers: [
+      ...provideFakeDb(db),
       { provide: FIREBASE, useValue: fakeFirebase(true) },
       { provide: READER_API, useValue: api },
       { provide: SETTINGS_API, useValue: settings },
@@ -46,15 +59,25 @@ function setup(reading?: { save: (url: string) => string | undefined }) {
   });
   const reader = TestBed.inject(ReaderService);
   TestBed.tick();
-  return { reader, api, user, settings, modules };
+  return { reader, api, db, feeds, user, settings, modules };
 }
 
 describe('ReaderService (#159)', () => {
   it('lists the feeds by folder, Uncategorized last', () => {
-    const { reader, api } = setup();
-    expect(api.listen.mock.calls[0][1]).toBe('users/u1/feeds');
+    const { reader, db, feeds } = setup();
+    // The whole collection, a pending time read as an estimate.
+    expect(db.listeners()).toEqual([
+      {
+        path: 'users/u1/feeds',
+        query: FEEDS_QUERY,
+        opts: { estimate: true },
+        stopped: false,
+        failed: false,
+      },
+    ]);
+    expect(FEEDS_QUERY).toEqual({});
     expect(reader.loaded()).toBe(false);
-    api.push([
+    feeds([
       { id: 'a', data: { url: 'https://a.test/f', title: 'Alpha', folders: ['Games'] } },
       { id: 'b', data: { url: 'https://b.test/f', title: 'Beta', folders: [], dead: true } },
     ]);
@@ -67,21 +90,21 @@ describe('ReaderService (#159)', () => {
   });
 
   it('imports an OPML file once: twice is known, folders union', () => {
-    const { reader, api } = setup();
-    api.push([]);
+    const { reader, db, feeds } = setup();
+    feeds([]);
     expect(reader.importOpml(OPML)).toEqual({ added: 2, known: 0, elsewhere: 0, refused: 0 });
     const kottke = feedId('https://kottke.org/main/index.xml');
-    const [, path, data, merge] = api.set.mock.calls[0];
+    const [path, data, opts] = db.set.mock.calls[0];
     expect(path).toBe(`users/u1/feeds/${kottke}`);
-    expect(merge).toBe(false);
+    expect(opts).toEqual({ merge: false });
     expect(data).toMatchObject({
       url: 'https://kottke.org/main/index.xml',
       title: 'Kottke',
       site: 'https://kottke.org/',
       folders: ['Design', 'Games'],
-      nextFetchAt: 'SERVER_TIME',
+      nextFetchAt: aServerTime,
     });
-    expect(api.set).toHaveBeenCalledTimes(2);
+    expect(db.set).toHaveBeenCalledTimes(2);
     // Again, with a folder the first file did not have.
     expect(reader.importOpml(OPML.replace('Design', 'Art'))).toEqual({
       added: 0,
@@ -89,19 +112,19 @@ describe('ReaderService (#159)', () => {
       elsewhere: 0,
       refused: 0,
     });
-    expect(api.set).toHaveBeenCalledTimes(3);
-    expect(api.set.mock.lastCall!.slice(1)).toEqual([
+    expect(db.set).toHaveBeenCalledTimes(3);
+    expect(db.set.mock.lastCall).toEqual([
       `users/u1/feeds/${kottke}`,
-      { folders: ['Design', 'Games', 'Art'], updatedAt: 'SERVER_TIME' },
-      true,
+      { folders: ['Design', 'Games', 'Art'], updatedAt: aServerTime },
+      { merge: true },
     ]);
     expect(reader.importOpml('<opml><body/></opml>')).toBeUndefined();
   });
 
   it('imports podcasts from OPML as shows (#251): queue off, a Reader feed left where it is', () => {
-    const { reader, api } = setup();
+    const { reader, db, feeds } = setup();
     const kottke = feedId('https://kottke.org/main/index.xml');
-    api.push([
+    feeds([
       {
         id: kottke,
         data: { url: 'https://kottke.org/main/index.xml', title: 'Kottke', folders: [] },
@@ -114,8 +137,8 @@ describe('ReaderService (#159)', () => {
       refused: 0,
     });
     // Only the new one is written: the Reader's feed keeps its folders and kind.
-    expect(api.set).toHaveBeenCalledTimes(1);
-    const [, path, data] = api.set.mock.calls[0];
+    expect(db.set).toHaveBeenCalledTimes(1);
+    const [path, data] = db.set.mock.calls[0];
     expect(path).toBe(`users/u1/feeds/${feedId('https://dice.example/feed')}`);
     expect(data).toMatchObject({ kind: 'podcast', autoQueue: false, folders: ['Games'] });
     expect(reader.podcastFeeds().map((f) => f.title)).toEqual(['Dice']);
@@ -126,19 +149,19 @@ describe('ReaderService (#159)', () => {
       elsewhere: 1,
       refused: 0,
     });
-    expect(api.set).toHaveBeenCalledTimes(1);
+    expect(db.set).toHaveBeenCalledTimes(1);
     expect(podcastOpmlMessage({ added: 3, known: 2, elsewhere: 1, refused: 0 })).toBe(
       '3 added, 1 already in the Reader, 2 already followed.',
     );
     // And the Reader's import leaves the show where it is, its folders too.
     expect(reader.importOpml(OPML)).toEqual({ added: 0, known: 1, elsewhere: 1, refused: 0 });
-    expect(api.set).toHaveBeenCalledTimes(2);
-    expect(api.set.mock.lastCall![1]).toBe(`users/u1/feeds/${kottke}`);
+    expect(db.set).toHaveBeenCalledTimes(2);
+    expect(db.set.mock.lastCall![0]).toBe(`users/u1/feeds/${kottke}`);
   });
 
   it('exports the shows as OPML, their folders as outlines (#251)', () => {
-    const { reader, api } = setup();
-    api.push([
+    const { reader, feeds } = setup();
+    feeds([
       {
         id: 'p1',
         data: {
@@ -162,21 +185,19 @@ describe('ReaderService (#159)', () => {
   });
 
   it('hands back a Move’s write for a batch, shown at once (#251)', () => {
-    const { reader, api } = setup();
-    api.push([
-      { id: 'p1', data: { url: 'https://kiln.test/rss', title: 'Kiln', kind: 'podcast' } },
-    ]);
+    const { reader, db, feeds } = setup();
+    feeds([{ id: 'p1', data: { url: 'https://kiln.test/rss', title: 'Kiln', kind: 'podcast' } }]);
     expect(reader.kindWrite('p1', false)).toEqual({
       path: 'users/u1/feeds/p1',
-      data: { kind: 'CLEAR', updatedAt: 'SERVER_TIME' },
+      data: { kind: DELETED, updatedAt: aServerTime },
     });
     expect(reader.podcastFeeds()).toEqual([]);
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
 
   it('refuses feeds past the cap', () => {
-    const { reader, api } = setup();
-    api.push(
+    const { reader, feeds } = setup();
+    feeds(
       Array.from({ length: FEED_CAP - 1 }, (_, i) => ({
         id: `f${i}`,
         data: { url: `https://x.test/${i}`, title: `${i}`, folders: [] },
@@ -187,28 +208,28 @@ describe('ReaderService (#159)', () => {
   });
 
   it('adds one feed by its link, moves it, and removes it', () => {
-    const { reader, api } = setup();
-    api.push([]);
+    const { reader, db, feeds } = setup();
+    feeds([]);
     expect(reader.addFeed('ftp://nope')).toBeUndefined();
     const id = reader.addFeed(' https://dice.example/feed#x ', 'Games');
     expect(id).toBe(feedId('https://dice.example/feed'));
-    expect(api.set.mock.lastCall![2]).toMatchObject({
+    expect(db.set.mock.lastCall![1]).toMatchObject({
       url: 'https://dice.example/feed',
       title: 'dice.example',
       folders: ['Games'],
     });
     // Known already: into the folder, not a second feed.
     expect(reader.addFeed('https://dice.example/feed', 'Design')).toBe(id);
-    expect(api.set).toHaveBeenCalledTimes(2);
-    expect(api.set.mock.lastCall![2]).toEqual({
+    expect(db.set).toHaveBeenCalledTimes(2);
+    expect(db.set.mock.lastCall![1]).toEqual({
       folders: ['Games', 'Design'],
-      updatedAt: 'SERVER_TIME',
+      updatedAt: aServerTime,
     });
     reader.setFolders(id!, [' Art ', 'Art', '']);
-    expect(api.set.mock.lastCall![2]).toEqual({ folders: ['Art'], updatedAt: 'SERVER_TIME' });
+    expect(db.set.mock.lastCall![1]).toEqual({ folders: ['Art'], updatedAt: aServerTime });
     expect(reader.folderNames()).toEqual(['Art']);
     reader.removeFeed(id!);
-    expect(api.remove).toHaveBeenCalledWith({}, `users/u1/feeds/${id}`);
+    expect(db.delete).toHaveBeenCalledWith(`users/u1/feeds/${id}`);
     expect(reader.feeds()).toEqual([]);
   });
 
@@ -227,31 +248,31 @@ describe('ReaderService (#159)', () => {
   });
 
   it('keeps a special name from a folder when following, moving or importing (#185)', () => {
-    const { reader, api } = setup();
-    api.push([]);
+    const { reader, db, feeds } = setup();
+    feeds([]);
     const id = reader.addFeed('https://dice.example/feed', ' All ');
-    expect(api.set.mock.lastCall![2]).toMatchObject({ folders: ['All (folder)'] });
+    expect(db.set.mock.lastCall![1]).toMatchObject({ folders: ['All (folder)'] });
     // Known already: the renamed folder is the one it is in.
     reader.addFeed('https://dice.example/feed', 'all');
-    expect(api.set.mock.lastCall![2]).toMatchObject({ folders: ['All (folder)', 'all (folder)'] });
+    expect(db.set.mock.lastCall![1]).toMatchObject({ folders: ['All (folder)', 'all (folder)'] });
     // Renamed, then once: the name already kept is not a second folder.
     reader.setFolders(id!, [' Podcasts', 'Games', 'Podcasts (folder)']);
-    expect(api.set.mock.lastCall![2]).toEqual({
+    expect(db.set.mock.lastCall![1]).toEqual({
       folders: ['Podcasts (folder)', 'Games'],
-      updatedAt: 'SERVER_TIME',
+      updatedAt: aServerTime,
     });
     expect(reader.folderNames()).toEqual(['Games', 'Podcasts (folder)']);
     // An outline named Saved: the feed is kept, in Saved (folder).
     const opml = OPML.replace('"Design"', '"Saved"');
     expect(reader.importOpml(opml)).toEqual({ added: 1, known: 1, elsewhere: 0, refused: 0 });
     const kottke = feedId('https://kottke.org/main/index.xml');
-    expect(api.set.mock.calls.find((c) => c[1] === `users/u1/feeds/${kottke}`)![2]).toMatchObject({
+    expect(db.set.mock.calls.find((c) => c[0] === `users/u1/feeds/${kottke}`)![1]).toMatchObject({
       folders: ['Saved (folder)', 'Games'],
     });
     // Again: known, and no folder to add, so nothing is written.
-    const writes = api.set.mock.calls.length;
+    const writes = db.set.mock.calls.length;
     expect(reader.importOpml(opml)).toEqual({ added: 0, known: 2, elsewhere: 0, refused: 0 });
-    expect(api.set).toHaveBeenCalledTimes(writes);
+    expect(db.set).toHaveBeenCalledTimes(writes);
     expect(reader.folderNames()).toEqual(['Games', 'Podcasts (folder)', 'Saved (folder)']);
   });
 
@@ -338,8 +359,8 @@ describe('ReaderService (#159)', () => {
   });
 
   it('follows a discovered feed under its own name; a known one keeps its name (#174)', () => {
-    const { reader, api } = setup();
-    api.push([
+    const { reader, db, feeds } = setup();
+    feeds([
       {
         id: feedId('https://site.test/games.atom'),
         data: { url: 'https://site.test/games.atom', title: 'Games', folders: [] },
@@ -347,7 +368,7 @@ describe('ReaderService (#159)', () => {
     ]);
     const id = reader.addFeed('https://site.test/posts.xml', 'Design', ' Posts  and notes ');
     expect(id).toBe(feedId('https://site.test/posts.xml'));
-    expect(api.set.mock.lastCall![2]).toMatchObject({
+    expect(db.set.mock.lastCall![1]).toMatchObject({
       url: 'https://site.test/posts.xml',
       title: 'Posts and notes',
       folders: ['Design'],
@@ -355,34 +376,34 @@ describe('ReaderService (#159)', () => {
     expect(reader.followed('https://site.test/games.atom')?.title).toBe('Games');
     expect(reader.followed('https://site.test/nope.xml')).toBeUndefined();
     reader.addFeed('https://site.test/games.atom', 'Tabletop', 'Dice');
-    expect(api.set.mock.lastCall![2]).toEqual({ folders: ['Tabletop'], updatedAt: 'SERVER_TIME' });
+    expect(db.set.mock.lastCall![1]).toEqual({ folders: ['Tabletop'], updatedAt: aServerTime });
     expect(reader.followed('https://site.test/games.atom')?.title).toBe('Games');
   });
 
   it('asks for a given-up feed again by clearing its errors and making it due', () => {
-    const { reader, api } = setup();
-    api.push([{ id: 'a', data: { url: 'https://a.test/f', title: 'A', folders: [], dead: true } }]);
+    const { reader, db, feeds } = setup();
+    feeds([{ id: 'a', data: { url: 'https://a.test/f', title: 'A', folders: [], dead: true } }]);
     reader.retry('a');
     expect(reader.feeds()[0].dead).toBe(false);
-    expect(api.set.mock.lastCall!.slice(1)).toEqual([
+    expect(db.set.mock.lastCall).toEqual([
       'users/u1/feeds/a',
       {
-        dead: 'CLEAR',
-        error: 'CLEAR',
+        dead: DELETED,
+        error: DELETED,
         errorCount: 0,
-        nextFetchAt: 'SERVER_TIME',
-        updatedAt: 'SERVER_TIME',
+        nextFetchAt: aServerTime,
+        updatedAt: aServerTime,
       },
-      true,
+      { merge: true },
     ]);
   });
 
   it('writes nothing before the feeds are read, so nothing known is written over', () => {
-    const { reader, api } = setup();
+    const { reader, db, feeds } = setup();
     expect(reader.importOpml(OPML)).toBeUndefined();
     expect(reader.addFeed('https://dice.example/feed')).toBeUndefined();
-    expect(api.set).not.toHaveBeenCalled();
-    api.push([]);
+    expect(db.set).not.toHaveBeenCalled();
+    feeds([]);
     expect(reader.importOpml(OPML)?.added).toBe(2);
   });
 
@@ -512,16 +533,16 @@ describe('ReaderService (#159)', () => {
   });
 
   it('follows a show for Podcasts with its kind and queue switch; the Reader’s follow sets neither (#245)', () => {
-    const { reader, api } = setup();
-    api.push([]);
+    const { reader, db, feeds } = setup();
+    feeds([]);
     const article = reader.addFeed('https://blog.example/feed', 'Design');
-    expect(api.set.mock.lastCall![2]).not.toHaveProperty('kind');
-    expect(api.set.mock.lastCall![2]).not.toHaveProperty('autoQueue');
+    expect(db.set.mock.lastCall![1]).not.toHaveProperty('kind');
+    expect(db.set.mock.lastCall![1]).not.toHaveProperty('autoQueue');
     const show = reader.addFeed('https://pod.example/rss', 'Making', 'Kiln talk', {
       podcast: true,
     });
-    expect(api.set.mock.lastCall![1]).toBe(`users/u1/feeds/${show}`);
-    expect(api.set.mock.lastCall![2]).toMatchObject({
+    expect(db.set.mock.lastCall![0]).toBe(`users/u1/feeds/${show}`);
+    expect(db.set.mock.lastCall![1]).toMatchObject({
       url: 'https://pod.example/rss',
       title: 'Kiln talk',
       folders: ['Making'],
@@ -532,7 +553,7 @@ describe('ReaderService (#159)', () => {
       podcast: true,
       autoQueue: true,
     });
-    expect(api.set.mock.lastCall![2]).toMatchObject({ kind: 'podcast', autoQueue: true });
+    expect(db.set.mock.lastCall![1]).toMatchObject({ kind: 'podcast', autoQueue: true });
     // The Reader's folders are its own feeds'; the shows are apart, by name.
     expect(reader.folderNames()).toEqual(['Design']);
     expect(reader.podcastFeeds().map((f) => f.title)).toEqual(['Kiln talk', 'Queued']);
@@ -542,27 +563,26 @@ describe('ReaderService (#159)', () => {
   });
 
   it('moves a feed to Podcasts and back to the Reader, through the cache (#245)', () => {
-    const { reader, api } = setup();
-    api.push([{ id: 'a', data: { url: 'https://a.test/f', title: 'Alpha', folders: ['Games'] } }]);
+    const { reader, db, feeds } = setup();
+    feeds([{ id: 'a', data: { url: 'https://a.test/f', title: 'Alpha', folders: ['Games'] } }]);
     reader.setPodcast('a', true);
-    expect(api.set.mock.lastCall).toEqual([
-      {},
+    expect(db.set.mock.lastCall).toEqual([
       'users/u1/feeds/a',
-      { kind: 'podcast', updatedAt: 'SERVER_TIME' },
-      true,
+      { kind: 'podcast', updatedAt: aServerTime },
+      { merge: true },
     ]);
     expect(reader.isPodcast('a')).toBe(true);
     expect(reader.folders()).toEqual([]);
     reader.setPodcast('a', false);
-    expect(api.set.mock.lastCall![2]).toEqual({ kind: 'CLEAR', updatedAt: 'SERVER_TIME' });
+    expect(db.set.mock.lastCall![1]).toEqual({ kind: DELETED, updatedAt: aServerTime });
     expect(reader.feeds()[0]).not.toHaveProperty('kind');
     expect(reader.folderNames()).toEqual(['Games']);
   });
 
   it('reads a feed’s artwork, web links only, and writes a show’s queue switch (#246)', () => {
-    const { reader, api } = setup();
+    const { reader, db, feeds } = setup();
     const at = { toMillis: () => 1700 };
-    api.push([
+    feeds([
       {
         id: 'p',
         data: {
@@ -582,43 +602,42 @@ describe('ReaderService (#159)', () => {
     expect(reader.feeds()[0]).toMatchObject({ image: 'https://p.test/show.jpg', lastItemAt: 1700 });
     expect(reader.feeds()[1]).not.toHaveProperty('image');
     reader.setAutoQueue('p', true);
-    expect(api.set.mock.lastCall).toEqual([
-      {},
+    expect(db.set.mock.lastCall).toEqual([
       'users/u1/feeds/p',
-      { autoQueue: true, updatedAt: 'SERVER_TIME' },
-      true,
+      { autoQueue: true, updatedAt: aServerTime },
+      { merge: true },
     ]);
     expect(reader.feeds()[0].autoQueue).toBe(true);
   });
 
   it('listens for Podcasts while the Reader is off (#245)', () => {
-    const { api, modules } = setup();
+    const { modules, db } = setup();
     modules.set('reader', false);
     modules.set('podcasts', true);
     TestBed.tick();
-    expect(api.listen).toHaveBeenCalledTimes(1);
+    expect(db.listenDocs).toHaveBeenCalledTimes(1);
     modules.set('podcasts', false);
     TestBed.tick();
     modules.set('podcasts', true);
     TestBed.tick();
-    expect(api.listen).toHaveBeenCalledTimes(2);
+    expect(db.listenDocs).toHaveBeenCalledTimes(2);
   });
 
   it('listens to nothing while the module is off', () => {
-    const { api, modules } = setup();
-    expect(api.listen).toHaveBeenCalledTimes(1);
+    const { modules, db } = setup();
+    expect(db.listenDocs).toHaveBeenCalledTimes(1);
     modules.set('reader', false);
     TestBed.tick();
-    expect(api.listen).toHaveBeenCalledTimes(1);
+    expect(db.listenDocs).toHaveBeenCalledTimes(1);
   });
 
   it('writes nothing while signed out', () => {
-    const { reader, api, user } = setup();
+    const { reader, user, db } = setup();
     user.set(null);
     TestBed.tick();
     expect(reader.addFeed('https://dice.example/feed')).toBeUndefined();
     expect(reader.importOpml(OPML)).toBeUndefined();
-    expect(api.set).not.toHaveBeenCalled();
+    expect(db.set).not.toHaveBeenCalled();
   });
 });
 
@@ -637,10 +656,10 @@ describe('ReaderService.importFeedly (#176)', () => {
 
   it('sends the saves in batches of a hundred, saying how far it is, then what came of it', async () => {
     const save = vi.fn((url: string) => `att-${url}`);
-    const { reader, api } = setup({ save });
-    api.push([]);
+    const { reader, api, db, feeds } = setup({ save });
+    feeds([]);
     reader.importOpml(OPML);
-    api.set.mockClear();
+    db.set.mockClear();
     api.knownLinks.add('https://a.test/2');
     const lines: string[] = [];
     const entries = Array.from({ length: 230 }, (_, i) =>
@@ -669,17 +688,17 @@ describe('ReaderService.importFeedly (#176)', () => {
     // The newest fifty added, into the reading queue and tied to their articles.
     expect(save).toHaveBeenCalledTimes(SAVES_QUEUED);
     expect(save.mock.calls[0][0]).toBe('https://a.test/230');
-    expect(api.set).toHaveBeenCalledTimes(SAVES_QUEUED);
-    expect(api.set.mock.calls[0].slice(1)).toEqual([
-      'users/u1/feedItems/i-https://a.test/230',
-      { attachmentId: 'att-https://a.test/230', updatedAt: 'SERVER_TIME' },
-      true,
+    expect(db.set).toHaveBeenCalledTimes(SAVES_QUEUED);
+    expect(db.set.mock.calls[0]).toEqual([
+      'users/u1/feedItems/i-https-a-test-230',
+      { attachmentId: 'att-https://a.test/230', updatedAt: aServerTime },
+      { merge: true },
     ]);
   });
 
   it('stops at the day’s cap with the server’s words, keeping what came', async () => {
-    const { reader, api } = setup({ save: () => 'a' });
-    api.push([]);
+    const { reader, api, feeds } = setup({ save: () => 'a' });
+    feeds([]);
     api.importFeedlySaves.mockRejectedValueOnce(
       new Error(
         'Today’s 5000 imported articles are used up; import the same file tomorrow for the rest. [429]',
@@ -692,17 +711,17 @@ describe('ReaderService.importFeedly (#176)', () => {
   });
 
   it('waits for the feeds to be read when the file comes first, rather than refuse', async () => {
-    const { reader, api } = setup({ save: () => 'a' });
+    const { reader, feeds } = setup({ save: () => 'a' });
     const said = reader.importFeedly(file([entry(1)]), () => undefined);
     TestBed.tick();
-    api.push([]);
+    feeds([]);
     TestBed.tick();
     expect(await said).toMatch(/^Imported 1 saved article \(0 already here\)/);
   });
 
   it('says how many files were too large, after what came of the rest (review on #199)', async () => {
-    const { reader, api } = setup({ save: () => 'a' });
-    api.push([]);
+    const { reader, feeds } = setup({ save: () => 'a' });
+    feeds([]);
     const json = JSON.stringify([entry(1)]);
     const zip = await zipOf({ 'saved.json': json, 'a.json': json, 'b.json': json }, false, {
       'a.json': 65 * 1024 * 1024,
@@ -714,8 +733,8 @@ describe('ReaderService.importFeedly (#176)', () => {
   });
 
   it('says so when a file holds nothing it can use', async () => {
-    const { reader, api } = setup();
-    api.push([]);
+    const { reader, api, feeds } = setup();
+    feeds([]);
     const empty = Object.assign(new Blob(['{"id":"u1"}']), { name: 'profile.json' });
     expect(await reader.importFeedly(empty, () => undefined)).toMatch(
       /^No feeds or saved articles/,
@@ -729,8 +748,8 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
   const newId = feedId(NEW);
 
   it('follows the new address with the old one’s name, folders, kind and queue switch, then removes the old, in one batch', () => {
-    const { reader, api } = setup();
-    api.push([
+    const { reader, db, feeds } = setup();
+    feeds([
       {
         id: 'old',
         data: {
@@ -746,16 +765,18 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
       },
     ]);
     expect(reader.feeds()[0]).toMatchObject({ errorCount: 12, nextFetchAt: 5 });
+    // Not heard back yet: what shows is the service's own list.
+    db.commit.mockImplementationOnce(() => new Promise(() => undefined));
     const out = reader.switchFeed('old', { url: NEW, title: 'Live Laugh Blog' });
     expect(out).toEqual({ id: newId, title: 'Live, laugh (mine)', known: false });
     // A second tap finds it done, and says so (review on #275).
     expect(reader.switchFeed('old', { url: NEW, title: 'Live Laugh Blog' })).toBe(
       'That feed has been switched or removed already.',
     );
-    expect(api.set).not.toHaveBeenCalled();
-    expect(api.remove).not.toHaveBeenCalled();
-    expect(api.batch).toHaveBeenCalledTimes(1);
-    expect(api.batch.mock.calls[0][1]).toEqual([
+    expect(db.set).not.toHaveBeenCalled();
+    expect(db.delete).not.toHaveBeenCalled();
+    expect(db.commit).toHaveBeenCalledTimes(1);
+    expect(db.commit.mock.calls[0][0]).toEqual([
       {
         path: `users/u1/feeds/${newId}`,
         data: {
@@ -764,13 +785,13 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
           folders: ['Friends', 'Daily'],
           kind: 'podcast',
           autoQueue: true,
-          addedAt: 'SERVER_TIME',
-          updatedAt: 'SERVER_TIME',
-          nextFetchAt: 'SERVER_TIME',
+          addedAt: aServerTime,
+          updatedAt: aServerTime,
+          nextFetchAt: aServerTime,
         },
         merge: false,
       },
-      { path: 'users/u1/feeds/old', remove: true },
+      { path: 'users/u1/feeds/old', delete: true },
     ]);
     // Shown at once: the old gone, the new in its folders.
     expect(reader.feeds().map((f) => f.id)).toEqual([newId]);
@@ -778,8 +799,8 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
   });
 
   it('takes the found feed’s own name when the old one was named only by its host, and sets no kind for a Reader feed', () => {
-    const { reader, api } = setup();
-    api.push([
+    const { reader, db, feeds } = setup();
+    feeds([
       {
         id: 'old',
         data: { url: 'https://livelaugh.blog/feed', title: 'livelaugh.blog', folders: [] },
@@ -788,15 +809,19 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
     expect(reader.switchFeed('old', { url: NEW, title: '  Live Laugh  Blog ' })).toMatchObject({
       title: 'Live Laugh Blog',
     });
-    const created = (api.batch.mock.calls[0][1][0] as { data: Record<string, unknown> }).data;
+    const created = db.writes[0].data!;
+    expect(db.writes.map((w) => [w.op, w.path, w.merge, w.batch])).toEqual([
+      ['set', `users/u1/feeds/${newId}`, false, 0],
+      ['delete', 'users/u1/feeds/old', undefined, 0],
+    ]);
     expect(created['title']).toBe('Live Laugh Blog');
     expect(created).not.toHaveProperty('kind');
     expect(created).not.toHaveProperty('autoQueue');
   });
 
   it('joins an address already followed instead, its name kept, the old one’s folders added', () => {
-    const { reader, api } = setup();
-    api.push([
+    const { reader, db, feeds } = setup();
+    feeds([
       {
         id: 'old',
         data: { url: 'https://livelaugh.blog/feed', title: 'Old', folders: ['Friends'] },
@@ -808,20 +833,28 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
       title: 'Live Laugh Blog',
       known: true,
     });
-    expect(api.batch.mock.calls[0][1]).toEqual([
+    // One batch: the merge and the removal together.
+    expect(db.writes).toEqual([
       {
+        op: 'set',
         path: `users/u1/feeds/${newId}`,
-        data: { folders: ['Daily', 'Friends'], updatedAt: 'SERVER_TIME' },
+        data: { folders: ['Daily', 'Friends'], updatedAt: aServerTime },
         merge: true,
+        batch: 0,
       },
-      { path: 'users/u1/feeds/old', remove: true },
+      { op: 'delete', path: 'users/u1/feeds/old', batch: 0 },
     ]);
+    expect(db.server.has('users/u1/feeds/old')).toBe(false);
+    expect(db.server.get(`users/u1/feeds/${newId}`)).toMatchObject({
+      title: 'Live Laugh Blog',
+      folders: ['Daily', 'Friends'],
+    });
   });
 
   it('refuses its own address, one followed in the other module, and anything not a link', () => {
-    const { reader, api } = setup();
+    const { reader, db, feeds } = setup();
     const own = feedId('https://livelaugh.blog/feed');
-    api.push([
+    feeds([
       { id: own, data: { url: 'https://livelaugh.blog/feed', title: 'Old', folders: [] } },
       { id: newId, data: { url: NEW, title: 'Show', folders: [], kind: 'podcast' } },
     ]);
@@ -834,21 +867,21 @@ describe('ReaderService.switchFeed: a feed to its new address (2026-11-15)', () 
     expect(reader.switchFeed(own, { url: 'javascript:alert(1)', title: 'x' })).toBe(
       'That is not a link.',
     );
-    expect(api.batch).not.toHaveBeenCalled();
+    expect(db.commit).not.toHaveBeenCalled();
     expect(reader.feeds()).toHaveLength(2);
   });
 
   it('renames a feed through the cache, and keeps the name for a blank one', () => {
-    const { reader, api } = setup();
-    api.push([{ id: 'a', data: { url: 'https://a.test/f', title: 'A', folders: [] } }]);
+    const { reader, db, feeds } = setup();
+    feeds([{ id: 'a', data: { url: 'https://a.test/f', title: 'A', folders: [] } }]);
     expect(reader.setTitle('a', '  My   blog ')).toBe('My blog');
-    expect(api.set.mock.lastCall!.slice(1)).toEqual([
+    expect(db.set.mock.lastCall).toEqual([
       'users/u1/feeds/a',
-      { title: 'My blog', updatedAt: 'SERVER_TIME' },
-      true,
+      { title: 'My blog', updatedAt: aServerTime },
+      { merge: true },
     ]);
     expect(reader.feeds()[0].title).toBe('My blog');
     expect(reader.setTitle('a', '   ')).toBeUndefined();
-    expect(api.set).toHaveBeenCalledTimes(1);
+    expect(db.set).toHaveBeenCalledTimes(1);
   });
 });

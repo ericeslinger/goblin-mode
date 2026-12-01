@@ -1,11 +1,10 @@
-import { reminderDoc } from '../testing/fakes';
+import { reminderDoc, serveFeeds } from '../testing/fakes';
 import { RightNowPanel } from './right-now-panel';
 import { TestBed } from '@angular/core/testing';
 import { ModulesService } from '../modules/modules.service';
 import { PodcastsSeen } from '../podcasts/podcasts-seen';
 import { ITEMS_API } from '../reader/items.service';
-import { READER_API } from '../reader/reader.service';
-import type { FakeItemsApi, FakeModules, FakeReaderApi, FakeSettingsApi } from '../testing/fakes';
+import type { FakeItemsApi, FakeModules, FakeSettingsApi } from '../testing/fakes';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { HOUR, NOW, buttonNamed, renderWithReminders } from '../testing/reminders';
 
@@ -75,10 +74,9 @@ describe('RightNowPanel', () => {
 
   it('says what is new in one quiet line under the reminders (#288), each part to its module', async () => {
     localStorage.clear();
-    const { el, fixture, push } = await renderWithReminders(RightNowPanel);
+    const { el, fixture, push, db } = await renderWithReminders(RightNowPanel);
     await push([reminderDoc('a', { text: 'call the bank', dueAt: NOW - HOUR })]);
     const modules = TestBed.inject(ModulesService) as unknown as FakeModules;
-    const feeds = TestBed.inject(READER_API) as unknown as FakeReaderApi;
     const settings = TestBed.inject(SETTINGS_API) as unknown as FakeSettingsApi;
     const items = TestBed.inject(ITEMS_API) as unknown as FakeItemsApi;
     const item = (id: string, feedId: string, hoursAgo: number, more = {}) => ({
@@ -109,7 +107,7 @@ describe('RightNowPanel', () => {
     modules.set('reader', true);
     modules.set('podcasts', true);
     await fixture.whenStable();
-    feeds.push([
+    serveFeeds(db, [
       { id: 'a', data: { url: 'https://a.test/f', title: 'a', folders: ['Design'] } },
       { id: 'b', data: { url: 'https://b.test/f', title: 'b', folders: ['Games'] } },
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },

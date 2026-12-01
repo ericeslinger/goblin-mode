@@ -14,7 +14,11 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  aServerTime,
+  serveFeeds,
 } from '../testing/fakes';
+import { DELETED, FakeDb, provideFakeDb } from '../testing/fake-db';
+import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { QUEUE_MAX } from '@mossgoblin/schema';
 import {
@@ -68,7 +72,9 @@ function memoryStorage(): Storage {
 
 function setup(session: Storage | null = memoryStorage(), local: Storage | null = memoryStorage()) {
   const api = new FakeItemsApi();
-  const feeds = new FakeReaderApi();
+  // Held: the feeds are heard when a spec serves them.
+  const db = new FakeDb({ held: true });
+  const feeds = (docs: DocData[]) => serveFeeds(db, docs);
   const modules = new FakeModules();
   modules.set('reader', true);
   const notes = new FakeNotes();
@@ -81,7 +87,8 @@ function setup(session: Storage | null = memoryStorage(), local: Storage | null 
       { provide: ITEMS_API, useValue: api },
       { provide: NotesService, useValue: notes },
       { provide: ReadingService, useValue: reading },
-      { provide: READER_API, useValue: feeds },
+      ...provideFakeDb(db),
+      { provide: READER_API, useValue: new FakeReaderApi() },
       { provide: SETTINGS_API, useValue: settings },
       { provide: ModulesService, useValue: modules },
       { provide: AuthService, useValue: { user } },
@@ -92,7 +99,7 @@ function setup(session: Storage | null = memoryStorage(), local: Storage | null 
   });
   const items = TestBed.inject(ItemsService);
   TestBed.tick();
-  feeds.push([
+  feeds([
     { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: ['Design'] } },
     { id: 'f2', data: { url: 'https://b.test/f', title: 'Dice', folders: ['Games', 'Design'] } },
     { id: 'f3', data: { url: 'https://c.test/f', title: 'Loose', folders: [] } },
@@ -167,7 +174,7 @@ describe('ItemsService (#162)', () => {
 
   it('keeps a show in Podcasts out of every shelf, count and line of the Reader’s (#245)', () => {
     const { items, api, feeds } = setup();
-    feeds.push([
+    feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: ['Design'] } },
       {
         id: 'p1',
@@ -217,7 +224,7 @@ describe('ItemsService (#162)', () => {
       id,
       data: { url: `https://${id}.test/f`, title: id, folders: [], kind: 'podcast' },
     });
-    feeds.push([pod('p1'), pod('p2')]);
+    feeds([pod('p1'), pod('p2')]);
     TestBed.tick();
     expect(api.listenFeed.mock.calls.map((c) => c[2])).toEqual(['p1', 'p2']);
     expect(api.listenFeed.mock.calls[0][1]).toBe('users/u1/feedItems');
@@ -225,13 +232,10 @@ describe('ItemsService (#162)', () => {
     api.pushFeed('p1', [item('old', 'p1', 900, { read: true })]);
     expect(items.episodes().map((e) => e.id)).toEqual(['old']);
     // The same list again starts nothing; a show moved to the Reader is let go.
-    feeds.push([pod('p1'), pod('p2')]);
+    feeds([pod('p1'), pod('p2')]);
     TestBed.tick();
     expect(api.listenFeed).toHaveBeenCalledTimes(2);
-    feeds.push([
-      pod('p1'),
-      { id: 'p2', data: { url: 'https://p2.test/f', title: 'p2', folders: [] } },
-    ]);
+    feeds([pod('p1'), { id: 'p2', data: { url: 'https://p2.test/f', title: 'p2', folders: [] } }]);
     TestBed.tick();
     expect(api.stopFeed).toHaveBeenCalledWith('p2');
     expect(api.listenFeed).toHaveBeenCalledTimes(2);
@@ -244,7 +248,7 @@ describe('ItemsService (#162)', () => {
 
   it('marks an episode heard, or new again, and leaves its notes read as they are (#245)', () => {
     const { items, api, feeds } = setup();
-    feeds.push([
+    feeds([
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
     ]);
     TestBed.tick();
@@ -267,7 +271,7 @@ describe('ItemsService (#162)', () => {
 
   it('loads a show’s older episodes on demand, a page at a time, and marks many heard (#246)', async () => {
     const { items, api, feeds } = setup();
-    feeds.push([
+    feeds([
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
     ]);
     TestBed.tick();
@@ -311,7 +315,7 @@ describe('ItemsService (#162)', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect(await items.loadOlder('p1')).toMatch(/Could not load older episodes/);
     // The show moved to the Reader: its older pages go.
-    feeds.push([{ id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [] } }]);
+    feeds([{ id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [] } }]);
     TestBed.tick();
     expect(items.olderEpisodes('p1')).toEqual([]);
   });
@@ -712,7 +716,7 @@ describe('the listening queue (#249)', () => {
 
   function queueSetup() {
     const s = setup();
-    s.feeds.push([
+    s.feeds([
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: [] } },
     ]);
@@ -748,7 +752,7 @@ describe('the listening queue (#249)', () => {
 
   it('moves a show to the Reader with its episodes off the queue, in one batch (#251)', () => {
     const { items, api, feeds } = queueSetup();
-    feeds.push([
+    feeds([
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
       { id: 'p2', data: { url: 'https://q.test/f', title: 'Other', folders: [], kind: 'podcast' } },
     ]);
@@ -760,8 +764,9 @@ describe('the listening queue (#249)', () => {
     ]);
     expect(items.moveToReader('p1')).toBe(2);
     expect(api.setMany).toHaveBeenCalledTimes(1);
+    // The show's write is ReaderService's, with DB's sentinels (#349, fifth change).
     expect(api.setMany.mock.calls[0][1]).toEqual([
-      { path: 'users/u1/feeds/p1', data: { kind: 'CLEAR', updatedAt: 'SERVER_TIME' } },
+      { path: 'users/u1/feeds/p1', data: { kind: DELETED, updatedAt: aServerTime } },
       { path: 'users/u1/feedItems/a', data: { queue: 'CLEAR', updatedAt: 'SERVER_TIME' } },
       { path: 'users/u1/feedItems/b', data: { queue: 'CLEAR', updatedAt: 'SERVER_TIME' } },
     ]);
@@ -770,7 +775,7 @@ describe('the listening queue (#249)', () => {
     expect(items.moveToReader('p2')).toBe(1);
     expect(items.moveToReader('p2')).toBe(0);
     expect(api.setMany.mock.calls.at(-1)![1]).toEqual([
-      { path: 'users/u1/feeds/p2', data: { kind: 'CLEAR', updatedAt: 'SERVER_TIME' } },
+      { path: 'users/u1/feeds/p2', data: { kind: DELETED, updatedAt: aServerTime } },
     ]);
   });
 
@@ -778,7 +783,7 @@ describe('the listening queue (#249)', () => {
     const { items, api, feeds } = queueSetup();
     api.pushQueue([episode('a', { queue: 1000 }), item('gone', 'p9', 1, { ...audio, queue: 500 })]);
     expect(items.queue().map((i) => i.id)).toEqual(['a']);
-    feeds.push([]);
+    feeds([]);
     TestBed.tick();
     expect(items.queue()).toEqual([]);
     expect(items.find('gone')).toBeUndefined();
@@ -941,7 +946,7 @@ describe('each module’s own shelves (#248)', () => {
 
   function stampSetup(local: Storage | null = memoryStorage()) {
     const s = setup(memoryStorage(), local);
-    s.feeds.push([
+    s.feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: ['Design'] } },
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
     ]);
@@ -1035,7 +1040,7 @@ describe('each module’s own shelves (#248)', () => {
     api.push('unread:reader', [item('a', 'f1', 1, { podcast: false })]);
     api.push('unread:podcasts', [item('e', 'p1', 2, { ...audio, podcast: true })]);
     // Moved to the Reader: still stamped Podcasts' until the trigger runs.
-    feeds.push([
+    feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: ['Design'] } },
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [] } },
     ]);
@@ -1044,7 +1049,7 @@ describe('each module’s own shelves (#248)', () => {
     expect(items.episodes()).toEqual([]);
     // An episode in the Reader's own (the device ahead of the stamp) is
     // still kept off the Reader while its feed is a show.
-    feeds.push([
+    feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Design blog', folders: ['Design'] } },
       { id: 'p1', data: { url: 'https://p.test/f', title: 'Pod', folders: [], kind: 'podcast' } },
     ]);

@@ -19,7 +19,10 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  serveFeeds,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API } from './downloads.service';
 import { ITEMS_API, ItemsService } from './items.service';
@@ -171,7 +174,9 @@ describe('ReaderPanes (#289)', () => {
 
   async function panes(url: string) {
     const api = new FakeItemsApi();
-    const feeds = new FakeReaderApi();
+    // Held: the feeds are heard when a spec serves them.
+    const db = new FakeDb({ held: true });
+    const feeds = (docs: DocData[]) => serveFeeds(db, docs);
     const settings = new FakeSettingsApi();
     const modules = new FakeModules();
     modules.set('reader', true);
@@ -182,7 +187,8 @@ describe('ReaderPanes (#289)', () => {
         { provide: ITEMS_API, useValue: api },
         { provide: NotesService, useValue: new FakeNotes() },
         { provide: ReadingService, useValue: { save: vi.fn() } },
-        { provide: READER_API, useValue: feeds },
+        ...provideFakeDb(db),
+        { provide: READER_API, useValue: new FakeReaderApi() },
         { provide: SETTINGS_API, useValue: settings },
         { provide: ModulesService, useValue: modules },
         { provide: DOWNLOADS_API, useValue: new FakeDownloadsApi() },
@@ -193,7 +199,7 @@ describe('ReaderPanes (#289)', () => {
     });
     TestBed.inject(ItemsService);
     TestBed.tick();
-    feeds.push([
+    feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } },
       { id: 'f2', data: { url: 'https://b.test/f', title: 'Dice', folders: ['Games'] } },
     ]);

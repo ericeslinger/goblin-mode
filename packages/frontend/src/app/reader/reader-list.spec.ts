@@ -17,7 +17,10 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  serveFeeds,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API } from './downloads.service';
 import { ITEMS_API, ItemsService } from './items.service';
@@ -67,7 +70,9 @@ function setup(readOnScroll: boolean, folder?: string, inputs: Record<string, un
     },
   );
   const api = new FakeItemsApi();
-  const feeds = new FakeReaderApi();
+  // Held: the feeds are heard when a spec serves them.
+  const db = new FakeDb({ held: true });
+  const feeds = (docs: DocData[]) => serveFeeds(db, docs);
   const settings = new FakeSettingsApi();
   const modules = new FakeModules();
   modules.set('reader', true);
@@ -79,7 +84,8 @@ function setup(readOnScroll: boolean, folder?: string, inputs: Record<string, un
       { provide: ITEMS_API, useValue: api },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: ReadingService, useValue: { save: vi.fn() } },
-      { provide: READER_API, useValue: feeds },
+      ...provideFakeDb(db),
+      { provide: READER_API, useValue: new FakeReaderApi() },
       { provide: SETTINGS_API, useValue: settings },
       { provide: ModulesService, useValue: modules },
       { provide: DOWNLOADS_API, useValue: new FakeDownloadsApi() },
@@ -93,7 +99,7 @@ function setup(readOnScroll: boolean, folder?: string, inputs: Record<string, un
   });
   const items = TestBed.inject(ItemsService);
   TestBed.tick();
-  feeds.push([{ id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } }]);
+  feeds([{ id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } }]);
   settings.push({ folderOrder: [], images: true, readOnScroll, updatedAt: 1 });
   api.push('unread', [item('a', 1), item('b', 2), item('c', 3)]);
   const fixture = TestBed.createComponent(ReaderList);
@@ -303,7 +309,7 @@ describe('ReaderList, under the Reader tabs (#220)', () => {
 
   it('lists no episode of a show in Podcasts, and has no Podcasts tab (#245)', () => {
     const { el, api, feeds, fixture } = setup(false);
-    feeds.push([
+    feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } },
       {
         id: 'p1',

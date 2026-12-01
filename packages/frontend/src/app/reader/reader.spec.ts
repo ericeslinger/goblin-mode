@@ -16,7 +16,9 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  serveFeeds,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API } from './downloads.service';
 import { ITEMS_API } from './items.service';
@@ -27,6 +29,7 @@ const NOW_MS = Date.parse('2026-11-07T12:00:00Z');
 
 function setup() {
   const feeds = new FakeReaderApi();
+  const db = new FakeDb({ held: true });
   const modules = new FakeModules();
   modules.set('reader', true);
   TestBed.configureTestingModule({
@@ -37,6 +40,7 @@ function setup() {
       { provide: ITEMS_API, useValue: new FakeItemsApi() },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: ReadingService, useValue: { save: vi.fn() } },
+      ...provideFakeDb(db),
       { provide: READER_API, useValue: feeds },
       { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
       { provide: ModulesService, useValue: modules },
@@ -47,7 +51,7 @@ function setup() {
   });
   const fixture = TestBed.createComponent(Reader);
   fixture.detectChanges();
-  feeds.push([
+  serveFeeds(db, [
     { id: 'f1', data: { url: 'https://a.test/f', title: 'Design notes', folders: ['Design'] } },
   ]);
   fixture.detectChanges();

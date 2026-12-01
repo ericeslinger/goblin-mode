@@ -16,7 +16,10 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  serveFeeds,
 } from '../testing/fakes';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API, DownloadsService, episodePath } from './downloads.service';
 import { ITEMS_API, ItemsService } from './items.service';
@@ -62,7 +65,9 @@ function memoryStorage(seed: Record<string, string> = {}): Storage {
 function setup(storage = memoryStorage()) {
   clock = NOW_MS;
   const api = new FakeItemsApi();
-  const feeds = new FakeReaderApi();
+  // Held: the feeds are heard when a spec serves them.
+  const db = new FakeDb({ held: true });
+  const feeds = (docs: DocData[]) => serveFeeds(db, docs);
   const modules = new FakeModules();
   modules.set('reader', true);
   const audio = new FakeAudio();
@@ -78,7 +83,8 @@ function setup(storage = memoryStorage()) {
       { provide: ITEMS_API, useValue: api },
       { provide: NotesService, useValue: new FakeNotes() },
       { provide: ReadingService, useValue: { save: vi.fn() } },
-      { provide: READER_API, useValue: feeds },
+      ...provideFakeDb(db),
+      { provide: READER_API, useValue: new FakeReaderApi() },
       { provide: SETTINGS_API, useValue: new FakeSettingsApi() },
       { provide: ModulesService, useValue: modules },
       { provide: AuthService, useValue: { user } },
@@ -91,7 +97,7 @@ function setup(storage = memoryStorage()) {
   const items = TestBed.inject(ItemsService);
   const player = TestBed.inject(PlayerService);
   TestBed.tick();
-  feeds.push([
+  feeds([
     {
       id: 'pod',
       data: { url: 'https://pod.test/f', title: 'Kiln hour', folders: [], kind: 'podcast' },
