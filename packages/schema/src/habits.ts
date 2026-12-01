@@ -12,7 +12,7 @@ import type { Habit, HabitEntry, HabitLog } from './model';
 import { zonedDay, zonedTime, zonedTimeOn } from './reminders';
 
 /** A time of day, "HH:MM" on a 24-hour clock. */
-const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /**
  * The Habits module's configuration, in `settings/modules`

@@ -52,6 +52,7 @@ async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: st
   // In the document before the editor renders, so autofocus can land.
   document.body.appendChild(harness.fixture.nativeElement);
   await harness.navigateByUrl(options.url ?? '/', Launch);
+  await harness.fixture.whenStable();
   const el = harness.routeNativeElement as HTMLElement;
   const fixture = { whenStable: () => harness.fixture.whenStable() };
   const go = async (url: string) => {

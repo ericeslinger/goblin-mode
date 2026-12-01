@@ -246,40 +246,54 @@
         </p>
       } @else if (flipped() && record(); as note) {
         <!-- A note put in Trash is left for a fresh one (#217). -->
-        <app-note-back class="back" [note]="note" (deleted)="newNote()" />
+        @defer (on immediate) {
+          <app-note-back class="back" [note]="note" (deleted)="newNote()" />
+        }
       } @else if (record(); as note) {
         @if (note.kind === 'concept') {
-          <app-concept-header
-            class="concept-header"
-            [hideFold]="giveRoom()"
-            [note]="note"
-            (becameProject)="addProjectSections()"
-          />
+          @defer (on immediate) {
+            <app-concept-header
+              class="concept-header"
+              [hideFold]="giveRoom()"
+              [note]="note"
+              (becameProject)="addProjectSections()"
+            />
+          }
         } @else if (note.kind === 'template') {
-          <app-template-header [note]="note" />
+          @defer (on immediate) {
+            <app-template-header [note]="note" />
+          }
         } @else if (note.kind === 'recipe' && modules.kitchen()) {
-          <app-recipe-header [note]="note" />
+          @defer (on immediate) {
+            <app-recipe-header [note]="note" />
+          }
         } @else if (note.kind === 'clipping') {
-          <app-clipping-header [note]="note" />
+          @defer (on immediate) {
+            <app-clipping-header [note]="note" />
+          }
         } @else if (note.kind === 'mealplan' && modules.kitchen()) {
           @if (!asText()) {
             <!-- The week is the screen (#288); its text is behind Edit as text. -->
-            <app-meal-plan-header
-              class="meal-plan-header"
-              [note]="note"
-              [body]="capture.current()"
-              (edited)="capture.replace($event)"
-              (editText)="setAsText(true)"
-            />
+            @defer (on immediate) {
+              <app-meal-plan-header
+                class="meal-plan-header"
+                [note]="note"
+                [body]="capture.current()"
+                (edited)="capture.replace($event)"
+                (editText)="setAsText(true)"
+              />
+            }
           }
         } @else if (note.kind === 'pantry' && modules.kitchen()) {
           @if (!asText()) {
-            <app-pantry-view
-              class="pantry-view"
-              [body]="capture.current()"
-              (edited)="capture.replace($event)"
-              (editText)="setAsText(true)"
-            />
+            @defer (on immediate) {
+              <app-pantry-view
+                class="pantry-view"
+                [body]="capture.current()"
+                (edited)="capture.replace($event)"
+                (editText)="setAsText(true)"
+              />
+            }
           }
         } @else if (note.kind === 'context') {
           <p class="note-status">
@@ -322,7 +336,13 @@
         </p>
       }
       @if (listable() && listMode() && !flipped()) {
-        <app-list-view class="list-view" [body]="capture.current()" (edited)="listChange($event)" />
+        @defer (on immediate) {
+          <app-list-view
+            class="list-view"
+            [body]="capture.current()"
+            (edited)="listChange($event)"
+          />
+        }
       }
       <app-note-editor
         class="editor"
@@ -348,7 +368,9 @@
            beside its text, the same parts in a column's order. After the
            note, so Tab goes from the text into it. -->
       <aside class="context" aria-label="Back of the note">
-        <app-note-back column [note]="note" (deleted)="newNote()" />
+        @defer (on immediate) {
+          <app-note-back column [note]="note" (deleted)="newNote()" />
+        }
       </aside>
     }
 

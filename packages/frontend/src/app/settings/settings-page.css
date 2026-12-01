@@ -1,0 +1,20 @@
+.muted {
+  color: var(--quiet);
+  font-size: 14px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.kitchen {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+.kitchen fieldset {
+  display: flex;
+  gap: var(--space-3);
+  border: var(--border) solid var(--rule);
+  border-radius: var(--radius-control);
+}

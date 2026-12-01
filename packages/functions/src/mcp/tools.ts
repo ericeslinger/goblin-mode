@@ -103,14 +103,13 @@ import {
   takesInstructions,
   type Takes,
   formsFound,
-  recordForm,
-  SEALED_FORMS,
   Habit,
   HabitLog,
   HABIT_ID,
   HABIT_NAME_MAX,
   HABIT_TIMES_MAX,
   HABIT_TEXT_MAX,
+  TIME_OF_DAY,
   type HabitAnswer,
   type HabitEntry,
   type HabitsConfig,
@@ -171,13 +170,11 @@ import { addLines, setItem } from './lines';
 import {
   type KeyFor,
   NoteCodec,
-  type NoteForms,
   NoteSnap,
   SEALED_LEFT_OUT,
   SEALED_TITLE,
   SealedAnswerError,
   sealFields,
-  shownTitle,
 } from './note-text';
 import { ToolError } from './tool-error';
 import { cutsOf, joined } from './verbatim';
@@ -245,28 +242,15 @@ const targetsOf = (body: string) => wikiLinkTargets(parseNote(body));
 const newId = () => autoId((bytes) => void randomFillSync(bytes));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /**
- * A note the run touched, as its activity entry names it. A sealed
- * note's title is not written out there in the clear (2026-11-12): the
- * entry says "Sealed note", and the app shows the note's own title.
- * Since 2026-11-13 a note is sealed here when any of its fields is
- * (`recordForm`), so a plain title beside a sealed body is not named.
+ * A note the run touched, as its activity entry names it. Notes are
+ * always sealed since 2026-11-15, so the entry says "Sealed note", and
+ * the app shows the note's own title.
  */
-const touched = (id: string, d: Data, forms: NoteForms): Touched => ({
-  id,
-  title: shownTitle(d['title'], recordForm(forms)),
-});
-/**
- * A note the run made, so putting the run back archives it (#211). Its
- * forms are the ones it was written in (sealed throughout, as every new
- * note is since 2026-11-15), so it is named as a sealed note.
- */
-const touchedNew = (id: string, d: Data, forms: NoteForms): Touched => ({
-  ...touched(id, d, forms),
-  made: true,
-});
-/** A note as a run's summary names it: a sealed note as "a sealed note" (`recordForm`). */
-const titleIn = (title: unknown, forms: NoteForms) =>
-  shownTitle(title, recordForm(forms), 'a sealed note');
+const touched = (id: string): Touched => ({ id, title: SEALED_TITLE });
+/** A note the run made, so putting the run back archives it (#211). */
+const touchedNew = (id: string): Touched => ({ ...touched(id), made: true });
+/** A note as a run's summary names it: always "a sealed note" since 2026-11-15. */
+const SEALED_NOTE = 'a sealed note';
 /**
  * A note whose fields the run changed, with the value each had before,
  * null where it was absent, so putting the run back restores them
@@ -657,9 +641,6 @@ interface HabitStreakView {
   readBack?: string;
 }
 
-/** A time of day, as a habit keeps it: "HH:MM", 24-hour. */
-const HABIT_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-
 /** A weekday's whole name, as the assistant says it. */
 const WEEKDAY_NAMES: Record<Weekday, string> = {
   Mon: 'Monday',
@@ -825,7 +806,7 @@ function habitWeekdayArg(
 
 /** A time of day for a habit; refused unless HH:MM. */
 function habitTime(time: string): string {
-  if (!HABIT_TIME.test(time)) throw new ToolError('time is HH:MM on a 24-hour clock, e.g. 11:00');
+  if (!TIME_OF_DAY.test(time)) throw new ToolError('time is HH:MM on a 24-hour clock, e.g. 11:00');
   return time;
 }
 
@@ -1010,7 +991,7 @@ export class NotesTools {
     const hash = 'body' in update ? await this.bodyHash(note, d['body']) : undefined;
     return {
       ...touchedFields(note.id, { ...note.stored(), body: d['body'] }, update, hash),
-      title: shownTitle(d['title'], recordForm(note.forms)),
+      title: SEALED_TITLE,
     };
   }
 
@@ -1334,9 +1315,8 @@ export class NotesTools {
     const id = newId();
     const batch = this.db.batch();
     // Born sealed, as every note is (2026-11-15).
-    const forms = SEALED_FORMS;
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
-    batch.set(...this.activity('create_note', 'Wrote a new note', [touchedNew(id, data, forms)]));
+    batch.set(...this.activity('create_note', 'Wrote a new note', [touchedNew(id)]));
     await batch.commit();
     return { id, title: data.title };
   }
@@ -1426,11 +1406,9 @@ export class NotesTools {
         await this.writeNote(tx, 'update', ref, { ...update, deletedAt: FieldValue.delete() });
         const title = String(kept['title'] ?? name);
         tx.set(
-          ...this.activity(
-            'create_concept',
-            `Brought back ${titleIn(title, had.forms)} from Trash`,
-            [touched(id, kept, had.forms)],
-          ),
+          ...this.activity('create_concept', `Brought back ${SEALED_NOTE} from Trash`, [
+            touched(id),
+          ]),
         );
         const type = (kept['conceptType'] as string | undefined) ?? 'other';
         return { id, title, type, broughtBack: true };
@@ -1438,13 +1416,12 @@ export class NotesTools {
       if (had.exists) throw new ToolError(`${name} is already a concept (${id})`);
       // A sealed concept or recipe that did not open may have this name.
       this.refuseWhileUnnamed(`making the concept ${name}`);
-      const forms = SEALED_FORMS;
       await this.writeNote(tx, 'set', ref, data);
       tx.set(
         ...this.activity(
           'create_concept',
-          `Made ${titleIn(data.title, forms)} a ${data.conceptType === 'other' ? 'concept' : data.conceptType}`,
-          [touchedNew(id, data, forms)],
+          `Made ${SEALED_NOTE} a ${data.conceptType === 'other' ? 'concept' : data.conceptType}`,
+          [touchedNew(id)],
         ),
       );
       return { id, title: data.title, type: data.conceptType };
@@ -1506,7 +1483,6 @@ export class NotesTools {
     });
     const id = newId();
     const batch = this.db.batch();
-    const forms = SEALED_FORMS;
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
     if (owner !== undefined) {
       await this.writeNote(batch, 'update', this.notes().doc(owner), {
@@ -1516,9 +1492,7 @@ export class NotesTools {
       });
     }
     batch.set(
-      ...this.activity('create_recipe', `Made the recipe ${titleIn(name, forms)}`, [
-        touchedNew(id, data, forms),
-      ]),
+      ...this.activity('create_recipe', `Made the recipe ${SEALED_NOTE}`, [touchedNew(id)]),
     );
     await batch.commit();
     return {
@@ -1594,11 +1568,10 @@ export class NotesTools {
     });
     const id = newId();
     const batch = this.db.batch();
-    const forms = SEALED_FORMS;
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
     batch.set(
       ...this.activity('import_recipe', `Asked to import a recipe from ${hostOf(url)}`, [
-        touchedNew(id, data, forms),
+        touchedNew(id),
       ]),
     );
     await batch.commit();
@@ -1762,9 +1735,9 @@ export class NotesTools {
       tx.set(
         ...this.activity(
           'import_recipe',
-          `Imported the recipe ${titleIn(after['title'], doc.forms)} from ${hostOf(url)}` +
+          `Imported the recipe ${SEALED_NOTE} from ${hostOf(url)}` +
             (setAside.length ? `, setting aside ${plural(setAside.length, 'line')}` : ''),
-          [touched(id, after, doc.forms)],
+          [touched(id)],
         ),
       );
     });
@@ -1809,7 +1782,6 @@ export class NotesTools {
       const by = this.by();
       const body = planBody(start, config);
       // Both born sealed, as every note is (2026-11-15).
-      const forms = SEALED_FORMS;
       const fishNamed = names.get(normalizeName(FISH_NAME));
       // Not while a sealed concept or recipe's name is unknown here: it
       // may be the placeholder's own, made with another id.
@@ -1976,7 +1948,7 @@ export class NotesTools {
       const was = typeof raw === 'string' ? raw : undefined;
       const stay = { id: current, start: was };
       if (!old.exists || old.get('archived') === true || inTrash(old.known())) return stay;
-      const title = titleIn(old.get('title'), old.forms) || 'the grocery list';
+      const title = SEALED_NOTE;
       if (was === undefined) {
         const update = { ...this.stamp(), periodStart: start };
         Note.parse({ ...old.data(), ...update });
@@ -1985,7 +1957,7 @@ export class NotesTools {
           ...this.activity(
             'plan_meal',
             `Made ${title} the list for the week of ${shortDate(start)}`,
-            [touched(current, old.data()!, old.forms)],
+            [touched(current)],
           ),
         );
         return { id: current, start };
@@ -2000,7 +1972,6 @@ export class NotesTools {
       let ref = this.notes().doc(shoppingListId(start));
       const derived = await this.readNote(ref.id, tx);
       const name = shoppingListTitle(start);
-      const forms = SEALED_FORMS;
       if (!derived.exists || derived.get('archived') === true || inTrash(derived.known())) {
         if (derived.exists) ref = this.notes().doc(newId());
         const body = shoppingListBody(
@@ -2029,9 +2000,9 @@ export class NotesTools {
       Note.parse({ ...old.data(), ...archived });
       await this.writeNote(tx, 'update', oldRef, archived);
       tx.set(
-        ...this.activity('plan_meal', `Started ${titleIn(name, forms)} and archived ${title}`, [
-          touched(ref.id, { title: name }, forms),
-          touched(current, old.data()!, old.forms),
+        ...this.activity('plan_meal', `Started ${SEALED_NOTE} and archived ${title}`, [
+          touched(ref.id),
+          touched(current),
         ]),
       );
       return { id: ref.id, start };
@@ -2257,7 +2228,7 @@ export class NotesTools {
       tx.set(
         ...this.activity('update_note', parts.join('; ') || 'Touched a note', [
           {
-            ...touched(args.id, { ...current, ...update }, doc.forms),
+            ...touched(args.id),
             // What a rename or a dismiss replaced (2026-11-15), as
             // stored: a sealed title goes back to this note, sealed.
             ...this.beforeOf(doc, update, [
@@ -2371,13 +2342,11 @@ export class NotesTools {
           );
         }
         names.push(name);
-        added.push(touched(to.id, d, to.forms));
+        added.push(touched(to.id));
         // The answer to the model names each note by its title; only what
         // is recorded (`recorded`) names a sealed one "Sealed note".
         linkedTo.push(
-          opts.recorded
-            ? touched(to.id, d, to.forms)
-            : { id: to.id, title: String(d['title'] ?? '') },
+          opts.recorded ? touched(to.id) : { id: to.id, title: String(d['title'] ?? '') },
         );
       }
       if (names.length === 0) return { id: from.id, linked: [] };
@@ -2393,7 +2362,7 @@ export class NotesTools {
       await this.writeNote(tx, 'update', from.ref, update);
       tx.set(
         ...this.activity('link_notes', `Linked a note to ${plural(names.length, 'other')}`, [
-          touched(from.id, current, from.forms),
+          touched(from.id),
           ...added,
         ]),
       );
@@ -2461,7 +2430,6 @@ export class NotesTools {
       Note.parse({ ...current, ...update });
       // What is left keeps its form; each piece, the source's text opened
       // under its id and sealed again under the piece's own, takes it too.
-      const pieceForms = SEALED_FORMS;
       await this.writeNote(tx, 'update', ref, update);
       for (const p of pieces) {
         p.data['links'] = resolveLinks(targetsOf(String(p.data['body'])), after);
@@ -2469,8 +2437,8 @@ export class NotesTools {
       }
       tx.set(
         ...this.activity('split_note', `Split a note into ${cuts.length}`, [
-          touched(args.id, { ...current, ...update }, doc.forms),
-          ...pieces.map((p) => touchedNew(p.id, p.data, pieceForms)),
+          touched(args.id),
+          ...pieces.map((p) => touchedNew(p.id)),
         ]),
       );
       return {
@@ -2494,7 +2462,7 @@ export class NotesTools {
         if (snap.get('archived') === true) throw new ToolError(`note ${snap.id} is archived`);
         if (snap.get('kind') !== 'text') throw new ToolError('only text notes can be merged');
       }
-      const originals = snaps.map((s) => ({ id: s.id, data: s.data()!, forms: s.forms }));
+      const originals = snaps.map((s) => ({ id: s.id, data: s.data()! }));
       const first = originals[0].data;
       const body = joined(originals.map((o) => String(o.data['body'] ?? '')));
       const title = args.title?.trim()
@@ -2543,7 +2511,6 @@ export class NotesTools {
       ).filter((l) => l !== id);
       // The originals' text, each opened under its own id, sealed again
       // under the merged note's when any of them was sealed.
-      const forms = SEALED_FORMS;
       await this.writeNote(tx, 'set', this.notes().doc(id), Note.parse(merged));
       for (const o of originals) {
         const update = { ...this.stamp(), archived: true, mergedInto: id };
@@ -2552,13 +2519,13 @@ export class NotesTools {
       }
       tx.set(
         ...this.activity('merge_notes', `Merged ${plural(ids.length, 'note')} into one`, [
-          touchedNew(id, merged, forms),
-          ...originals.map((o) => touched(o.id, o.data, o.forms)),
+          touchedNew(id),
+          ...originals.map((o) => touched(o.id)),
         ]),
       );
       return {
         id,
-        title: opts.recorded ? shownTitle(merged['title'], recordForm(forms)) : merged['title'],
+        title: opts.recorded ? SEALED_TITLE : merged['title'],
         archived: ids,
       };
     });
@@ -2697,9 +2664,7 @@ export class NotesTools {
           update['synonyms'] = synonyms;
           // A sealed note's names are not said in the clear (2026-11-13).
           said.push(
-            recordForm(doc.forms) === 'sealed'
-              ? `added ${added.length === 1 ? 'another name' : plural(added.length, 'other name')}`
-              : `added ${added.length === 1 ? 'another name' : 'other names'}: ${added.join(', ')}`,
+            `added ${added.length === 1 ? 'another name' : plural(added.length, 'other name')}`,
           );
         }
       }
@@ -2722,7 +2687,7 @@ export class NotesTools {
       Object.assign(update, this.stamp());
       Note.parse(withoutDeletes({ ...current, ...update }));
       await this.writeNote(tx, 'update', ref, update);
-      const what = `Refiled ${titleIn(current['title'], doc.forms) || 'a note'}: ${said.join('; ')}`;
+      const what = `Refiled ${SEALED_NOTE}: ${said.join('; ')}`;
       tx.set(...this.activity('refile', what, [entry]));
       return { id: args.id, changed: said, refused };
     });
@@ -2743,7 +2708,7 @@ export class NotesTools {
       await this.writeNote(tx, 'update', ref, update);
       tx.set(
         ...this.activity('archive_note', archived ? 'Archived a note' : 'Restored a note', [
-          touched(args.id, current, doc.forms),
+          touched(args.id),
         ]),
       );
       return { id: args.id, archived };
@@ -2808,10 +2773,7 @@ export class NotesTools {
       Note.parse({ ...current, ...update });
       await this.writeNote(tx, 'update', ref, update);
       // A sealed note's outcome is not said in the clear (2026-11-13).
-      const what =
-        recordForm(doc.forms) === 'sealed'
-          ? 'Did a sealed note sent to it'
-          : `Did a note sent to it: ${outcome}`;
+      const what = 'Did a sealed note sent to it';
       tx.set(...this.activity('finish_queued', what, [await this.touchedFieldsOf(doc, update)]));
       return { id: args.id, done: true };
     });
@@ -2839,7 +2801,7 @@ export class NotesTools {
       };
     });
     // Sealed as a record about them says (`recordForm`, 2026-11-13).
-    const sealed = new Set(notes.filter((n) => recordForm(n.forms) === 'sealed').map((n) => n.id));
+    const sealed = new Set(notes.map((n) => n.id));
     const { stored, dropped, open } = await storeSuggestions(
       this.db,
       this.uid,
@@ -2991,14 +2953,9 @@ export class NotesTools {
     const batch = this.db.batch();
     // The template's text, opened under its id, sealed again under the
     // new note's when the template was sealed.
-    const forms = SEALED_FORMS;
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
     batch.set(
-      ...this.activity(
-        'use_template',
-        `Started a note from ${titleIn(about.title, doc.forms) || 'a template'}`,
-        [touchedNew(id, data, forms)],
-      ),
+      ...this.activity('use_template', `Started a note from ${SEALED_NOTE}`, [touchedNew(id)]),
     );
     await batch.commit();
     return {
@@ -3038,7 +2995,7 @@ export class NotesTools {
       const current = doc.data()!;
       if (current['archived'] === true) throw new ToolError(`note ${id} is archived`);
       // The title is the summary's only: a sealed one goes in as "a sealed note".
-      const result = edit(String(current['body'] ?? ''), titleIn(current['title'], doc.forms));
+      const result = edit(String(current['body'] ?? ''), SEALED_NOTE);
       if (!result) return { id, changed: false };
       const update: Data = {
         ...this.stamp(),
@@ -3051,20 +3008,15 @@ export class NotesTools {
       await opts.also?.(tx);
       // The text stays in the form it was found in.
       await this.writeNote(tx, 'update', ref, update);
-      const entry = opts.made
-        ? touchedNew(id, current, doc.forms)
-        : touched(id, current, doc.forms);
+      const entry = opts.made ? touchedNew(id) : touched(id);
       // A summary can quote the lines it wrote: for a sealed note, which
       // every note is since 2026-11-15, it says only how many lines it
       // added (the digest counts them, as the migration's relabel kept
       // them), else only that it changed one.
       const added = /^Added (\d+) (lines?)\b/.exec(result.summary);
-      const summary =
-        doc.forms.body !== 'sealed'
-          ? result.summary
-          : added
-            ? `Added ${added[1]} ${added[2]} to a sealed note`
-            : 'Changed a sealed note';
+      const summary = added
+        ? `Added ${added[1]} ${added[2]} to a sealed note`
+        : 'Changed a sealed note';
       tx.set(...this.activity(tool, summary, [entry]));
       return { id, changed: true, body: result.body };
     });
@@ -3188,19 +3140,18 @@ export class NotesTools {
       // does, so a retry never makes a second copy (review on #97). It
       // names the project, so it takes a sealed project's form.
       const names = new Map(index).set(normalizeName(title), id);
-      const forms = SEALED_FORMS;
       await this.editBody(
         projectId,
         'capture',
         (current, shown) => ({
           body: addLines(current, [`- [[${title}]]`], heading),
-          summary: `Gardened ${args.kind === 'idea' ? 'an idea' : 'a question'} under ${shown}: ${titleIn(title, forms)}`,
+          summary: `Gardened ${args.kind === 'idea' ? 'an idea' : 'a question'} under ${shown}: ${SEALED_NOTE}`,
         }),
         {
           names,
           also: async (tx) => {
             await this.writeNote(tx, 'set', this.notes().doc(id), data);
-            tx.set(...this.activity('capture', 'Wrote a new note', [touchedNew(id, data, forms)]));
+            tx.set(...this.activity('capture', 'Wrote a new note', [touchedNew(id)]));
           },
         },
       );
@@ -3589,15 +3540,14 @@ export class NotesTools {
     const id = newId();
     const batch = this.db.batch();
     // A page's words, but a note like any other: born sealed (2026-11-15).
-    const forms = SEALED_FORMS;
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
     batch.update(ref, { noteId: id, updatedAt: now });
-    const filed = titleIn(data.title, forms);
+    const filed = SEALED_NOTE;
     batch.set(
       ...this.activity(
         'clip_feed_item',
         `Filed ${filed === data.title ? `“${filed}”` : filed} from the Reader`,
-        [touchedNew(id, data, forms)],
+        [touchedNew(id)],
       ),
     );
     await batch.commit();

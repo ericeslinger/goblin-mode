@@ -14,8 +14,29 @@ import { START_ON_KEY, StartOnService } from '../home/start-on';
 import { KEY_SERVICE_MISSING } from '../notes/key-wait-notice';
 import { NoteKeyService } from '../notes/note-key.service';
 import { TEST_NOTE_KEY } from '../testing/sealed';
-import { Settings } from './settings';
+import { type Type } from '@angular/core';
+import { SettingsAccount } from './pages/account.page';
+import { SettingsAppearance } from './pages/appearance.page';
+import { SettingsAssistants } from './pages/assistants.page';
+import { SettingsDevice } from './pages/device.page';
+import { SettingsModules } from './pages/modules.page';
+import { SettingsNotifications } from './pages/notifications.page';
+import { SettingsShared } from './pages/shared.page';
+import { SettingsStartOn } from './pages/start-on.page';
+import { SettingsTemplates } from './pages/templates.page';
 import { type SettingsPageId } from './settings-pages';
+
+const PAGE_COMPONENTS: Record<SettingsPageId, Type<unknown>> = {
+  appearance: SettingsAppearance,
+  'start-on': SettingsStartOn,
+  modules: SettingsModules,
+  templates: SettingsTemplates,
+  assistants: SettingsAssistants,
+  notifications: SettingsNotifications,
+  device: SettingsDevice,
+  shared: SettingsShared,
+  account: SettingsAccount,
+};
 
 function fakePush(state: PushState = 'off') {
   return {
@@ -64,7 +85,7 @@ async function render(
   reader = new FakeReader(),
 ) {
   await TestBed.configureTestingModule({
-    imports: [Settings],
+    imports: Object.values(PAGE_COMPONENTS),
     providers: [
       provideRouter([]),
       { provide: AuthService, useValue: auth },
@@ -83,8 +104,7 @@ async function render(
 
 /** One page of Settings (#290), as its route shows it. */
 async function show(page: SettingsPageId) {
-  const fixture = TestBed.createComponent(Settings);
-  fixture.componentRef.setInput('page', page);
+  const fixture = TestBed.createComponent(PAGE_COMPONENTS[page]);
   await fixture.whenStable();
   return fixture.nativeElement as HTMLElement;
 }

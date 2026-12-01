@@ -24,7 +24,6 @@ import {
   paths,
   putBackDepth,
   putBackId,
-  recordForm,
   rerouteId,
   rerouteNotes,
   resolveLinks,
@@ -44,10 +43,10 @@ import {
   type KeyFor,
   NoteCodec,
   NoteSnap,
+  SEALED_TITLE,
   SealedNoteError,
   logLeftSealed,
   sealFields,
-  shownTitle,
   storedText,
 } from '../mcp/note-text';
 import {
@@ -121,11 +120,11 @@ async function refusingSealed<T>(where: string, work: () => Promise<T>): Promise
 }
 
 /**
- * A title as a record or summary holds it: said as "Sealed note" when
- * any field of the note is stored sealed (`recordForm`, 2026-11-13).
+ * A title as a record or summary holds it. Notes are always sealed since
+ * 2026-11-15, so titles are never written in the clear.
  */
-function recordTitle(title: string, snap: NoteSnap, sealed?: string): string {
-  return shownTitle(title, recordForm(snap.forms), sealed);
+function recordTitle(_title: string, _snap: NoteSnap, sealed = SEALED_TITLE): string {
+  return sealed;
 }
 
 /** The deviceId a put back's note writes carry: its own, so History keeps what it replaced. */
