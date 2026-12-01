@@ -457,13 +457,16 @@ export class FakeDb implements Db {
   }
 
   /**
-   * Each listener's server answer (only those on `path`, when given),
-   * after its cache one (cacheFirst) or none (held).
+   * Each listener's server answer (only those on `path`, and with
+   * `at.query`, when given), after its cache one (cacheFirst) or none
+   * (held). One query of several on a collection can be answered alone,
+   * as `emit` and `fail` can (#349, sixth change).
    */
-  serve(path?: string): void {
-    const at = path === undefined ? undefined : norm(path);
+  serve(path?: string, at: { query?: Query } = {}): void {
+    const on = path === undefined ? undefined : norm(path);
     for (const l of this.all) {
-      if (l.stopped || l.failed || l.served || (at !== undefined && l.path !== at)) continue;
+      if (l.stopped || l.failed || l.served || (on !== undefined && l.path !== on)) continue;
+      if (at.query !== undefined && key(l.query) !== key(at.query)) continue;
       l.served = true;
       this.deliver(l, true);
     }

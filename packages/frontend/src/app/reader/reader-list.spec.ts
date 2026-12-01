@@ -17,13 +17,15 @@ import {
   FakeReaderApi,
   FakeSettingsApi,
   fakeFirebase,
+  aServerTime,
   serveFeeds,
+  serveItems,
 } from '../testing/fakes';
-import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import { DELETED, FakeDb, provideFakeDb } from '../testing/fake-db';
 import type { DocData } from '../data/db';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 import { DOWNLOADS_API } from './downloads.service';
-import { ITEMS_API, ItemsService } from './items.service';
+import { ITEMS_API, ItemsService, shelfQuery } from './items.service';
 import { DENSITY_KEY } from './density';
 import { PASSED_MS, ReaderList, SETTLE_MS, UNDO_MS, tabOf } from './reader-list';
 import { READER_API } from './reader.service';
@@ -101,7 +103,9 @@ function setup(readOnScroll: boolean, folder?: string, inputs: Record<string, un
   TestBed.tick();
   feeds([{ id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } }]);
   settings.push({ folderOrder: [], images: true, readOnScroll, updatedAt: 1 });
-  api.push('unread', [item('a', 1), item('b', 2), item('c', 3)]);
+  /** The articles the server holds, heard (#349, sixth change). */
+  const push = (docs: DocData[]) => serveItems(db, docs);
+  push([item('a', 1), item('b', 2), item('c', 3)]);
   const fixture = TestBed.createComponent(ReaderList);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
   fixture.detectChanges();
@@ -131,7 +135,7 @@ function setup(readOnScroll: boolean, folder?: string, inputs: Record<string, un
     window.dispatchEvent(new Event('touchmove'));
     window.dispatchEvent(new Event('scroll'));
   };
-  return { fixture, el, items, api, feeds, settings, leave, back, look, move, status };
+  return { fixture, el, items, db, push, feeds, settings, leave, back, look, move, status };
 }
 
 describe('ReaderList, mark read on scroll (#172)', () => {
@@ -142,7 +146,7 @@ describe('ReaderList, mark read on scroll (#172)', () => {
   });
 
   it('marks rows that stayed above the top in one batch once still, holds them, and undoes', () => {
-    const { fixture, el, items, api, leave, back, look, move, status } = setup(true);
+    const { fixture, el, items, db, leave, back, look, move, status } = setup(true);
     look();
     move();
     expect(el.querySelectorAll('li[data-id]')).toHaveLength(3);
@@ -153,8 +157,8 @@ describe('ReaderList, mark read on scroll (#172)', () => {
     back('b');
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
     fixture.detectChanges();
-    expect(api.setMany).toHaveBeenCalledTimes(1);
-    expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual(['users/u1/feedItems/a']);
+    expect(db.commit).toHaveBeenCalledTimes(1);
+    expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual(['users/u1/feedItems/a']);
     expect(items.unreadCounts()['all']).toBe(2);
     // Held in the list, greyed, so nothing moves.
     expect(el.querySelectorAll('li[data-id]')).toHaveLength(3);
@@ -162,17 +166,17 @@ describe('ReaderList, mark read on scroll (#172)', () => {
     expect(status()).toBe('Marked 1 read. Undo');
     el.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
     fixture.detectChanges();
-    expect(api.setMany.mock.lastCall![1][0].data).toEqual({
-      read: false,
-      readAt: 'CLEAR',
-      updatedAt: 'SERVER_TIME',
+    expect(db.commit.mock.lastCall![0][0]).toEqual({
+      path: 'users/u1/feedItems/a',
+      data: { read: false, readAt: DELETED, updatedAt: aServerTime },
+      merge: true,
     });
     expect(items.unreadCounts()['all']).toBe(3);
     expect(status()).toBe('1 unread again.');
   });
 
   it('waits for the page to be still, and takes the Undo offer back after a while', () => {
-    const { fixture, api, leave, look, move, status } = setup(true);
+    const { fixture, db, leave, look, move, status } = setup(true);
     look();
     move();
     leave('a');
@@ -182,9 +186,9 @@ describe('ReaderList, mark read on scroll (#172)', () => {
     vi.advanceTimersByTime(SETTLE_MS - 50);
     window.dispatchEvent(new Event('scroll'));
     vi.advanceTimersByTime(SETTLE_MS - 50);
-    expect(api.setMany).not.toHaveBeenCalled();
+    expect(db.commit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(100);
-    expect(api.setMany).toHaveBeenCalledTimes(1);
+    expect(db.commit).toHaveBeenCalledTimes(1);
     fixture.detectChanges();
     expect(status()).toBe('Marked 1 read. Undo');
     vi.advanceTimersByTime(UNDO_MS);
@@ -193,45 +197,50 @@ describe('ReaderList, mark read on scroll (#172)', () => {
   });
 
   it('marks nothing a reload or Back put above the top until the page is moved (review on #182)', () => {
-    const { api, leave, look, move } = setup(true);
+    const { db, leave, look, move } = setup(true);
     // The observer's first look finds a above the top, where a reload left it.
     look('a');
     // The browser restores the scroll: b goes above too.
     leave('b');
     window.dispatchEvent(new Event('scroll'));
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).not.toHaveBeenCalled();
+    expect(db.commit).not.toHaveBeenCalled();
     // The gardener moves the page: b, which went above after the first
     // look, now counts; a was never seen go (#172).
     move();
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).toHaveBeenCalledTimes(1);
-    expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual(['users/u1/feedItems/b']);
+    expect(db.commit).toHaveBeenCalledTimes(1);
+    expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual(['users/u1/feedItems/b']);
   });
 
   it('after Undo, marks no row the list put back above the top until it is scrolled past again (#172)', () => {
-    const { fixture, el, api, leave, back, look, move } = setup(true);
+    const { fixture, el, db, leave, back, look, move } = setup(true);
+    /** The unread shelf's answer, as given. */
+    const unread = (docs: DocData[]) =>
+      db.emit('users/u1/feedItems', docs, { query: shelfQuery('unread') });
     look();
     move();
     leave('a');
     leave('b');
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
     fixture.detectChanges();
-    expect(api.setMany).toHaveBeenCalledTimes(1);
+    expect(db.commit).toHaveBeenCalledTimes(1);
     el.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
     fixture.detectChanges();
-    expect(api.setMany).toHaveBeenCalledTimes(2);
+    expect(db.commit).toHaveBeenCalledTimes(2);
     // The listeners echo the Undo one shelf at a time: a and b leave the
     // list and come back as new rows, and the observer's first look
-    // finds them above the top.
-    api.push('unread', [item('c', 3)]);
+    // finds them above the top. The fake echoes a write at once, so the
+    // shelves' answers are staged here, one at a time (#349, sixth change).
+    unread([item('c', 3)]);
+    db.emit('users/u1/feedItems', [], { query: shelfQuery('read') });
     fixture.detectChanges();
-    api.push('unread', [item('a', 1), item('b', 2), item('c', 3)]);
+    unread([item('a', 1), item('b', 2), item('c', 3)]);
     fixture.detectChanges();
     look('a', 'b');
     window.dispatchEvent(new Event('scroll'));
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).toHaveBeenCalledTimes(2);
+    expect(db.commit).toHaveBeenCalledTimes(2);
     // The gardener scrolls back up past them, then down again: now they count.
     window.dispatchEvent(new Event('wheel'));
     window.dispatchEvent(new Event('scroll'));
@@ -240,37 +249,37 @@ describe('ReaderList, mark read on scroll (#172)', () => {
     leave('a');
     leave('b');
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).toHaveBeenCalledTimes(3);
-    expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual([
+    expect(db.commit).toHaveBeenCalledTimes(3);
+    expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual([
       'users/u1/feedItems/a',
       'users/u1/feedItems/b',
     ]);
   });
 
   it('marks no row a re-render puts above the top while the page is moving (#172)', () => {
-    const { fixture, el, api, look, move } = setup(true);
+    const { fixture, el, db, push, look, move } = setup(true);
     look();
     move();
     // A new list from the listener: a and b leave and come back as new
     // rows above the top, with d new at the head.
-    api.push('unread', [item('c', 3)]);
+    push([item('c', 3)]);
     fixture.detectChanges();
-    api.push('unread', [item('d', 0.5), item('a', 1), item('b', 2), item('c', 3)]);
+    push([item('d', 0.5), item('a', 1), item('b', 2), item('c', 3)]);
     fixture.detectChanges();
     expect(el.querySelectorAll('li[data-id]')).toHaveLength(4);
     look('d', 'a', 'b');
     window.dispatchEvent(new Event('scroll'));
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).not.toHaveBeenCalled();
+    expect(db.commit).not.toHaveBeenCalled();
   });
 
   it('marks nothing with the switch off', () => {
-    const { api, leave, look, move } = setup(false);
+    const { db, leave, look, move } = setup(false);
     look();
     move();
     leave('a');
     vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-    expect(api.setMany).not.toHaveBeenCalled();
+    expect(db.commit).not.toHaveBeenCalled();
   });
 });
 
@@ -308,7 +317,7 @@ describe('ReaderList, under the Reader tabs (#220)', () => {
   });
 
   it('lists no episode of a show in Podcasts, and has no Podcasts tab (#245)', () => {
-    const { el, api, feeds, fixture } = setup(false);
+    const { el, db, push, feeds, fixture } = setup(false);
     feeds([
       { id: 'f1', data: { url: 'https://a.test/f', title: 'Blog', folders: ['Design'] } },
       {
@@ -316,7 +325,7 @@ describe('ReaderList, under the Reader tabs (#220)', () => {
         data: { url: 'https://p.test/f', title: 'Kiln talk', folders: ['Design'], kind: 'podcast' },
       },
     ]);
-    api.push('unread', [
+    push([
       item('a', 1),
       { id: 'e1', data: { ...item('e1', 2).data, feedId: 'p1', title: 'An episode' } },
     ]);
@@ -377,9 +386,9 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
     );
 
   it('heads each day with its unread, and Mark these read marks that day alone, with Undo', () => {
-    const { fixture, el, api, items, status } = setup(false);
+    const { fixture, el, db, push, items, status } = setup(false);
     // Today (the 7th, by the injected clock, in UTC) and the day before.
-    api.push('unread', [item('a', 1), item('b', 2), item('y1', 13), item('y2', 30)]);
+    push([item('a', 1), item('b', 2), item('y1', 13), item('y2', 30)]);
     fixture.detectChanges();
     expect(heads(el)).toEqual(['Today · 2', 'Yesterday · 2']);
     // Named for the screen reader in words.
@@ -414,7 +423,7 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
     expect(yesterday.getAttribute('aria-describedby')).toBe(days[1].querySelector('h3')!.id);
     yesterday.click();
     fixture.detectChanges();
-    expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual([
+    expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual([
       'users/u1/feedItems/y1',
       'users/u1/feedItems/y2',
     ]);
@@ -423,10 +432,12 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
     expect(heads(el)).toEqual(['Today · 2']);
     el.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
     fixture.detectChanges();
-    expect(api.setMany.mock.lastCall![1].map((w) => [w.path, w.data['read']])).toEqual([
-      ['users/u1/feedItems/y1', false],
-      ['users/u1/feedItems/y2', false],
-    ]);
+    expect(db.commit.mock.lastCall![0].map((w) => [w.path, 'data' in w && w.data['read']])).toEqual(
+      [
+        ['users/u1/feedItems/y1', false],
+        ['users/u1/feedItems/y2', false],
+      ],
+    );
     expect(items.unreadCounts()['all']).toBe(4);
     expect(status()).toBe('2 unread again.');
   });
@@ -457,9 +468,9 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
   });
 
   it('heads a day with nothing unread without a count or a button, with Show read on', () => {
-    const { fixture, el, api } = setup(false);
-    api.push('unread', [item('a', 1)]);
-    api.push('read', [{ id: 'r', data: { ...item('r', 30).data, read: true } }]);
+    const { fixture, el, db, push } = setup(false);
+    const r = item('r', 30).data;
+    push([item('a', 1), { id: 'r', data: { ...r, read: true, readAt: r.published } }]);
     fixture.detectChanges();
     el.querySelector<HTMLInputElement>('.tools input[type="checkbox"]')!.click();
     fixture.detectChanges();
@@ -468,8 +479,8 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
   });
 
   it('draws Compact without summaries, and keeps the choice on the device', () => {
-    const { fixture, el, api } = setup(false);
-    api.push('unread', [{ id: 's', data: { ...item('s', 1).data, summary: 'The first lines.' } }]);
+    const { fixture, el, db, push } = setup(false);
+    push([{ id: 's', data: { ...item('s', 1).data, summary: 'The first lines.' } }]);
     fixture.detectChanges();
     expect(el.querySelector('.summary')!.textContent).toBe('The first lines.');
     const compact = [...el.querySelectorAll<HTMLLabelElement>('.tools label')].find((l) =>
@@ -510,8 +521,8 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
   });
 
   it('keeps a day and its rows as they were when a row above them changes', () => {
-    const { fixture, el, api, items } = setup(false);
-    api.push('unread', [item('a', 1), item('b', 2), item('y1', 13)]);
+    const { fixture, el, db, push, items } = setup(false);
+    push([item('a', 1), item('b', 2), item('y1', 13)]);
     fixture.detectChanges();
     const section = el.querySelectorAll('section')[1];
     const y1 = el.querySelector('li[data-id="y1"]');
@@ -524,7 +535,7 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
     expect(el.querySelector('li[data-id="b"]')).toBe(b);
     expect(el.querySelectorAll('section')[1]).toBe(section);
     // And a snapshot bringing a new article in at the top.
-    api.push('unread', [item('n', 0.5), item('b', 2), item('y1', 13)]);
+    db.put('users/u1/feedItems/n', item('n', 0.5).data);
     fixture.detectChanges();
     expect(el.querySelector('li[data-id="y1"]')).toBe(y1);
     expect(el.querySelector('li[data-id="b"]')).toBe(b);
@@ -533,8 +544,8 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
   it('gathers what is marked while Undo shows into one offer, and Undo restores it all', () => {
     vi.useFakeTimers();
     try {
-      const { fixture, el, api, items, status } = setup(false);
-      api.push('unread', [item('a', 1), item('b', 2), item('y1', 13), item('y2', 30)]);
+      const { fixture, el, db, push, items, status } = setup(false);
+      push([item('a', 1), item('b', 2), item('y1', 13), item('y2', 30)]);
       fixture.detectChanges();
       el.querySelectorAll<HTMLElement>('.day-head')[1].querySelector('button')!.click();
       fixture.detectChanges();
@@ -549,7 +560,7 @@ describe('ReaderList, by day, compact and the source marks (#288)', () => {
       expect(status()).toBe('4 marked read. Undo');
       el.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
       fixture.detectChanges();
-      expect(api.setMany.mock.lastCall![1].map((w) => w.path).sort()).toEqual([
+      expect(db.commit.mock.lastCall![0].map((w) => w.path).sort()).toEqual([
         'users/u1/feedItems/a',
         'users/u1/feedItems/b',
         'users/u1/feedItems/y1',
@@ -671,14 +682,14 @@ describe('ReaderList, the list pane of the Reader’s panes (#289)', () => {
   it('counts a scroll of its own box as the page moving (#172)', () => {
     vi.useFakeTimers();
     try {
-      const { el, api, leave, look } = setup(true, undefined, { pane: true, shelf: all });
+      const { el, db, leave, look } = setup(true, undefined, { pane: true, shelf: all });
       look();
       window.dispatchEvent(new Event('wheel'));
       el.querySelector('.pane-body')!.dispatchEvent(new Event('scroll'));
       leave('a');
       vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-      expect(api.setMany).toHaveBeenCalledTimes(1);
-      expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual(['users/u1/feedItems/a']);
+      expect(db.commit).toHaveBeenCalledTimes(1);
+      expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual(['users/u1/feedItems/a']);
     } finally {
       vi.useRealTimers();
     }
@@ -692,7 +703,7 @@ describe('ReaderList, the list pane scrolling itself to the article (#289)', () 
   it('marks no row its own scroll to the current row put above the top (#172)', () => {
     vi.useFakeTimers();
     try {
-      const { fixture, el, api, leave, look } = setup(true, undefined, { pane: true, shelf: all });
+      const { fixture, el, db, leave, look } = setup(true, undefined, { pane: true, shelf: all });
       look();
       // An article opens beside the list: its row is scrolled into view,
       // and the rows are looked at afresh from there.
@@ -705,13 +716,13 @@ describe('ReaderList, the list pane scrolling itself to the article (#289)', () 
       };
       scroll();
       vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-      expect(api.setMany).not.toHaveBeenCalled();
+      expect(db.commit).not.toHaveBeenCalled();
       // The gardener scrolls b past: that counts.
       leave('b');
       scroll();
       vi.advanceTimersByTime(PASSED_MS + SETTLE_MS);
-      expect(api.setMany).toHaveBeenCalledTimes(1);
-      expect(api.setMany.mock.lastCall![1].map((w) => w.path)).toEqual(['users/u1/feedItems/b']);
+      expect(db.commit).toHaveBeenCalledTimes(1);
+      expect(db.commit.mock.lastCall![0].map((w) => w.path)).toEqual(['users/u1/feedItems/b']);
     } finally {
       vi.useRealTimers();
     }

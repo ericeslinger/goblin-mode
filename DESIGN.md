@@ -914,6 +914,28 @@ spec holds its batch unanswered where it shows the list before the
 echo. The fake's Feedly ids no longer hold a link's slashes: a doc id
 cannot, and `FakeDb` refuses `//` in a path as the SDK does.
 
+**The Reader's items on the seam (#349, sixth change, 2026-12-01).**
+ItemsService reads and writes through `DB`; `ITEMS_API` holds only the
+two callables, `stampFeedItems` and `fetchArticle`. Its queries are
+exported as data: `shelfQuery(shelf, part)` (unread and saved by
+`published`, read by `readAt`, newest first, at 1,000, 200 and 1,000,
+with `podcast ==` for a module's own), `feedQuery` (a show's newest
+hundred), `pageQuery` (Show older episodes, `published <=` a
+`DB.timestamp`, read once with `getDocs`) and `QUEUE_QUERY`
+(`orderBy('queue')`, at the queue's cap). Every item listener takes
+estimated times, as before; only a module's own shelves hear metadata
+changes; the server's note listens with metadata changes and without
+estimated times, so a stamp still pending reads as none. A mark is a
+merged `set`; a batch is merged `commit`s of at most 400, one after
+another, as `setMany` was, and `kindWrite`'s feed write rides in it.
+The specs give the items to a `held` `FakeDb` as stored documents
+(`serveItems` in `app/testing/fakes.ts`), so the real queries sort the
+shelves and the queue, and `FakeDb.serve` takes a query, to answer one
+listener of several on a collection. A write echoes as it is made, so
+the specs of a late echo (2026-11-22) hold the writes out of the store
+and stage each shelf's answer with `emit`. Notes is the one service
+left off the seam; it moves with its split in pass 4.
+
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
 decorator (#224), through which theme, modules, keys, the assistant,

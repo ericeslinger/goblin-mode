@@ -21,24 +21,9 @@ import {
   paths,
   renumber,
 } from '@mossgoblin/schema';
-import {
-  type Firestore,
-  Timestamp,
-  collection,
-  deleteField,
-  doc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
 import { type Functions, httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
+import { DB, type Query, type Write } from '../data/db';
 import { FIREBASE } from '../firebase';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService } from '../notes/notes.service';
@@ -155,81 +140,65 @@ const SPLIT: readonly ShelfKey[] = SHELVES.flatMap((s) => PARTS.map((p) => `${s}
  */
 export const SPLIT_KEY = 'goblin.reader.split';
 
-/** The Firestore calls the service makes, as a seam for unit specs. */
+/**
+ * A shelf's query (#162): unread and saved by date, read by when it was
+ * read, newest first, each at its limit; with `part`, only that
+ * module's own (#248), as an item without the stamp matches neither.
+ */
+export function shelfQuery(shelf: Shelf, part?: ShelfPart): Query {
+  const own = part === undefined ? [] : [['podcast', '==', part === 'podcasts'] as const];
+  return shelf === 'unread'
+    ? {
+        where: [['read', '==', false], ...own],
+        orderBy: ['published', 'desc'],
+        limit: UNREAD_LIMIT,
+      }
+    : shelf === 'read'
+      ? { where: [['read', '==', true], ...own], orderBy: ['readAt', 'desc'], limit: READ_LIMIT }
+      : {
+          where: [['saved', '==', true], ...own],
+          orderBy: ['published', 'desc'],
+          limit: UNREAD_LIMIT,
+        };
+}
+
+/** One show's newest episodes, read or not (#245), newest first. */
+export const feedQuery = (feedId: string): Query => ({
+  where: [['feedId', '==', feedId]],
+  orderBy: ['published', 'desc'],
+  limit: EPISODES_PER_SHOW,
+});
+
+/**
+ * One show's episodes published at or before `before` (a stored time,
+ * `DB.timestamp`), newest first, at most `count` (#246, Show older
+ * episodes), by the index `feedQuery` uses.
+ */
+export const pageQuery = (feedId: string, before: unknown, count: number): Query => ({
+  where: [
+    ['feedId', '==', feedId],
+    ['published', '<=', before],
+  ],
+  orderBy: ['published', 'desc'],
+  limit: count,
+});
+
+/**
+ * The listening queue (#249): every item with a `queue`, ascending
+ * (`orderBy('queue')` holds only the items that have one), whatever
+ * each show's newest hundred holds.
+ */
+export const QUEUE_QUERY: Query = { orderBy: ['queue'], limit: QUEUE_LIMIT };
+
+/**
+ * The callables the service calls (#349, sixth change, 2026-12-01: its
+ * Firestore reads and writes are `DB`'s).
+ */
 export interface ItemsApi {
-  /**
-   * A shelf's articles; with `part`, only that module's (#248). `fromCache`
-   * says the server has not confirmed the answer.
-   */
-  listen(
-    db: Firestore,
-    path: string,
-    shelf: Shelf,
-    next: (docs: { id: string; data: Record<string, unknown> }[], fromCache: boolean) => void,
-    error: (err: unknown) => void,
-    part?: ShelfPart,
-  ): () => void;
-  /**
-   * The server's note on the Reader (#248, `settings/readerServer`):
-   * whether every item carries its module's stamp, and whether the
-   * answer is the cache's alone.
-   */
-  listenStamp(
-    db: Firestore,
-    path: string,
-    next: (stamped: boolean, fromCache: boolean) => void,
-    error: (err: unknown) => void,
-  ): () => void;
   /** The stampFeedItems callable (#248): one run of the backfill of the stamp. */
   stampFeedItems(): Promise<{ done: boolean; more: boolean }>;
-  set(db: Firestore, path: string, data: Record<string, unknown>): Promise<void>;
-  /** Several merges in one batch, for Mark all read and read on scroll. */
-  setMany(db: Firestore, writes: { path: string; data: Record<string, unknown> }[]): Promise<void>;
-  serverTime(): unknown;
-  /** A timestamp made on the device from epoch millis (#179: playedAt). */
-  timestamp(ms: number): unknown;
-  clear(): unknown;
-  /** One show's newest episodes, read or not (#245), newest first. */
-  listenFeed(
-    db: Firestore,
-    path: string,
-    feedId: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  /**
-   * One show's episodes older than `before` (millis), newest first, at
-   * most `count` (#246, Show older episodes): a one-time read through
-   * the cache, by the index the listener uses.
-   */
-  pageFeed(
-    db: Firestore,
-    path: string,
-    feedId: string,
-    /** Published at or before this instant: the caller drops what it holds. */
-    before: number,
-    count: number,
-  ): Promise<{ id: string; data: Record<string, unknown> }[]>;
   /** The fetchArticle callable (#163): the page's article kept on the item. */
   fetchArticle(itemId: string): Promise<{ state: string }>;
-  /**
-   * The listening queue (#249): every item with a `queue`, ascending
-   * (`orderBy('queue')` holds only the items that have one), whatever
-   * each show's newest hundred holds.
-   */
-  listenQueue(
-    db: Firestore,
-    path: string,
-    next: (docs: { id: string; data: Record<string, unknown> }[]) => void,
-    error: (err: unknown) => void,
-  ): () => void;
-  /** One article's document (#175), for one search found that no shelf holds; undefined when gone. */
-  listenOne(
-    db: Firestore,
-    path: string,
-    next: (data: Record<string, unknown> | undefined) => void,
-    error: (err: unknown) => void,
-  ): () => void;
 }
 
 export const ITEMS_API = new InjectionToken<ItemsApi>('items-api', {
@@ -251,111 +220,11 @@ function itemsApi(functions: Functions): ItemsApi {
           'stampFeedItems',
         )({})
       ).data,
-    listen: (db, path, shelf, next, error, part) => {
-      const items = collection(db, path);
-      // The module's own (#248): only with the server's note, as an
-      // item without the stamp matches neither.
-      const own = part === undefined ? [] : [where('podcast', '==', part === 'podcasts')];
-      const q =
-        shelf === 'unread'
-          ? query(
-              items,
-              where('read', '==', false),
-              ...own,
-              orderBy('published', 'desc'),
-              limit(UNREAD_LIMIT),
-            )
-          : shelf === 'read'
-            ? query(
-                items,
-                where('read', '==', true),
-                ...own,
-                orderBy('readAt', 'desc'),
-                limit(READ_LIMIT),
-              )
-            : query(
-                items,
-                where('saved', '==', true),
-                ...own,
-                orderBy('published', 'desc'),
-                limit(UNREAD_LIMIT),
-              );
-      return onSnapshot(
-        q,
-        // A module's own shelf hears metadata changes too, so one read
-        // from the cache is followed by the server's word that it
-        // stands (#248), which the switch waits for.
-        { includeMetadataChanges: part !== undefined },
-        (snap) =>
-          next(
-            snap.docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-            snap.metadata.fromCache,
-          ),
-        error,
-      );
-    },
-    listenStamp: (db, path, next, error) =>
-      onSnapshot(
-        doc(db, path),
-        { includeMetadataChanges: true },
-        (snap) => next(snap.exists() && !!snap.get('podcastStampedAt'), snap.metadata.fromCache),
-        error,
-      ),
-    listenFeed: (db, path, feedId, next, error) =>
-      onSnapshot(
-        query(
-          collection(db, path),
-          where('feedId', '==', feedId),
-          orderBy('published', 'desc'),
-          limit(EPISODES_PER_SHOW),
-        ),
-        (snap) =>
-          next(
-            snap.docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-          ),
-        error,
-      ),
-    pageFeed: async (db, path, feedId, before, count) =>
-      (
-        await getDocs(
-          query(
-            collection(db, path),
-            where('feedId', '==', feedId),
-            where('published', '<=', Timestamp.fromMillis(before)),
-            orderBy('published', 'desc'),
-            limit(count),
-          ),
-        )
-      ).docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-    listenQueue: (db, path, next, error) =>
-      onSnapshot(
-        query(collection(db, path), orderBy('queue'), limit(QUEUE_LIMIT)),
-        (snap) =>
-          next(
-            snap.docs.map((d) => ({ id: d.id, data: d.data({ serverTimestamps: 'estimate' }) })),
-          ),
-        error,
-      ),
-    listenOne: (db, path, next, error) =>
-      onSnapshot(
-        doc(db, path),
-        (snap) => next(snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : undefined),
-        error,
-      ),
-    set: (db, path, data) => setDoc(doc(db, path), data, { merge: true }),
-    setMany: async (db, writes) => {
-      for (let at = 0; at < writes.length; at += 400) {
-        const batch = writeBatch(db);
-        for (const w of writes.slice(at, at + 400))
-          batch.set(doc(db, w.path), w.data, { merge: true });
-        await batch.commit();
-      }
-    },
-    serverTime: () => serverTimestamp(),
-    timestamp: (ms) => Timestamp.fromMillis(ms),
-    clear: () => deleteField(),
   };
 }
+
+/** Merges written in batches of at most this many, one after another. */
+const BATCH = 400;
 
 function toItem(id: string, d: Record<string, unknown>): ItemRecord {
   const at = (d['published'] as { toMillis?: () => number } | undefined)?.toMillis?.();
@@ -414,7 +283,7 @@ export { VISITED_KEY };
 @Injectable({ providedIn: 'root' })
 export class ItemsService {
   private readonly auth = inject(AuthService);
-  private readonly fb = inject(FIREBASE);
+  private readonly db = inject(DB);
   private readonly api = inject(ITEMS_API);
   private readonly feeds = inject(ReaderService);
   private readonly now = inject(NOW);
@@ -678,11 +547,13 @@ export class ItemsService {
       // may split. Never yet, and the server says so: the backfill is
       // asked for, once a sitting.
       this.stops.push(
-        this.api.listenStamp(
-          this.fb.db,
+        this.db.listenDoc(
           paths.readerServer(uid),
-          (stamped, fromCache) => {
+          // Without estimated times: a stamp time still pending reads null.
+          { metadata: true },
+          (data, { fromCache }) => {
             if (uid !== this.uid) return;
+            const stamped = !!data?.['podcastStampedAt'];
             // The cache's "not yet" never undoes what this device knew.
             if (stamped || !fromCache) this.stamped.set(stamped);
             if (!stamped && !fromCache) void this.askStamp(uid);
@@ -693,9 +564,10 @@ export class ItemsService {
       // The listening queue (#249): its own listener, so the queue is
       // whole whatever each show's newest hundred holds.
       this.stops.push(
-        this.api.listenQueue(
-          this.fb.db,
+        this.db.listenDocs(
           path,
+          QUEUE_QUERY,
+          { estimate: true },
           (docs) => {
             const queued = docs.map((d) => toItem(d.id, d.data));
             this.queueDocs.set(queued);
@@ -737,11 +609,14 @@ export class ItemsService {
       const [shelf, part] = key.split(':') as [Shelf, ShelfPart | undefined];
       this.shelfStops.set(
         key,
-        this.api.listen(
-          this.fb.db,
+        this.db.listenDocs(
           path,
-          shelf,
-          (docs, fromCache) => {
+          shelfQuery(shelf, part),
+          // A module's own shelf hears metadata changes too, so one read
+          // from the cache is followed by the server's word that it
+          // stands (#248), which the switch waits for.
+          { metadata: part !== undefined, estimate: true },
+          (docs, { fromCache }) => {
             if (uid !== this.uid || !this.shelfStops.has(key)) return;
             const shelf = docs.map((x) => toItem(x.id, x.data));
             this.shelfDocs.update((d) => ({ ...d, [key]: shelf }));
@@ -751,7 +626,6 @@ export class ItemsService {
             if (part && !fromCache) this.confirm(uid, key);
           },
           (err) => console.error(`${key} articles listener`, err),
-          part,
         ),
       );
     }
@@ -839,10 +713,10 @@ export class ItemsService {
       if (this.episodeStops.has(id)) continue;
       this.episodeStops.set(
         id,
-        this.api.listenFeed(
-          this.fb.db,
+        this.db.listenDocs(
           paths.feedItems(uid),
-          id,
+          feedQuery(id),
+          { estimate: true },
           (docs) => {
             const episodes = docs.map((doc) => toItem(doc.id, doc.data));
             this.episodeDocs.update((d) => ({ ...d, [id]: episodes }));
@@ -966,7 +840,12 @@ export class ItemsService {
     const want = EPISODES_PER_SHOW + at.filter((i) => i.published === oldest).length;
     let docs;
     try {
-      docs = await this.api.pageFeed(this.fb.db, paths.feedItems(uid), feedId, oldest, want);
+      // A one-time read through the cache, by the index the listener uses.
+      docs = await this.db.getDocs(
+        paths.feedItems(uid),
+        pageQuery(feedId, this.db.timestamp(oldest), want),
+        { estimate: true },
+      );
     } catch (err) {
       console.error('older episodes not read', err);
       return 'Could not load older episodes. Are you online?';
@@ -1011,9 +890,9 @@ export class ItemsService {
     }
     this.opened.set(
       id,
-      this.api.listenOne(
-        this.fb.db,
+      this.db.listenDoc(
         paths.feedItem(uid, id),
+        { estimate: true },
         (data) => {
           const one = data ? toItem(id, data) : undefined;
           this.openedDocs.update(({ [id]: _, ...rest }) => (one ? { ...rest, [id]: one } : rest));
@@ -1034,10 +913,10 @@ export class ItemsService {
     this.track(
       [id],
       'read',
-      this.api.set(this.fb.db, paths.feedItem(uid, id), {
+      this.merge(paths.feedItem(uid, id), {
         read,
-        readAt: read ? this.api.serverTime() : this.api.clear(),
-        updatedAt: this.api.serverTime(),
+        readAt: read ? this.db.serverTime() : this.db.deleteField(),
+        updatedAt: this.db.serverTime(),
       }),
       'read mark not saved',
     );
@@ -1147,24 +1026,20 @@ export class ItemsService {
         ...l,
         [id]: { ...l[id], read: true, ...(queued ? { queue: undefined } : {}) },
       }));
-      void this.api
-        .set(this.fb.db, path, {
-          played: true,
-          read: true,
-          readAt: this.api.serverTime(),
-          ...(queued ? { queue: this.api.clear() } : {}),
-          updatedAt: this.api.serverTime(),
-        })
-        .catch((err) => console.error('played mark not saved', err));
+      void this.merge(path, {
+        played: true,
+        read: true,
+        readAt: this.db.serverTime(),
+        ...(queued ? { queue: this.db.deleteField() } : {}),
+        updatedAt: this.db.serverTime(),
+      }).catch((err) => console.error('played mark not saved', err));
     }
-    void this.api
-      .set(this.fb.db, path, {
-        position,
-        playedAt: this.api.timestamp(at),
-        ...(progress.played ? {} : { played: false }),
-        updatedAt: this.api.serverTime(),
-      })
-      .catch((err) => console.error('listening position not saved', err));
+    void this.merge(path, {
+      position,
+      playedAt: this.db.timestamp(at),
+      ...(progress.played ? {} : { played: false }),
+      updatedAt: this.db.serverTime(),
+    }).catch((err) => console.error('listening position not saved', err));
     return at;
   }
 
@@ -1187,14 +1062,12 @@ export class ItemsService {
         ...(leaves ? { queue: undefined } : {}),
       },
     }));
-    void this.api
-      .set(this.fb.db, paths.feedItem(uid, id), {
-        played,
-        ...(played ? {} : { position: this.api.clear() }),
-        ...(leaves ? { queue: this.api.clear() } : {}),
-        updatedAt: this.api.serverTime(),
-      })
-      .catch((err) => console.error('heard mark not saved', err));
+    void this.merge(paths.feedItem(uid, id), {
+      played,
+      ...(played ? {} : { position: this.db.deleteField() }),
+      ...(leaves ? { queue: this.db.deleteField() } : {}),
+      updatedAt: this.db.serverTime(),
+    }).catch((err) => console.error('heard mark not saved', err));
   }
 
   /**
@@ -1215,19 +1088,16 @@ export class ItemsService {
       }
       return next;
     });
-    void this.api
-      .setMany(
-        this.fb.db,
-        ids.map((id) => ({
-          path: paths.feedItem(uid, id),
-          data: {
-            played: true,
-            ...(queued.has(id) ? { queue: this.api.clear() } : {}),
-            updatedAt: this.api.serverTime(),
-          },
-        })),
-      )
-      .catch((err) => console.error('heard marks not saved', err));
+    void this.mergeMany(
+      ids.map((id) => ({
+        path: paths.feedItem(uid, id),
+        data: {
+          played: true,
+          ...(queued.has(id) ? { queue: this.db.deleteField() } : {}),
+          updatedAt: this.db.serverTime(),
+        },
+      })),
+    ).catch((err) => console.error('heard marks not saved', err));
     return ids.length;
   }
 
@@ -1326,15 +1196,13 @@ export class ItemsService {
       for (const id of queued) next[id] = { ...next[id], queue: undefined };
       return next;
     });
-    void this.api
-      .setMany(this.fb.db, [
-        feed,
-        ...queued.map((id) => ({
-          path: paths.feedItem(uid, id),
-          data: { queue: this.api.clear(), updatedAt: this.api.serverTime() },
-        })),
-      ])
-      .catch((err) => console.error('show not moved', err));
+    void this.mergeMany([
+      feed,
+      ...queued.map((id) => ({
+        path: paths.feedItem(uid, id),
+        data: { queue: this.db.deleteField(), updatedAt: this.db.serverTime() },
+      })),
+    ]).catch((err) => console.error('show not moved', err));
     return queued.length;
   }
 
@@ -1349,13 +1217,11 @@ export class ItemsService {
     const uid = this.auth.user()?.uid;
     if (!uid) return;
     this.local.update((l) => ({ ...l, [id]: { ...l[id], queue } }));
-    void this.api
-      .set(this.fb.db, paths.feedItem(uid, id), {
-        queue: queue === undefined ? this.api.clear() : queue,
-        ...(queue === undefined ? {} : { expireAt: this.api.clear() }),
-        updatedAt: this.api.serverTime(),
-      })
-      .catch((err) => console.error('queue place not saved', err));
+    void this.merge(paths.feedItem(uid, id), {
+      queue: queue === undefined ? this.db.deleteField() : queue,
+      ...(queue === undefined ? {} : { expireAt: this.db.deleteField() }),
+      updatedAt: this.db.serverTime(),
+    }).catch((err) => console.error('queue place not saved', err));
   }
 
   /** The whole queue's new places, in one batch through the cache (#249). */
@@ -1367,15 +1233,29 @@ export class ItemsService {
       for (const [id, queue] of places) next[id] = { ...next[id], queue };
       return next;
     });
-    void this.api
-      .setMany(
-        this.fb.db,
-        places.map(([id, queue]) => ({
-          path: paths.feedItem(uid, id),
-          data: { queue, expireAt: this.api.clear(), updatedAt: this.api.serverTime() },
-        })),
-      )
-      .catch((err) => console.error('queue not renumbered', err));
+    void this.mergeMany(
+      places.map(([id, queue]) => ({
+        path: paths.feedItem(uid, id),
+        data: { queue, expireAt: this.db.deleteField(), updatedAt: this.db.serverTime() },
+      })),
+    ).catch((err) => console.error('queue not renumbered', err));
+  }
+
+  /** One merge through the persistent cache (#349: `DB`'s `set`). */
+  private merge(path: string, data: Record<string, unknown>): Promise<void> {
+    return this.db.set(path, data, { merge: true });
+  }
+
+  /**
+   * Several merges, for Mark all read, read on scroll and the queue's
+   * batches: one batch of at most `BATCH`, then the next once it is
+   * committed.
+   */
+  private async mergeMany(writes: readonly { path: string; data: Record<string, unknown> }[]) {
+    for (let at = 0; at < writes.length; at += BATCH) {
+      const batch: Write[] = writes.slice(at, at + BATCH).map((w) => ({ ...w, merge: true }));
+      await this.db.commit(batch);
+    }
   }
 
   /** "12:34", or "1:02:03" past the hour, for the player (#179). */
@@ -1405,12 +1285,12 @@ export class ItemsService {
     this.track(
       [id],
       'saved',
-      this.api.set(this.fb.db, paths.feedItem(uid, id), {
+      this.merge(paths.feedItem(uid, id), {
         saved,
         ...(attachmentId ? { attachmentId } : {}),
         // A saved article is kept past the keep-for months (#171).
-        ...(saved ? { expireAt: this.api.clear() } : {}),
-        updatedAt: this.api.serverTime(),
+        ...(saved ? { expireAt: this.db.deleteField() } : {}),
+        updatedAt: this.db.serverTime(),
       }),
       'save mark not saved',
     );
@@ -1441,13 +1321,11 @@ export class ItemsService {
       feedItemId: id,
     });
     this.local.update((l) => ({ ...l, [id]: { ...l[id], noteId } }));
-    void this.api
-      .set(this.fb.db, paths.feedItem(uid, id), {
-        noteId,
-        expireAt: this.api.clear(),
-        updatedAt: this.api.serverTime(),
-      })
-      .catch((err) => console.error('clipping not tied', err));
+    void this.merge(paths.feedItem(uid, id), {
+      noteId,
+      expireAt: this.db.deleteField(),
+      updatedAt: this.db.serverTime(),
+    }).catch((err) => console.error('clipping not tied', err));
     return noteId;
   }
 
@@ -1499,14 +1377,13 @@ export class ItemsService {
     this.track(
       ids,
       'read',
-      this.api.setMany(
-        this.fb.db,
+      this.mergeMany(
         ids.map((id) => ({
           path: paths.feedItem(uid, id),
           data: {
             read,
-            readAt: read ? this.api.serverTime() : this.api.clear(),
-            updatedAt: this.api.serverTime(),
+            readAt: read ? this.db.serverTime() : this.db.deleteField(),
+            updatedAt: this.db.serverTime(),
           },
         })),
       ),
