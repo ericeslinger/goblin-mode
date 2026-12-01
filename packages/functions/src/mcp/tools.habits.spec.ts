@@ -644,7 +644,8 @@ describe('log_habit', () => {
     const again = await t.logHabit({ habit: 'Mood', state: 'done' });
     expect(again).toMatchObject({ changed: false, today: { answer: 'a bit cross' } });
     expect(again).not.toHaveProperty('note');
-    // Skipped, the answer goes; done with none on a fresh day says how to give one.
+    // Skipped, the answer goes; done with none on a fresh day says how
+    // to give one.
     await t.logHabit({ habit: 'Mood', state: 'skipped' });
     expect((log('mood_2026-11')!['days'] as Record<string, Data>)['21']).toEqual({
       state: 'skipped',
