@@ -14,7 +14,7 @@ import {
 } from '@mossgoblin/schema';
 import { decode } from '../attachments/import';
 import { CONTENT_MAX, htmlToMarkdown, summaryOf } from './markdown';
-import type { NewItem } from './refresh';
+import { type NewItem, hostOf } from './refresh';
 import { termsOf } from './terms';
 
 /** Entries in one call; the app sends no more. */
@@ -113,14 +113,6 @@ export function readEntries(data: unknown): { entries: SavedEntry[]; skipped: nu
   }
   return { entries, skipped };
 }
-
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-};
 
 /** Where an entry is filed: its feed's id and its item's, the fetcher's way. */
 export function savedIds(entry: SavedEntry): { feedId: string; id: string } {

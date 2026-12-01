@@ -51,6 +51,7 @@ import {
   paths,
   sealHabitAnswer,
   zonedDay,
+  millisOf,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { DB, type Data, absent } from '../data/db';
@@ -362,10 +363,6 @@ function onItsDay(habit: HabitRecord, day: string): boolean {
  */
 export const FRESH_MS = 2 * TICK_MS;
 
-function millis(v: unknown): number | undefined {
-  return (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-}
-
 /**
  * A stored habit as the app shows it, or undefined when it does not
  * parse against the schema (or its id is not a habit's): such a
@@ -388,7 +385,7 @@ function toRecord(id: string, data: Record<string, unknown>): HabitRecord | unde
     ...(h.choices !== undefined ? { choices: h.choices } : {}),
     ...(h.template !== undefined ? { template: h.template } : {}),
     archived: h.archived,
-    createdAt: millis(data['createdAt']),
+    createdAt: millisOf(data['createdAt']),
   };
 }
 
@@ -1044,7 +1041,7 @@ export class HabitsService {
       held &&
       raw.state === 'done' &&
       raw.answer === undefined &&
-      millis(raw.at) === held.at &&
+      millisOf(raw.at) === held.at &&
       held.uid === this.uid
     ) {
       return { text: held.text, held: true };
@@ -1120,7 +1117,7 @@ export class HabitsService {
         raw?.state === 'done' &&
         raw['answer'] === undefined &&
         raw['noteId'] === undefined &&
-        millis(raw['at']) === h.at;
+        millisOf(raw['at']) === h.at;
       if (!same) {
         const k = `${h.habit}_${h.day}`;
         this.lost.update((list) => [

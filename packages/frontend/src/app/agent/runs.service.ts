@@ -7,7 +7,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { type DataKey, type RunStatus, isSealed, paths } from '@mossgoblin/schema';
+import { type DataKey, type RunStatus, isSealed, paths, millisOf } from '@mossgoblin/schema';
 import { httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
 import { FIREBASE } from '../firebase';
@@ -48,8 +48,6 @@ export interface RunView {
 export const SEALED_OUTCOME =
   'sealed, and its key is not on this device yet; it shows once this device is back online and signed in.';
 
-const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-
 /**
  * A stored run as the note's back shows it. A sealed outcome (step 3e,
  * 2026-11-13) opens with `open`; one that does not open is left out and
@@ -62,7 +60,7 @@ export function toRunView(
   const raw = data['status'];
   const status: RunStatus =
     raw === 'working' || raw === 'done' || raw === 'failed' ? raw : 'requested';
-  const since = millis(data['startedAt']) ?? millis(data['createdAt']);
+  const since = millisOf(data['startedAt']) ?? millisOf(data['createdAt']);
   return {
     status,
     steps: Array.isArray(data['steps']) ? data['steps'].length : 0,

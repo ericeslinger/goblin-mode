@@ -30,6 +30,7 @@ import {
   resolveLinks,
   withCorrection,
   zonedDay,
+  millisOf,
 } from '@mossgoblin/schema';
 import {
   type DocumentReference,
@@ -95,8 +96,6 @@ export interface PutBackResult {
   /** How many notes it wrote. */
   notes: number;
 }
-
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
 
 type Data = Record<string, unknown>;
 
@@ -249,7 +248,7 @@ function runFacts(id: string, d: Record<string, unknown>): RunFacts {
   const tool = String(d['tool'] ?? '');
   return {
     id,
-    at: millis(d['at']) ?? 0,
+    at: millisOf(d['at']) ?? 0,
     tool,
     summary: String(d['summary'] ?? ''),
     device:
@@ -324,7 +323,7 @@ async function noteFacts(codec: NoteCodec, snap: NoteSnap): Promise<NoteFacts | 
     ...(typeof d['titleSource'] === 'string' ? { titleSource: d['titleSource'] } : {}),
     archived: d['archived'] === true,
     ...(typeof d['mergedInto'] === 'string' ? { mergedInto: d['mergedInto'] } : {}),
-    updatedAt: millis(d['updatedAt']),
+    updatedAt: millisOf(d['updatedAt']),
     deviceId: String(d['deviceId'] ?? ''),
     ...(typeof d['baseHash'] === 'string' && d['baseHash'] ? { baseHash: d['baseHash'] } : {}),
     // As stored: a field put back goes back to the same note.

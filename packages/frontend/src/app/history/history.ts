@@ -1,7 +1,14 @@
 import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { type DataKey, type KeepReason, agentOf, isSealed, paths } from '@mossgoblin/schema';
+import {
+  type DataKey,
+  type KeepReason,
+  agentOf,
+  isSealed,
+  paths,
+  millisOf,
+} from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { CaptureService } from '../capture/capture.service';
 import { DB, type DocData, type Query } from '../data/db';
@@ -33,8 +40,6 @@ export const HISTORY_SHOWN = 50;
 /** A note's kept versions, newest first. */
 export const HISTORY_QUERY: Query = { orderBy: ['savedAt', 'desc'], limit: HISTORY_SHOWN };
 
-const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-
 /**
  * A kept version as History shows it. Its body is a copy of the note's,
  * so a sealed one opens as the note's own does (step 3a): `open` is
@@ -54,8 +59,8 @@ export function toVersion(
     updatedBy: data['updatedBy'] === 'claude' ? 'claude' : 'user',
     agent: agentOf(data),
     reason: (data['reason'] as KeepReason) ?? 'interval',
-    updatedAt: millis(data['updatedAt']),
-    savedAt: millis(data['savedAt']),
+    updatedAt: millisOf(data['updatedAt']),
+    savedAt: millisOf(data['savedAt']),
   };
 }
 

@@ -1,4 +1,4 @@
-import { firstWordsTitle, hashForm, isSealed, paths } from '@mossgoblin/schema';
+import { firstWordsTitle, hashForm, isSealed, paths, millisOf } from '@mossgoblin/schema';
 import {
   type DocumentSnapshot,
   FieldValue,
@@ -17,8 +17,6 @@ import type { HistoryStore, NoteState } from './history';
 import { MERGE_DEVICE, type MergeStore, REPLACED_KEPT, REPLACED_TTL_MS } from './merge';
 import type { TitleStore } from './title';
 
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
-
 /**
  * A trigger's before or after snapshot as NoteState, its body and title
  * as stored (sealed values as they are); undefined if absent.
@@ -35,12 +33,12 @@ export function storedState(snap: DocumentSnapshot | undefined): NoteState | und
     updatedBy: d['updatedBy'] === 'claude' ? 'claude' : 'user',
     ...(typeof d['agent'] === 'string' ? { agent: d['agent'] } : {}),
     deviceId: String(d['deviceId'] ?? ''),
-    updatedAt: millis(d['updatedAt']),
-    createdAt: millis(d['createdAt']),
-    settledAt: millis(d['settledAt']),
+    updatedAt: millisOf(d['updatedAt']),
+    createdAt: millisOf(d['createdAt']),
+    settledAt: millisOf(d['settledAt']),
     baseHash: typeof d['baseHash'] === 'string' ? d['baseHash'] : undefined,
     hashForm: hashForm(formsOf(d)),
-    ...(millis(d['deletedAt']) !== undefined ? { deletedAt: millis(d['deletedAt']) } : {}),
+    ...(millisOf(d['deletedAt']) !== undefined ? { deletedAt: millisOf(d['deletedAt']) } : {}),
   };
 }
 
@@ -79,7 +77,7 @@ export function firestoreNotesStore(
         .orderBy('savedAt', 'desc')
         .limit(1)
         .get();
-      return millis(snap.docs[0]?.get('savedAt'));
+      return millisOf(snap.docs[0]?.get('savedAt'));
     },
 
     async keep(uid, noteId, versionId, v) {
@@ -186,7 +184,7 @@ export function firestoreNotesStore(
       return db.runTransaction(async (tx) => {
         const note = await tx.get(ref);
         if (!note.exists || note.get('titleSource') === 'user') return false;
-        if (millis(note.get('settledAt')) !== forSettledAt) return false;
+        if (millisOf(note.get('settledAt')) !== forSettledAt) return false;
         // Only the title and what it was made from: updatedAt, updatedBy
         // and deviceId stay the writer's. Sealed, as every write is
         // (2026-11-15); the hash is keyed (2026-11-22). Without one an

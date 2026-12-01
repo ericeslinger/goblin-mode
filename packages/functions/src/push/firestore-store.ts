@@ -1,10 +1,6 @@
-import { paths } from '@mossgoblin/schema';
+import { paths, millisOf } from '@mossgoblin/schema';
 import { FieldValue, type Firestore, Timestamp } from 'firebase-admin/firestore';
 import type { Device, DueReminder, PushStore } from './send-due';
-
-function millis(v: unknown): number | undefined {
-  return v instanceof Timestamp ? v.toMillis() : undefined;
-}
 
 /** Reminders whose next push falls after `from` and by `to`, soonest first. */
 export async function upcomingReminders(
@@ -22,7 +18,7 @@ export async function upcomingReminders(
     .get();
   return snap.docs.flatMap((d) => {
     const owner = d.ref.parent.parent;
-    const nextFireAt = millis(d.get('nextFireAt'));
+    const nextFireAt = millisOf(d.get('nextFireAt'));
     if (!owner || owner.parent.id !== 'users' || nextFireAt === undefined) return [];
     return [{ uid: owner.id, id: d.id, nextFireAt }];
   });
@@ -43,7 +39,7 @@ export function firestoreStore(db: Firestore): PushStore {
         const owner = d.ref.parent.parent;
         if (!owner || owner.parent.id !== 'users') return [];
         const data = d.data();
-        const nextFireAt = millis(data['nextFireAt']);
+        const nextFireAt = millisOf(data['nextFireAt']);
         if (nextFireAt === undefined) return [];
         return [
           {
@@ -51,8 +47,8 @@ export function firestoreStore(db: Firestore): PushStore {
             id: d.id,
             text: String(data['text'] ?? ''),
             status: data['status'],
-            dueAt: millis(data['dueAt']),
-            snoozedUntil: millis(data['snoozedUntil']),
+            dueAt: millisOf(data['dueAt']),
+            snoozedUntil: millisOf(data['snoozedUntil']),
             nextFireAt,
             recurrence: data['recurrence'],
             noteId: typeof data['noteId'] === 'string' ? data['noteId'] : undefined,
@@ -65,7 +61,7 @@ export function firestoreStore(db: Firestore): PushStore {
       const ref = db.doc(`${paths.reminders(r.uid)}/${r.id}`);
       return db.runTransaction(async (tx) => {
         const current = await tx.get(ref);
-        if (millis(current.get('nextFireAt')) !== expected) return false;
+        if (millisOf(current.get('nextFireAt')) !== expected) return false;
         tx.update(ref, {
           nextFireAt: next === undefined ? FieldValue.delete() : Timestamp.fromMillis(next),
         });

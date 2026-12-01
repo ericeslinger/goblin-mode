@@ -12,6 +12,7 @@ import {
   sectionOf,
   snoozeUntil,
   agentOf,
+  millisOf,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { DB, type Query } from '../data/db';
@@ -69,18 +70,14 @@ export interface NewReminder {
   stage?: string;
 }
 
-function millis(v: unknown): number | undefined {
-  return (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-}
-
 function toRecord(id: string, data: Record<string, unknown>): ReminderRecord {
   return {
     id,
     text: String(data['text'] ?? ''),
     status: (data['status'] as ReminderStatus) ?? 'open',
-    dueAt: millis(data['dueAt']),
-    snoozedUntil: millis(data['snoozedUntil']),
-    nextFireAt: millis(data['nextFireAt']),
+    dueAt: millisOf(data['dueAt']),
+    snoozedUntil: millisOf(data['snoozedUntil']),
+    nextFireAt: millisOf(data['nextFireAt']),
     recurrence: data['recurrence'] as Recurrence | undefined,
     noteId: typeof data['noteId'] === 'string' ? data['noteId'] : undefined,
     ...(typeof data['stage'] === 'string' ? { stage: data['stage'] } : {}),

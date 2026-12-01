@@ -210,6 +210,8 @@ describe('PlayerService (#179)', () => {
       playedAt: fakeStamp(NOW_MS),
     });
     TestBed.tick();
+    // Heard, so what follows checks an echo and not silence.
+    expect(items.find('e1')?.position).toBe(116);
     expect(player.offer()).toBeUndefined();
     // An older write from elsewhere is not offered either.
     push([episode('e1', { position: 300, playedAt: stamp(NOW_MS - 1) })]);

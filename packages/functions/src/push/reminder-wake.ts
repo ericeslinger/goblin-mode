@@ -1,5 +1,5 @@
-import { paths } from '@mossgoblin/schema';
-import { Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { paths, millisOf } from '@mossgoblin/schema';
+import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { logger } from 'firebase-functions/v2';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
@@ -10,15 +10,15 @@ import { firestoreStore } from './firestore-store';
 import { sendDue } from './send-due';
 import { wakeFor } from './wake';
 
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
-
 /** A reminder's push time is new: queue a wake for it. */
 export const reminderScheduled = onDocumentWritten(
   'users/{uid}/reminders/{reminderId}',
   async (event) => {
     const { uid, reminderId } = event.params;
-    const before = millis(event.data?.before.get('nextFireAt'));
-    const after = event.data?.after.exists ? millis(event.data.after.get('nextFireAt')) : undefined;
+    const before = millisOf(event.data?.before.get('nextFireAt'));
+    const after = event.data?.after.exists
+      ? millisOf(event.data.after.get('nextFireAt'))
+      : undefined;
     await wakeFor(cloudWakeQueue(), uid, reminderId, before, after, Date.now());
   },
 );
@@ -37,7 +37,7 @@ export const reminderWake = onTaskDispatched<{ uid: string; id: string }>(
     const snap = await getFirestore()
       .doc(`${paths.reminders(uid)}/${id}`)
       .get();
-    const next = millis(snap.get('nextFireAt'));
+    const next = millisOf(snap.get('nextFireAt'));
     if (next !== undefined && next > now) {
       await wakeFor(cloudWakeQueue(), uid, id, undefined, next, now);
     }

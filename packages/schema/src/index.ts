@@ -38,3 +38,4 @@ export * from './text-hash';
 export * from './note-key';
 export * from './shares';
 export * from './share-shell';
+export * from './stamps';

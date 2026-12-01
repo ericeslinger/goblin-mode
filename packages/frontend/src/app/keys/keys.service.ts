@@ -1,5 +1,5 @@
 import { DestroyRef, Injectable, InjectionToken, effect, inject, signal } from '@angular/core';
-import { type KeyMeta, type KeySettings, type Provider, paths } from '@mossgoblin/schema';
+import { type KeyMeta, type KeySettings, type Provider, paths, millisOf } from '@mossgoblin/schema';
 import { httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
 import { FIREBASE } from '../firebase';
@@ -39,8 +39,6 @@ export interface KeyRecord {
   broken: boolean;
 }
 
-const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-
 function read(data: Record<string, unknown>): Partial<Record<Provider, KeyRecord>> {
   const out: Partial<Record<Provider, KeyRecord>> = {};
   for (const provider of ['anthropic', 'gemini', 'openrouter'] as const) {
@@ -48,8 +46,8 @@ function read(data: Record<string, unknown>): Partial<Record<Provider, KeyRecord
     if (typeof meta?.masked !== 'string') continue;
     out[provider] = {
       masked: meta.masked,
-      updatedAt: millis(meta.updatedAt),
-      lastUsedAt: millis(meta.lastUsedAt),
+      updatedAt: millisOf(meta.updatedAt),
+      lastUsedAt: millisOf(meta.lastUsedAt),
       broken: meta.broken === true,
     };
   }

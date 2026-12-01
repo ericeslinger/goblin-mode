@@ -1,4 +1,4 @@
-import { Proposal, autoId, paths } from '@mossgoblin/schema';
+import { Proposal, autoId, paths, millisOf } from '@mossgoblin/schema';
 import { type Firestore, Timestamp } from 'firebase-admin/firestore';
 import { randomFillSync } from 'node:crypto';
 import {
@@ -17,7 +17,6 @@ const DAY = 86_400_000;
 export const STALE_CLAIM_MS = 3_600_000;
 /** Applied and failed proposals are kept this long, then deleted. */
 export const KEEP_DONE_DAYS = 90;
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : 0);
 
 /**
  * Tidies the proposals: one stuck applying (its function stopped) is
@@ -34,13 +33,16 @@ export async function sweepProposals(db: Firestore, uid: string, now: number): P
   let n = 0;
   for (const doc of snap.docs) {
     const status = doc.get('status');
-    if (status === 'applying' && now - millis(doc.get('claimedAt')) > STALE_CLAIM_MS) {
+    if (status === 'applying' && now - (millisOf(doc.get('claimedAt')) ?? 0) > STALE_CLAIM_MS) {
       batch.update(doc.ref, {
         status: 'failed',
         outcome: 'Stopped partway; check the changes below',
       });
       n++;
-    } else if (status !== 'applying' && now - millis(doc.get('createdAt')) > KEEP_DONE_DAYS * DAY) {
+    } else if (
+      status !== 'applying' &&
+      now - (millisOf(doc.get('createdAt')) ?? 0) > KEEP_DONE_DAYS * DAY
+    ) {
       batch.delete(doc.ref);
       n++;
     }

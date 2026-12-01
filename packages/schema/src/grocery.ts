@@ -14,6 +14,7 @@ import { STAPLE } from './checklist';
 import { normalizeName } from './concepts';
 import { shortDate } from './mealplan';
 import { type Ingredient, ingredients } from './recipes';
+import { insertUnder } from './sections';
 import { templateParts } from './templates';
 
 /** Where a planned dinner's line goes when its item has no section yet. */
@@ -99,21 +100,6 @@ function openItems(body: string): Set<string> {
     if (task && task[1] === ' ') out.add(itemKey(task[2]));
   }
   return out;
-}
-
-/** After a section's last line of text, or a new section at the end. */
-function insertUnder(lines: string[], heading: string, add: string[]): void {
-  const at = lines.findIndex((l) => HEADING.exec(l)?.[2].toLowerCase() === heading.toLowerCase());
-  if (at === -1) {
-    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-    lines.push('', `## ${heading}`, '', ...add, '');
-    return;
-  }
-  let end = at + 1;
-  while (end < lines.length && !HEADING.test(lines[end])) end++;
-  let last = end;
-  while (last > at + 1 && !lines[last - 1].trim()) last--;
-  lines.splice(last, 0, ...(last === at + 1 ? ['', ...add] : add));
 }
 
 /**

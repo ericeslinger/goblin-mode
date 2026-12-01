@@ -7,7 +7,7 @@
 import { type PageFetcher, decode, visibleHtml } from '../attachments/import';
 import { DISCOVER_MAX_BYTES, decodeBody } from './fetch';
 import { NOT_A_FEED, readFeed } from './feed-parse';
-import type { FeedFetcher } from './refresh';
+import { type FeedFetcher, hostOf } from './refresh';
 
 /** Where feeds usually are when a page does not say. */
 export const COMMON_PATHS = ['/feed', '/rss', '/atom.xml', '/feed.xml', '/index.xml'];
@@ -85,14 +85,6 @@ export function alternateLinks(html: string, base: string): AlternateLink[] {
   }
   return out;
 }
-
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-};
 
 const isHtml = (contentType: string) =>
   /^(text\/html|application\/xhtml\+xml)\b/i.test(contentType.trim());
