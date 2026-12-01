@@ -117,6 +117,8 @@ for anything else.
   functions 5101, storage 9198, and the suite's own 4400, 4500, 9150,
   9299, 9499) and the app on 4300 + n. Each worker has its own stack,
   so a journey's account reset can stay a whole-emulator wipe.
+- `npm run coverage` and `npm run unused` are reports, never gates
+  (2026-12-01, #349); README, Checks, says what each shows.
 - Prose-only changes skip both. A new test suite is wired into a gate in
   the same change. A new user flow gets a journey in the same PR.
 
