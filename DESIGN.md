@@ -6245,79 +6245,68 @@ originals instead of deleting. No tool deletes, and a note Eric put in
 Trash is out of every tool's results; the instructions say so (#217,
 2026-11-09).
 
-**Code layout: `tools.ts` split by module (#349 pass 4, 2026-12-01).**
+**Code layout: the tools by module (#349 pass 4, 2026-12-01).**
 `mcp/tools.ts` held every tool as one class, `NotesTools`, over 4,500
-lines. It is being split by module into `mcp/tools/`, a slice per
-change. `NotesTools` stays the public face, with the same name,
-constructor and tool methods, so `server.ts` and the specs are
-unchanged; a moved tool is a one-line method that hands a
+lines; five changes on 2026-12-01 split it by module into `mcp/tools/`.
+`NotesTools` stays the public face, with the same name, constructor
+and tool methods, so `server.ts`, the triggers and the specs are
+unchanged: each moved tool is a one-line method that hands a
 `ToolsContext` (`tools/context.ts`) and its arguments to a free
-function in its module. The context is what the moved code uses of
-the class (Firestore, uid, clock, codec, agent, the note text
-boundary's reads, `requireModule`, `checkStage`, `activity`), built
-from the class's own private members so that `keyof NotesTools`, and
-with it `ToolsApi`, still names only tools. Helpers both sides use are
-in `tools/shared.ts`; a helper one module uses moves with it. Imports
-run one way, `tools.ts` to `tools/*.ts`, and a module takes only types
-from `context.ts`. Moved so far, verbatim but for `this.` becoming
-`ctx.` and a moved helper taking `ctx` first: Habits
-(`tools/habits.ts`: `create_habit`, `list_habits`, `update_habit`,
-`log_habit` and today's habits for `get_context`) and reminders
-(`tools/reminders.ts`: `list_reminders`, `create_reminder`,
-`update_reminder`). Kitchen, the Reader and attachments, organizing
-and the notes core follow in their own changes.
+function in its module. `tools.ts` keeps the constructor, the note
+text boundary, the infrastructure the context exposes, the notes core
+(`search_notes`, `list_notes`, `get_note`, `create_note`,
+`update_note`, `get_context`, the modules) and the delegations; a
+header there maps the rest. The modules:
 
-*Second slice, Kitchen (2026-12-01).* `tools/kitchen.ts` holds
-`create_recipe`, `import_recipe`, `get_meal_plan`, `plan_meal`,
-`log_meal`, `suggest_recipes`, `get_pantry` and `update_pantry`, the
-import's finishing for the recipeImport trigger and the pasted-page
-callable (`finishRecipeImport`, `finishPastedImport`, still called on
-`NotesTools` with the same signatures), and their helpers (the plan,
-the week's grocery list, the pantry). Its recipes, plans, lists and
-pantry are notes, so the context gained the rest of the note text
-boundary (`readNotes`, `writeNote`, `bodyHash`) and what a note write
-needs from the class (`names`, `unnamedKnown`, `refuseWhileUnnamed`,
-`relink`, `by`, `stamp`, `editBody`, `fetchRecipe`); no module reaches a
-note but through them. `check_item` stays in `tools.ts` and reaches
-the module's `useUp` through a private method. Four of the module's
-functions share a name with the schema's pure rule they call
-(`kitchenConfig`, `useUp`, `suggestRecipes`, `replanGrocery`); in the
-module the schema's are written `schema.<name>`, the one change to
-the moved text beside `ctx`. The free helpers that several modules use
-(`targetsOf`, `plural`, `touched`, `touchedNew`, `titleIn`,
-`skippedNote`, `withSkipped`) moved to `tools/shared.ts`.
+- `habits.ts`: the four Habits tools and today's habits for
+  `get_context`; `reminders.ts`: the three reminder tools, and
+  `reminderView`, which `list_templates` uses.
+- `kitchen.ts`: `create_recipe`, `import_recipe`, `get_meal_plan`,
+  `plan_meal`, `log_meal`, `suggest_recipes`, `get_pantry`,
+  `update_pantry`, the import's finishing for the recipeImport trigger
+  and the pasted-page callable (`finishRecipeImport`,
+  `finishPastedImport`, still called on `NotesTools` with the same
+  signatures), and the plan's, grocery list's and pantry's helpers.
+- `attachments.ts`: the four attachment tools, with `textLabel`,
+  `attachmentView` and `ownText` (a text file only in its own folder).
+  `reader.ts`: the four Reader tools, the feeds' index and the
+  listening queue's read; `feed-view.ts`: the pure views, the fromWeb
+  label on every article and episode included (`feedItemView`,
+  `queueRanks`, `FeedIndex`, `QueueRanks`, still exported from
+  `tools.ts`).
+- `organize.ts`: `create_concept`, `list_concepts`, `get_backlinks`,
+  `link_notes`, `split_note`, `merge_notes`, `refile`,
+  `suggest_changes`, `archive_note`, with `checkParent`, `linkName`
+  and `withSeeAlso` (still exported from `tools.ts`, for put back);
+  `queue.ts`: `list_queue` and `finish_queued`.
+- `templates.ts`: `list_templates`, `use_template`, and `findTemplate`
+  (from `habits.ts`, which imports it); `lines.ts`: `add_lines`,
+  `capture`, `check_item`, `uncheck_item` and the assistant's answer
+  under an item (`answerItem`, agentRun's).
+- `shared.ts`: the free helpers several use (ids, Trash, labels for
+  activity entries and notes, `webLabel`, `takesView` and the like).
 
-*Third slice, attachments and the Reader (2026-12-01).*
-`tools/attachments.ts` holds `add_attachment`, `list_reading_queue`,
-`get_attachment_text` and `search_attachments`, with `textLabel`,
-`attachmentView` and `ownText` (an attachment's text file only in its
-own folder). `tools/reader.ts` holds `list_feed_items`,
-`get_feed_item`, `search_feed_items` and `clip_feed_item`, with the
-feeds' index and the listening queue's read. The pure views, the
-fromWeb label on every article and episode included, are in
-`tools/feed-view.ts` (`feedItemView`, `queueRanks`, `FeedIndex`,
-`QueueRanks`, `tagsOf`, `episodeView`), still exported from
-`tools.ts`. The labels moved byte for byte. The reader's own
-`queueRanks` (the read) shares its name with the pure rule it
-applies, written `feedView.queueRanks` in the module, as Kitchen's
-`schema.` names are. The context gained `readText` (the Storage read,
-class state since #45); `trashError` moved to `tools/shared.ts`; the
-collection helpers `attachments(ctx)`, `feeds(ctx)` and
-`feedItems(ctx)` joined the guard's list, each named as its `paths`
-function is. A clipping is a note, written through `writeNote`.
-
-*Fourth slice, organizing and the send queue (2026-12-01).*
-`tools/organize.ts` holds `create_concept`, `list_concepts`,
-`get_backlinks`, `link_notes`, `split_note`, `merge_notes`, `refile`,
-`suggest_changes` and `archive_note`, with `checkParent`, `linkName`,
-`withSeeAlso` (all three still exported from `tools.ts`, for put back)
-and `projectsIn`; `tools/queue.ts` holds `list_queue` and
-`finish_queued`. What a split keeps where, the word-for-word checks
-(`cutsOf`, `joined`) and a merge's order of writes (originals archived,
-never deleted) moved unchanged. The context gained `garden` and
-`touchedFieldsOf`; `named`, `linkable`, `webLabel` and `nameOf` moved
-to `tools/shared.ts`. One name changed in moved code, for the guard
-below: kitchen's `fish` ref is `fishRef`.
+The context is what the moved code uses of the class: Firestore, uid,
+clock, codec, agent, the note text boundary (`readNote`, `readNotes`,
+`queryNotes`, `writeNote`, `bodyHash`, `touchedFieldsOf`), and
+`names`, `garden`, `takesOf`, `unnamedKnown`, `refuseWhileUnnamed`,
+`relink`, `by`, `stamp`, `editBody`, `requireModule`, `checkStage`,
+`activity`, `readText` and `fetchRecipe`. It is built from the class's
+own private members, so `keyof NotesTools`, and with it `ToolsApi`,
+still names only tools. Imports run one way, `tools.ts` to
+`tools/*.ts`, and a module takes only types from `context.ts`. Every
+body moved verbatim but for `this.` becoming `ctx.` and a moved helper
+taking `ctx` first, with three kinds of named exception: where a
+module function shares its name with the pure rule it calls, the rule
+is qualified (`schema.kitchenConfig`, `schema.useUp`,
+`schema.suggestRecipes`, `schema.replanGrocery`,
+`schema.answerItem`, `feedView.queueRanks`, `lineEdits.addLines`,
+`lineEdits.setItem`); one comment was added in kitchen's
+`replanGrocery`, where a local `week` shadows the function; and one
+ref was renamed for the guard below (kitchen's `fish` to `fishRef`).
+The fromWeb labels, split's and merge's word-for-word checks and
+merge's order of writes (originals archived, never deleted) moved
+byte for byte.
 
 **The tools (2026-10-09, #106).** One table lists every tool the
 server registers; the entries named in the last column hold the
@@ -8029,14 +8018,27 @@ a note ref like `snap.ref`. `checkParent` passes only where the call
 resolves to the exempt declaration. The spec fails if `mcp/tools/`
 holds a subdirectory or a module it does not list.
 
+On re-review (2026-12-01) three more are closed. What follows a
+collection or document a module reaches (a collection helper's call,
+`ctx.reminders()`, the module settings doc; in `tools.ts` its own
+collections) is held to the member calls the code makes today (`doc`,
+`where`, `orderBy`, `select`, `limit`, `get`, `update`, `id`), in a
+chain or through the variable it is held in, and may only be handed
+to a transaction's or a batch's call or a `getAll` (only a collection
+helper returns one); `.firestore`, and
+`.parent` on anything but a tool's `args`, fail anywhere outside the
+boundary. A db taker passes only where it resolves to an import of
+its one defining module, under its own name, given the db where that
+function takes it. And `ctx` is handed only to a function of the same
+file whose first parameter is exactly `ctx: ToolsContext`, or to an
+export of a module in `mcp/tools/`, by import.
+
 What the guard still cannot see: a cast or `any` on anything but
 `ctx` (`(snap as any)[key]` with a computed key, a ref hidden in an
-object of type `any`); what the outside functions do with a db they
-are handed (`searchItems`, `storeSuggestions`, and code outside
-`mcp/`, which `sealing-boundary.spec.ts` covers for note writes);
-`ctx` handed as a first argument to a function outside `mcp/tools/`
-(none today); and the document paths `tools.ts` builds itself, which
-are its own collection accessors, reviewed by hand.
+object of type `any`); what a db taker does with the db it is handed
+(`searchItems`, `storeSuggestions`; `sealing-boundary.spec.ts` covers
+note writes in all the functions' code); and the collection paths
+`tools.ts` builds itself, its own accessors, reviewed by hand.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title

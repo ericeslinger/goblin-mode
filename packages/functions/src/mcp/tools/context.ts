@@ -5,7 +5,7 @@
 // context holds no state of its own: its methods are the class's, so
 // a note read through it is seen by the same request, and `agent` is
 // the one `as()` names. A later slice adds what its moved code needs.
-import type { ModuleId, Touched } from '@mossgoblin/schema';
+import type { ModuleId, Takes, Touched } from '@mossgoblin/schema';
 import type {
   CollectionReference,
   DocumentReference,
@@ -56,6 +56,11 @@ export interface ToolsContext {
    * A body's keyed hash, as `baseHash` holds it (the note text boundary).
    */
   bodyHash(note: NoteSnap, text: unknown): Promise<string>;
+  /**
+   * How note `id` takes new material (#231): its mode and instructions, or
+   * its template's.
+   */
+  takesOf(id: string): Promise<Takes | undefined>;
   /** Names to ids across the gardener's notes. */
   names(): Promise<Map<string, string>>;
   /**

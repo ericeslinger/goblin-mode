@@ -4,9 +4,11 @@
 import { parseNote, wikiLinkTargets } from '@mossgoblin/editor/grammar';
 import {
   FINDINGS_MARK,
+  type Takes,
   type Touched,
   autoId,
   millisOf as millis,
+  modeBrief,
   normalizeName,
   recordForm,
 } from '@mossgoblin/schema';
@@ -169,3 +171,19 @@ export function webLabel(d: Data): { fromWeb?: string } {
 
 /** A list entry's title for sorting; a sealed one left out sorts first. */
 export const nameOf = (entry: object) => ('title' in entry ? String(entry.title) : '');
+
+/**
+ * How a note takes new material (#231), as get_note and use_template
+ * show it under `takes`: the mode, set or inherited from its living
+ * template, and the preset words with its instructions in `modeBrief`.
+ */
+export function takesView(takes: Takes | undefined, fromTemplate?: unknown) {
+  if (!takes) return {};
+  return {
+    takes: {
+      ...(takes.mode ? { mode: takes.mode } : {}),
+      modeBrief: modeBrief(takes.mode, takes.instructions),
+      ...(takes.inherited ? { inheritedFrom: String(fromTemplate) } : {}),
+    },
+  };
+}
