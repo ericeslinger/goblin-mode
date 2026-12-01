@@ -5,6 +5,7 @@ import {
   type ProposalStatus,
   isSealed,
   paths,
+  millisOf,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { DB, type DocData, type Query } from '../data/db';
@@ -48,7 +49,6 @@ export const FAILED_SHOWN_MS = 3 * 86_400_000;
 /** The latest proposals, newest first. */
 export const PROPOSALS_QUERY: Query = { orderBy: ['createdAt', 'desc'], limit: PROPOSALS_READ };
 
-const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
 
 /**
@@ -89,8 +89,8 @@ export function toRecord(
       .filter((n): n is string => n !== undefined),
     status: (data['status'] as ProposalStatus) ?? 'open',
     outcome: typeof data['outcome'] === 'string' ? data['outcome'] : undefined,
-    createdAt: millis(data['createdAt']),
-    decidedAt: millis(data['decidedAt']),
+    createdAt: millisOf(data['createdAt']),
+    decidedAt: millisOf(data['decidedAt']),
     ...(sealed ? { sealed: true as const } : {}),
   };
 }

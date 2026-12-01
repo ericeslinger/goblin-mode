@@ -196,7 +196,12 @@ export function backoff(interval: number | undefined): number {
   return clamp((interval ?? INTERVAL_MIN) * 2);
 }
 
-const hostOf = (url: string) => {
+/**
+ * A link's host, as a feed or an item with no title is named; the link
+ * itself when it does not parse. Not schema's `hostOf`, which drops
+ * `www.` and gives '' (shared by discover.ts and feedly.ts, #349).
+ */
+export const hostOf = (url: string) => {
   try {
     return new URL(url).hostname;
   } catch {

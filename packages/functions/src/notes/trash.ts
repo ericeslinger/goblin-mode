@@ -3,7 +3,7 @@
 // replaced texts). Scheduled rather than a TTL policy: a TTL removes
 // the document alone, never its subcollections, and needs an expiry
 // field of its own beside `deletedAt` (DESIGN.md, Trash).
-import { TRASH_MS } from '@mossgoblin/schema';
+import { TRASH_MS, millisOf } from '@mossgoblin/schema';
 import { type Firestore, Timestamp } from 'firebase-admin/firestore';
 
 /** The most notes one run removes; the rest wait for the next. */
@@ -70,8 +70,6 @@ const isNotePath = (path: string) => {
   return parts.length === 4 && parts[0] === 'users' && parts[2] === 'notes';
 };
 
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
-
 /** The sweep over Firestore, as the admin SDK. */
 export function firestoreTrashStore(db: Firestore): TrashStore {
   return {
@@ -83,7 +81,7 @@ export function firestoreTrashStore(db: Firestore): TrashStore {
         .limit(limit)
         .get();
       return snap.docs.flatMap((d) => {
-        const at = millis(d.get('deletedAt'));
+        const at = millisOf(d.get('deletedAt'));
         return isNotePath(d.ref.path) && at !== undefined
           ? [{ path: d.ref.path, deletedAt: at }]
           : [];
@@ -93,7 +91,7 @@ export function firestoreTrashStore(db: Firestore): TrashStore {
     async read(path) {
       const snap = await db.doc(path).get();
       if (!snap.exists || !snap.updateTime) return undefined;
-      const at = millis(snap.get('deletedAt'));
+      const at = millisOf(snap.get('deletedAt'));
       return {
         ...(at === undefined ? {} : { deletedAt: at }),
         updateTime: snap.updateTime.toMillis(),

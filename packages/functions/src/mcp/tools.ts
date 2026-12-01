@@ -135,6 +135,7 @@ import {
   type Weekday,
   zonedDay,
   isShareId,
+  millisOf as millis,
 } from '@mossgoblin/schema';
 import {
   type CollectionReference,
@@ -199,7 +200,6 @@ const QUEUE_LIMIT = 20;
 /** The most notes one split or merge may make or take. */
 const MAX_PIECES = 20;
 
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
 const iso = (v: unknown) => {
   const ms = millis(v);
   return ms === undefined ? undefined : new Date(ms).toISOString();

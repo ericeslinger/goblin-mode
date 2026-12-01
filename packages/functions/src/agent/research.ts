@@ -5,7 +5,8 @@
 // those under the item; this model never touches the note.
 import type { WebSearchTool20260209 } from '@anthropic-ai/sdk/resources/messages/messages';
 import { FINDINGS_MAX, RUN_MAX_MS } from '@mossgoblin/schema';
-import type { AgentModel, ContentBlock, MessageParam } from './model';
+import { textOf } from './loop';
+import type { AgentModel, MessageParam } from './model';
 
 /** Searches per run: enough for a comparison, not a crawl. */
 export const SEARCH_MAX_USES = 8;
@@ -30,12 +31,6 @@ export const RESEARCH_SYSTEM =
 export function researchBrief(ask: string): string {
   return `Research: ${ask.trim()}`;
 }
-
-const textOf = (content: ContentBlock[]) =>
-  content
-    .map((b) => (b.type === 'text' ? b.text : ''))
-    .join('')
-    .trim();
 
 export interface ResearchOutcome {
   findings: string;

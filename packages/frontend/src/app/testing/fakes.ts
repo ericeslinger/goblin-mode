@@ -5,12 +5,15 @@ import {
   type HabitsConfig,
   type KitchenConfig,
   type ModuleId,
+  byQueue,
   conceptId,
   habitsConfig,
   kitchenConfig,
   madeHistory,
   moduleOn,
   nameIndex,
+  orderAfter,
+  orderBefore,
   paths,
   planId,
 } from '@mossgoblin/schema';
@@ -731,12 +734,14 @@ export class FakeItems {
   /**
    * The listening queue (#249): the episodes set in `episodes` with a
    * `queue`, in order; the writes change `episodes` as the real one's
-   * local marks do.
+   * local marks do. Ordered and placed with schema's helpers, as the
+   * real one is (#349, 2026-12-01), on `now`, which a spec may set.
    */
+  now = () => Date.now();
   readonly queue = computed(() =>
     this.episodes()
       .filter((e): e is ItemRecord & { queue: number } => typeof e.queue === 'number')
-      .sort((a, b) => a.queue - b.queue || (a.id < b.id ? -1 : 1)),
+      .sort(byQueue),
   );
   queued = (id: string) => this.queue().some((e) => e.id === id);
   private place(id: string, queue: number | undefined): void {
@@ -744,11 +749,11 @@ export class FakeItems {
   }
   /** The real ones answer the words to show when the queue is full (review on #252). */
   addToQueue = vi.fn((id: string): string | undefined => {
-    if (!this.queued(id)) this.place(id, (this.queue().at(-1)?.queue ?? 0) + 1000);
+    if (!this.queued(id)) this.place(id, orderAfter(this.queue().at(-1)?.queue, this.now()));
     return undefined;
   });
   playNext = vi.fn((id: string): string | undefined => {
-    this.place(id, (this.queue().find((e) => e.id !== id)?.queue ?? 0) - 1000);
+    this.place(id, orderBefore(this.queue().find((e) => e.id !== id)?.queue, this.now()));
     return undefined;
   });
   removeFromQueue = vi.fn((id: string) => this.place(id, undefined));

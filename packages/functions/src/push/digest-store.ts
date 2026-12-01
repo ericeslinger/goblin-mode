@@ -1,4 +1,4 @@
-import { paths } from '@mossgoblin/schema';
+import { paths, millisOf } from '@mossgoblin/schema';
 import { type Firestore, Timestamp } from 'firebase-admin/firestore';
 import type { DigestStore, DigestSubscriber } from './digest';
 import { firestoreStore } from './firestore-store';
@@ -8,8 +8,6 @@ export const DIGEST_RECORDS = 500;
 
 /** Where the last digest sent is kept: server only, like the day's usage. */
 export const digestStatePath = (uid: string) => paths.usage(uid, 'digest');
-
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
 
 /** The DigestStore over Firestore, as the admin SDK (rules do not apply). */
 export function firestoreDigestStore(db: Firestore): DigestStore {
@@ -50,7 +48,7 @@ export function firestoreDigestStore(db: Firestore): DigestStore {
         const data = d.data();
         const notes = Array.isArray(data['notes']) ? data['notes'] : [];
         return {
-          at: millis(data['at']),
+          at: millisOf(data['at']),
           tool: String(data['tool'] ?? ''),
           summary: String(data['summary'] ?? ''),
           notes: notes.map((n: Record<string, unknown>) => ({

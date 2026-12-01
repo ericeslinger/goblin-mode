@@ -6,6 +6,7 @@ import {
   habitsConfig,
   moduleOn,
   paths,
+  millisOf,
 } from '@mossgoblin/schema';
 import { type Firestore, Timestamp } from 'firebase-admin/firestore';
 import { readHabitDays } from '../mcp/habits';
@@ -24,8 +25,6 @@ import type { NudgeStore, NudgingHabit } from './habit-nudges';
  * one field, the day it was last sent, no shape changed.
  */
 export const nudgeStatePath = (uid: string) => paths.usage(uid, 'habitNudges');
-
-const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : undefined);
 
 function sentMarks(v: unknown): Record<string, string> {
   if (!v || typeof v !== 'object') return {};
@@ -52,7 +51,7 @@ export function firestoreNudgeStore(db: Firestore): NudgeStore {
         // A habit that does not parse is passed over, as everywhere.
         const parsed = Habit.safeParse(d.data());
         if (!parsed.success) return [];
-        const changedAt = millis(d.get('updatedAt'));
+        const changedAt = millisOf(d.get('updatedAt'));
         return [
           {
             uid: owner.id,
@@ -92,7 +91,7 @@ export function firestoreNudgeStore(db: Firestore): NudgeStore {
           })),
         );
         const sentFor = sentMarks(stateSnap.get('sent'))[id];
-        const changedAt = millis(habitSnap.get('updatedAt'));
+        const changedAt = millisOf(habitSnap.get('updatedAt'));
         const due = stillDue({
           ...(parsed.success ? { habit: parsed.data } : {}),
           ...(changedAt !== undefined ? { changedAt } : {}),

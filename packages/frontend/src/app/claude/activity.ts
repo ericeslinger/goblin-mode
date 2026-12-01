@@ -7,6 +7,7 @@ import {
   paths,
   putBackId,
   yesterdayIn,
+  millisOf,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { DB, type Query } from '../data/db';
@@ -40,8 +41,6 @@ export const RUNS_SHOWN = 100;
 /** The latest runs, newest first. */
 export const ACTIVITY_QUERY: Query = { orderBy: ['at', 'desc'], limit: RUNS_SHOWN };
 
-const millis = (v: unknown) => (v as { toMillis?: () => number } | undefined)?.toMillis?.();
-
 const touched = (v: unknown) =>
   Array.isArray(v)
     ? v.map((t: { id?: unknown; title?: unknown; made?: unknown; before?: unknown }) => ({
@@ -55,7 +54,7 @@ const touched = (v: unknown) =>
 export function toRun(id: string, data: Record<string, unknown>): RunRecord {
   return {
     id,
-    at: millis(data['at']),
+    at: millisOf(data['at']),
     agent: agentOf(data),
     tool: String(data['tool'] ?? ''),
     summary: String(data['summary'] ?? ''),

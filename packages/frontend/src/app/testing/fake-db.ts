@@ -1,4 +1,5 @@
 import type { Provider } from '@angular/core';
+import { millisOf } from '@mossgoblin/schema';
 import {
   DB,
   type Data,
@@ -32,6 +33,14 @@ import {
  * reads them (`normalPath`), and ordering follows Firestore's order
  * across types as far as null, booleans, numbers, times and strings;
  * it throws on anything else rather than guess.
+ *
+ * A trap in that first answer (2026-12-01, #349): it arrives inside
+ * `listenDoc` or `listenDocs`, before the call returns, which the SDK
+ * never does. A listener that checks its own registration before
+ * taking an answer (the Reader's shelves) drops it here. Such a spec
+ * uses `held` and `serve()`. Answering in a microtask instead broke 21
+ * specs in five files (11 outside fake-db.spec.ts) that read a
+ * listener's first answer synchronously, so it was not changed.
  */
 
 /** What `timestamp(ms)` returns, and a stored time. */
@@ -110,11 +119,6 @@ const isMap = (v: unknown): v is Record<string, unknown> =>
   !(v instanceof FakeStamp) &&
   !(v instanceof ServerTime) &&
   Object.getPrototypeOf(v) === Object.prototype;
-
-const millisOf = (v: unknown) =>
-  typeof (v as { toMillis?: unknown })?.toMillis === 'function'
-    ? (v as { toMillis: () => number }).toMillis()
-    : undefined;
 
 /** A stable text of a stored value, times by their millis. */
 const key = (v: unknown): string =>

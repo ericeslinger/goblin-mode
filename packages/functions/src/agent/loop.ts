@@ -20,7 +20,8 @@ export interface LoopOutcome {
   inputTokens: number;
 }
 
-const textOf = (content: ContentBlock[]) =>
+/** A turn's text blocks, joined and trimmed (also research.ts's, #349). */
+export const textOf = (content: ContentBlock[]) =>
   content
     .map((b) => (b.type === 'text' ? b.text : ''))
     .join('')
