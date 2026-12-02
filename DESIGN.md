@@ -7887,9 +7887,9 @@ words, and an autolink or a definition naming one is dropped. An
 caption), as the page already shows it, so it is never taken for a
 file. The app says nothing is shareable yet, so it writes no `files`
 and its copies are as before but for PDF links (above): a share
-naming a file that nothing copies or serves would be a broken link. The page draws an
-`f:<n>` image as its caption and an `f:<n>` link as its words, as it
-does any address it does not link to, until step 3.
+naming a file that nothing copies or serves would be a broken link.
+The page draws an `f:<n>` image as its caption and an `f:<n>` link as
+its words, as it does any address it does not link to, until step 3.
 
 *The rules for `files`.* The generated `isValidShare` types `files`
 as a list. Each file is read by index, as a habit's choices are
