@@ -176,6 +176,12 @@ describe('shareBodyHtml', () => {
     expectOnlyAllowed(html);
   });
 
+  it('shows a shared file, `f:<n>`, as its words until the page serves files (#374)', () => {
+    const html = shareBodyHtml('![a kiln](f:1) and [Kiln log.pdf](f:2) ![](f:3)');
+    expect(html).toBe('<p>a kiln and Kiln log.pdf image</p>\n');
+    expectOnlyAllowed(html);
+  });
+
   it('keeps a note’s lines as lines', () => {
     expect(shareBodyHtml('one\ntwo <b>')).toBe('<p>one<br>\ntwo &lt;b&gt;</p>\n');
   });

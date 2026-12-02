@@ -395,4 +395,13 @@ describe('shareCopyOf', () => {
     expect(shareCopyOf({ ...glaze(), kind: 'concept' })).toBeUndefined();
     expect(shareCopyOf({ ...glaze(), locked: true })).toBeUndefined();
   });
+
+  it('shares no photo or file yet, and names no attachment by its id (#374)', async () => {
+    const { shareCopyOf } = await import('./share-copy');
+    const body = 'Glaze\n![kiln](attachment:a1)\nSee [Kiln log.pdf](attachment:p1).';
+    const copy = shareCopyOf({ ...glaze(), body });
+    expect(copy).toEqual({ kind: 'note', title: 'Glaze', body: 'See Kiln log.pdf.' });
+    expect(JSON.stringify(copy)).not.toContain('attachment:');
+    expect(copy).not.toHaveProperty('files');
+  });
 });

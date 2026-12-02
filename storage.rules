@@ -5,7 +5,11 @@ rules_version = '2';
 // Firestore document of the same id. Size and type match the schema's
 // MAX_ATTACHMENT_BYTES and ATTACHMENT_TYPES (packages/schema). Thumbnails
 // are written there by a function (admin, past these rules). Everything
-// else is denied.
+// else is denied, shares/ among it (2026-12-02, Eric, #374; DESIGN.md,
+// Sharing a public copy, Part 2): the copies of a public copy's photos
+// and PDFs, shares/{shareId}/f/<n>, are written by a function and served
+// only by publicShare, so no client reads, lists or writes them, their
+// owner included, and they get no match here.
 service firebase.storage {
   match /b/{bucket}/o {
     match /users/{uid}/attachments/{attachmentId}/{name} {

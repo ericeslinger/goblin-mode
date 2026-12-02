@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Share, autoId } from './index';
+import { SHARE_FILES_MAX, Share, ShareFile, autoId } from './index';
 import {
   SHARE_ID_LENGTH,
   SHARE_ID_PATTERN,
@@ -130,5 +130,25 @@ describe('Share', () => {
     expect(Share.safeParse({ ...base, kind: 'concept' }).success).toBe(false);
     expect(Share.safeParse({ ...base, title: 'x'.repeat(1001) }).success).toBe(false);
     expect(Share.safeParse({ ...base, body: 'x'.repeat(200_001) }).success).toBe(false);
+  });
+
+  it('holds at most 20 photos and PDFs, each its attachment, kind and name (#374)', () => {
+    const photo = { attachmentId: 'a1', kind: 'image' };
+    const pdf = { attachmentId: 'p1', kind: 'pdf', name: 'Kiln log.pdf' };
+    expect(Share.parse({ ...base, files: [photo, pdf] })).toEqual({ ...base, files: [photo, pdf] });
+    expect(SHARE_FILES_MAX).toBe(20);
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ ...photo, attachmentId: `a${i}` }));
+    expect(Share.safeParse({ ...base, files: many(20) }).success).toBe(true);
+    expect(Share.safeParse({ ...base, files: many(21) }).success).toBe(false);
+    // A file is its attachment, its kind and a PDF's name; nothing else of it.
+    expect(ShareFile.parse({ ...pdf, path: 'users/u1/attachments/p1/x.pdf', size: 9 })).toEqual(
+      pdf,
+    );
+    expect(ShareFile.safeParse({ ...photo, kind: 'video' }).success).toBe(false);
+    expect(ShareFile.safeParse({ ...photo, attachmentId: '' }).success).toBe(false);
+    expect(ShareFile.safeParse({ ...photo, attachmentId: 'a'.repeat(65) }).success).toBe(false);
+    expect(ShareFile.safeParse({ ...pdf, name: 'x'.repeat(201) }).success).toBe(false);
+    expect(ShareFile.safeParse({ ...pdf, name: 'x'.repeat(200) }).success).toBe(true);
   });
 });

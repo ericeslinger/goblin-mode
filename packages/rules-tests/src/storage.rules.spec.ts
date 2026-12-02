@@ -62,6 +62,33 @@ describe('storage.rules: attachments (#43)', () => {
   });
 });
 
+describe('storage.rules: shares/ (#374)', () => {
+  // A public copy's files are copied there by a function (admin, past
+  // these rules) and served only by publicShare: no client reads,
+  // lists, writes or deletes one, its owner included.
+  const path = 'shares/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/1';
+
+  it('lets no client read, list, write or delete a shared file', async () => {
+    await env.withSecurityRulesDisabled((ctx) =>
+      ctx.storage().ref(path).put(file(1000), { contentType: 'image/jpeg' }).then(),
+    );
+    const clients = [
+      env.authenticatedContext('owner').storage(),
+      env.authenticatedContext('intruder').storage(),
+      env.unauthenticatedContext().storage(),
+    ];
+    for (const storage of clients) {
+      await assertFails(storage.ref(path).getDownloadURL());
+      await assertFails(storage.ref(path).getMetadata());
+      await assertFails(storage.ref('shares/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f').listAll());
+      await assertFails(storage.ref('shares').listAll());
+      await assertFails(storage.ref(path).put(file(1000), { contentType: 'image/jpeg' }).then());
+      await assertFails(storage.ref('shares/x/f/2').putString('x').then());
+      await assertFails(storage.ref(path).delete());
+    }
+  });
+});
+
 describe('storage.rules: everything else', () => {
   it('denies the owner reading or writing outside attachments', async () => {
     const storage = env.authenticatedContext('owner').storage();

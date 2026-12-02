@@ -28,9 +28,14 @@ export function shareCopyOf(note: NoteRecord): ShareCopy | undefined {
   const source = kind === 'recipe' ? shareSource(note.source?.url) : undefined;
   const title = note.title.trim().slice(0, SHARE_TITLE_MAX);
   // Never thrown into a template: a body the grammar cannot read has no copy.
+  // No attachment is shared yet (2026-12-02, #374): with no say from
+  // here, a photo is left out and a file's link is its words, and no
+  // `attachment:` id reaches the copy. The server copies and serves
+  // shared files in part 2's later steps; until then a copy naming a
+  // file would show a broken one.
   let body: string;
   try {
-    body = withoutTitleLine(publicCopy(note.body), title);
+    body = withoutTitleLine(publicCopy(note.body).body, title);
   } catch {
     return undefined;
   }

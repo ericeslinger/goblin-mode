@@ -7524,7 +7524,9 @@ below; it was 500,000), source 4,096. A note has no bound but
 Firestore's 1 MiB document; the app refuses to share a longer note,
 saying how long it is and how long a copy may be. The note records
 `shareId`, a new optional field, so the app knows it is shared and
-Settings can list what is.
+Settings can list what is. Since 2026-12-02 (#374) a share may also
+hold `files`, the photos and PDFs its body names (Part 2, below);
+the app writes none yet.
 
 *The id.* `newShareId` (`packages/schema/src/shares.ts`): 24 bytes of
 `crypto.getRandomValues`, 32 characters of base64url, 192 bits. Never
@@ -7679,8 +7681,12 @@ read-only; the assistant's `@goblin` at the end of a checkbox item is
 dropped, the item kept; a `✳ Mossgoblin:` line (why the assistant
 could not do an item) is dropped; its findings under `✳ Mossgoblin,
 from the web:` stay as the note shows them, plain words already; an
-attached image (`attachment:`) is dropped until part 2. Reminders
-are their own documents, not text in a body, so none is in a copy.
+attached image (`attachment:`) is dropped until part 2, and since
+2026-12-02 (#374) an attached file's link is its words: before that a
+PDF's link kept its `attachment:<id>` in the copy, which the page
+showed only as words, so no attachment id reaches a share any more.
+Reminders are their own documents, not text in a body, so none is in
+a copy.
 Everything else stays as written, raw HTML included, and the page
 shows it as text. A first line that is the title (a note titled by its
 first words) is left out of the copy's body, so the page shows the
@@ -7847,14 +7853,65 @@ own gate in front of it is covered by its specs. A first call starts
 the function's process, and the journeys stop idle ones every tenth
 account reset (`packages/e2e/src/fixtures.ts`).
 
-**Part 2: media (not built).** A share will carry its photos and
-attachments as public copies of their own: files copied at share time
-to a path under the share, `shares/{shareId}/...` in Storage, owner-only
-in the rules like the document, named by it, and served by
-`publicShare` itself from `/s/<id>/f/<n>` under the same owner check,
-which keeps `img-src 'self'`. An
-attachment's own path stays owner-only. Stop sharing and Trash will
-delete the copies with the document.
+**Part 2: photos and files (Eric, 2026-12-02, #374; being built).**
+The sketch that stood here (2026-11-26) holds, with one change: the
+copies in Storage are not owner-only but no client's at all. A share
+carries the photos and PDFs its body names as copies of their own,
+made by a function from the share's write into
+`shares/{shareId}/f/<n>` in Storage (photos re-encoded, which drops
+their location; PDFs as they are), served by `publicShare` itself from
+`/s/<id>/f/<n>` under the same owner check, which keeps
+`img-src 'self'`. An attachment's own path stays owner-only. Update
+the shared copy re-copies what changed; Stop sharing and Trash delete
+the copies with the document. Caps: 20 files a share
+(`SHARE_FILES_MAX`), a PDF at most 10 MB (`SHARE_FILE_PDF_MAX_BYTES`),
+50 MB a share (`SHARE_BYTES_MAX`); a photo is whatever 2,400 px on its
+long side makes it. Never shared: originals, file names, location,
+thumbnails, a PDF's or page's extracted text, HEIC photos. A saved web
+page stays a link to the page. It is built in five steps: the schema,
+grammar and rules; the copy step; serving and the page; the app; PDFs.
+
+*Built so far (2026-12-02, step 1).* `ShareFile` and an optional
+`Share.files` (`packages/schema/src/model.ts`): each file is an
+`attachmentId` (1 to 64), a `kind` (`image` or `pdf`) and, for a PDF,
+a `name` (at most 200) to download it as; the attachment id is never
+shown. The body names file n (counting from 1, its place in `files`)
+as `![caption](f:<n>)` or `[words](f:<n>)`. `publicCopy(body,
+shareable?)` returns `{ body, files }`: an attachment the caller says
+to share becomes `f:<n>`, numbered in the order the body first names
+each; any other is left out, a photo dropped and a file's link its
+words, and an autolink or a definition naming one is dropped. An
+`f:` address Eric wrote himself is its words (a photo's, its
+caption), as the page already shows it, so it is never taken for a
+file. The app says nothing is shareable yet, so it writes no `files` and its copies
+are as before but for PDF links (above): a share naming a file that
+nothing copies or serves would be a broken link. The page draws an
+`f:<n>` image as its caption and an `f:<n>` link as its words, as it
+does any address it does not link to, until step 3.
+
+*The rules for `files`.* The generated `isValidShare` types `files`
+as a list. Each file is read by index, as a habit's choices are
+(`isShareFiles`, `isShareFile` in `firestore.rules`), but not with a
+generated validator: the rules count at most 1,000 expressions a
+request, and twenty generated `ShareFile` validators with their
+bounds passed it at ten files (measured on the emulator, 2026-12-02).
+So each file gets only the checks that fit, written by hand: its keys,
+its attachment id a string of 1 to 64, and its kind;
+`packages/schema/src/rules/share-rules.spec.ts` holds them to
+`ShareFile`. A PDF's `name` is not checked in the rules; the server
+is to read each file through `ShareFile` before it copies or serves
+one. A rules test writes twenty named files in the app's batch, so a
+field that tips the count over fails there. Storage has no rule for
+`shares/`: the catch-all denies it to every client, the owner
+included, and a storage rules test proves it.
+
+*Still to come.* Step 2, the copy step: a trigger on the share's
+write copies and cleans each file into Storage, and `shareDeleted`
+and the sweep delete copies. Step 3, `/s/<id>/f/<n>` in `publicShare`
+and the Worker, and the page drawing `<img>`. Step 4, the app: sharing
+sends `files`, and the back of the note and Settings say what goes,
+what waits on an upload and what was left out. Step 5, PDFs as
+downloads. Until step 4 no photo or file is shared.
 
 ## Security
 
