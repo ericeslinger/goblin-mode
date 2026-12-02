@@ -8,11 +8,11 @@ import {
   type ShareFilesStore,
   copyUploaded,
   removeShareCopies,
+  retrying,
   shareFiles,
   sweepShareCopies,
-  RETRY_FOR_MS,
+  SYNC_WAITS_MS,
   syncShareFiles,
-  tooOldToRetry,
 } from './files';
 import { shareCopier, sharpShareCopy } from './files-store';
 
@@ -629,12 +629,32 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     }
   });
 
-  it('gives up on an event older than its retry window', () => {
-    const now = Date.parse('2026-12-02T12:00:00Z');
-    expect(tooOldToRetry('2026-12-02T11:00:00Z', now)).toBe(false);
-    expect(tooOldToRetry(new Date(now - RETRY_FOR_MS).toISOString(), now)).toBe(false);
-    expect(tooOldToRetry(new Date(now - RETRY_FOR_MS - 1).toISOString(), now)).toBe(true);
-    expect(tooOldToRetry('not a time', now)).toBe(false);
+  it('tries a failed run again after each wait, then throws the last error', async () => {
+    const slept: number[] = [];
+    const sleep = async (ms: number) => void slept.push(ms);
+    let calls = 0;
+    const twice = async () => {
+      if (++calls < 3) throw new Error(`503 #${calls}`);
+      return 'done';
+    };
+    const failures: number[] = [];
+    await expect(retrying(twice, SYNC_WAITS_MS, sleep, (_e, n) => failures.push(n))).resolves.toBe(
+      'done',
+    );
+    expect(calls).toBe(3);
+    expect(slept).toEqual([...SYNC_WAITS_MS]);
+    expect(failures).toEqual([1, 2]);
+
+    calls = 0;
+    slept.length = 0;
+    const never = async () => {
+      throw new Error(`503 #${++calls}`);
+    };
+    await expect(retrying(never, SYNC_WAITS_MS, sleep)).rejects.toThrow('503 #3');
+    expect(slept).toEqual([...SYNC_WAITS_MS]);
+
+    calls = 0;
+    await expect(retrying(async () => ++calls, SYNC_WAITS_MS, sleep)).resolves.toBe(1);
   });
 
   it('removes every copy of a share that is gone, however it was woken', async () => {

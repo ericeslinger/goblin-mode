@@ -8075,12 +8075,16 @@ until step 3, so no photo is copied or shown yet. In
   files before or after the write, which is every share today. 1 GiB,
   300 s, one share at a time an instance, in us-central1 with the
   other Firestore triggers; not measured.
-- Retried (review of #380, 2026-12-02): a Storage or Firestore error
-  fails the run and `shareWritten` has `retry`, the one trigger here
-  that does, since every step is idempotent and reads the share
-  afresh. An event more than two hours old is dropped, logged, so an
-  error that never clears is not retried for the platform's day. Only
-  a file that cannot be a copy (its bytes no photo, or one the
+- Tried again (2026-12-02): a Storage or Firestore error fails the
+  try, and the sync is tried three times inside the one run, 2 and 8
+  seconds apart, since every step is idempotent and reads the share
+  afresh. A failure that outlasts them fails the run, logged, and the
+  next Update or upload repairs it. For a few hours that day
+  `shareWritten` had the platform's `retry` instead (review of #380):
+  a non-interactive deploy refuses a function with a failure policy
+  unless given `--force`, which this deploy does not pass
+  (scripts/deploy-functions.sh), and that merge's deploy failed.
+  Only a file that cannot be a copy (its bytes no photo, or one the
   library cannot re-encode) is left out without failing.
 - It acts only for a share whose `owner` is `OWNER_UID`, and copies
   only from that owner's own attachments: the record at

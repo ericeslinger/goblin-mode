@@ -310,18 +310,34 @@ async function copyOf(
 }
 
 /**
- * How long a failed share write is retried (review of #380). Functions
- * retry an event for up to a day; past this the run gives up, logged,
- * so an error that never clears cannot cost a day of retries. Every
- * step is idempotent and reads the share afresh, so a retry, or any
- * later write or upload, finishes what a failed run left.
+ * The waits between tries of a share's sync (2026-12-02, replacing the
+ * platform's `retry`, which a non-interactive deploy refuses without
+ * `--force`; scripts/deploy-functions.sh says why that is not passed).
+ * Three tries in all, inside the one run. Every step is idempotent and
+ * reads the share afresh, so a later try, or any later write or upload,
+ * finishes what a failed one left.
  */
-export const RETRY_FOR_MS = 2 * 60 * 60 * 1000;
+export const SYNC_WAITS_MS: readonly number[] = [2_000, 8_000];
 
-/** Whether an event from `time` (RFC 3339) is too old to try again at `now`. */
-export function tooOldToRetry(time: string, now: number): boolean {
-  const at = Date.parse(time);
-  return Number.isFinite(at) && now - at > RETRY_FOR_MS;
+/**
+ * `run`, tried again after each of `waits` while it throws; the last
+ * error is thrown on. `sleep` is the wait, the spec's to replace.
+ */
+export async function retrying<T>(
+  run: () => Promise<T>,
+  waits: readonly number[],
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  failed: (err: unknown, tries: number) => void = () => undefined,
+): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (tries > waits.length) throw err;
+      failed(err, tries);
+      await sleep(waits[tries - 1]!);
+    }
+  }
 }
 
 /**

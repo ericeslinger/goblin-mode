@@ -64,4 +64,19 @@ describe('functions boundary', () => {
     // The whole index imported cold: about 3 s alone, and it passed the
     // default 5 s beside the other projects in the gate (2026-12-02).
   }, 30_000);
+
+  // A non-interactive `firebase deploy` refuses an event trigger with a
+  // failure policy unless given `--force`, which the deploy does not
+  // pass (scripts/deploy-functions.sh). `shareWritten` had one for a
+  // few hours and that merge's deploy failed (2026-12-02, #380).
+  it('gives no event trigger the platform retry', async () => {
+    const mod: Record<string, unknown> = await import('./index');
+    const retried = Object.entries(mod)
+      .filter(([, fn]) => {
+        const endpoint = (fn as { __endpoint?: { eventTrigger?: { retry?: unknown } } }).__endpoint;
+        return endpoint?.eventTrigger !== undefined && endpoint.eventTrigger.retry !== false;
+      })
+      .map(([name]) => name);
+    expect(retried).toEqual([]);
+  }, 30_000);
 });
