@@ -1559,6 +1559,104 @@ describe('NotesService', () => {
       expect(notes.find(PANTRY_ID)?.body).toBe(words);
     });
 
+    // In Trash (2026-12-02, #364): a whole write would replace the note,
+    // his words and the Trash stamp with them. Nothing is written; Kitchen
+    // offers Restore instead.
+    const deleted = { toMillis: () => CLOCK };
+
+    it('never writes over a plan in Trash, and opens it once it is restored', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const words = '## Week of Nov 9\n\n- [ ] Mon dinner: [[Shakshuka]]\n';
+      const plan = { body: words, title: 'Meals', kind: 'mealplan', periodStart: START };
+      push([{ id: PLAN, data: { ...plan, deletedAt: deleted } }]);
+      expect(notes.ensurePlan(START, config)).toBeUndefined();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(notes.exists(PLAN)).toBe(false);
+      expect(notes.trashed(PLAN)).toMatchObject({ body: words, deletedAt: CLOCK });
+      // Restore, as Trash does it: one merged write, and none from the plan.
+      notes.setDeleted(PLAN, false);
+      expect(api.set.mock.calls.map(([, path, , merge]) => [path, merge])).toEqual([
+        [`users/u1/notes/${PLAN}`, true],
+      ]);
+      push([{ id: PLAN, data: plan }]);
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(api.set).toHaveBeenCalledTimes(1);
+      expect(notes.find(PLAN)?.body).toBe(words);
+    });
+
+    it('never writes over the pantry in Trash, and opens it once it is restored', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const words = '## Produce\n\n- 3 lemons\n';
+      const pantry = { body: words, title: PANTRY_TITLE, kind: 'pantry' };
+      push([{ id: PANTRY_ID, data: { ...pantry, deletedAt: deleted } }]);
+      expect(notes.ensurePantry()).toBeUndefined();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(notes.trashed(PANTRY_ID)).toMatchObject({ body: words, deletedAt: CLOCK });
+      notes.setDeleted(PANTRY_ID, false);
+      push([{ id: PANTRY_ID, data: pantry }]);
+      expect(notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(api.set).toHaveBeenCalledTimes(1);
+      expect(api.set.mock.calls[0][3]).toBe(true);
+    });
+
+    it('takes a pantry or plan this device made as in Trash once another writer puts it there', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([]);
+      expect(notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      const pantry = { body: PANTRY_BODY, title: PANTRY_TITLE, kind: 'pantry' };
+      const plan = { body: 'his week', kind: 'mealplan', periodStart: START };
+      push([
+        { id: PANTRY_ID, data: { ...pantry, deletedAt: deleted } },
+        { id: PLAN, data: { ...plan, deletedAt: deleted } },
+      ]);
+      expect(notes.ensurePantry()).toBeUndefined();
+      expect(notes.ensurePlan(START, config)).toBeUndefined();
+      // Each written once, before it went to Trash.
+      expect(api.set.mock.calls.map(([, path]) => path)).toEqual([
+        `users/u1/notes/${PANTRY_ID}`,
+        `users/u1/notes/${FISH_ID}`,
+        `users/u1/notes/${PLAN}`,
+      ]);
+    });
+
+    it('makes the plan but no fish stub over the fish recipe in Trash', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const fishWords = '## Ingredients\n\n- 2 cod fillets\n\n## Method\n\nBake.\n\n## Notes\n';
+      push([
+        {
+          id: FISH_ID,
+          data: { body: fishWords, title: FISH_NAME, kind: 'recipe', deletedAt: deleted },
+        },
+      ]);
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(api.set.mock.calls.map(([, path, , merge]) => [path, merge])).toEqual([
+        [`users/u1/notes/${PLAN}`, false],
+      ]);
+      // Its fish link resolves as any name with no note does.
+      expect(api.set.mock.calls[0][2]).toMatchObject({
+        body: planBody(START, config),
+        links: ['c-fish-of-the-week'],
+      });
+      expect(notes.trashed(FISH_ID)).toMatchObject({ body: fishWords, deletedAt: CLOCK });
+    });
+
+    it('counts an archived plan or pantry as there, and writes nothing', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([
+        { id: PLAN, data: { body: 'old week', kind: 'mealplan', archived: true } },
+        { id: PANTRY_ID, data: { body: 'old pantry', kind: 'pantry', archived: true } },
+      ]);
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(api.set).not.toHaveBeenCalled();
+    });
+
     it('imports a link as a recipe at once, offline too, named after its site and numbered when taken', () => {
       const t = setup();
       expect(t.notes.importRecipe('https://example.com/soup')).toBeUndefined();

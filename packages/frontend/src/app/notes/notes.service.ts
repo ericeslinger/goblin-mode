@@ -1598,10 +1598,17 @@ export class NotesService {
    * the "Fish of the week" placeholder recipe if nothing has that name.
    * The id is derived, so every device and Claude make the same note.
    * Undefined until the notes are here, since a plan another device
-   * made must not be written over.
+   * made must not be written over, and while the plan is in Trash
+   * (2026-12-02, #364): a whole write would replace it, Eric's words and
+   * its Trash stamp with them, so Kitchen offers Restore instead. Nor is
+   * the fish stub written over one in Trash; the plan's link to it then
+   * resolves as any name with no note does. Trash is asked first: a plan
+   * this device wrote this session and another writer put in Trash is
+   * not opened as live. Trash is empty until the notes are here.
    */
   ensurePlan(start: string, config: KitchenConfig): string | undefined {
     const id = planId(start);
+    if (this.trashed(id)) return undefined;
     if (this.exists(id)) return id;
     if (!this.uid || !this.ready) return undefined;
     const now = this.api.serverTime();
@@ -1613,7 +1620,12 @@ export class NotesService {
       deviceId: this.deviceId(),
     };
     const body = planBody(start, config);
-    if (body.includes(`[[${FISH_NAME}]]`) && !this.names().has(normalizeName(FISH_NAME))) {
+    const fishTrashed = this.trashed(FISH_ID) !== undefined;
+    if (
+      body.includes(`[[${FISH_NAME}]]`) &&
+      !this.names().has(normalizeName(FISH_NAME)) &&
+      !fishTrashed
+    ) {
       this.written.add(FISH_ID);
       const fish = {
         ...stamp,
@@ -1626,7 +1638,9 @@ export class NotesService {
       };
       this.api.set(this.fb.db, paths.note(this.uid, FISH_ID), fish, false).catch(report);
     }
-    const names = new Map(this.names()).set(normalizeName(FISH_NAME), FISH_ID);
+    const names = fishTrashed
+      ? this.names()
+      : new Map(this.names()).set(normalizeName(FISH_NAME), FISH_ID);
     const data = {
       ...stamp,
       kind: 'mealplan',
@@ -1645,9 +1659,11 @@ export class NotesService {
   /**
    * What is on hand (#131): the pantry note, made now if this device has
    * not seen it, with its name and the store's sections. Its id is
-   * fixed, like the context note's. Undefined until the notes are here.
+   * fixed, like the context note's. Undefined until the notes are here,
+   * and while it is in Trash, as for the plan (2026-12-02, #364).
    */
   ensurePantry(): string | undefined {
+    if (this.trashed(PANTRY_ID)) return undefined;
     if (this.exists(PANTRY_ID)) return PANTRY_ID;
     if (!this.uid || !this.ready) return undefined;
     const now = this.api.serverTime();

@@ -1,13 +1,17 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
-import { FISH_ID } from '@mossgoblin/schema';
+import { FISH_ID, PANTRY_ID } from '@mossgoblin/schema';
 import { FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
 import { GroceryService } from './grocery.service';
+import { NOW } from '../platform/platform';
+import { KitchenPantry } from './kitchen-pantry';
 import { KitchenRecipes } from './kitchen-recipes';
 import { KitchenShopping } from './kitchen-shopping';
+import { KitchenWeek } from './kitchen-week';
 
 const LIST = 'Shopping list\n\n## Produce\n- [ ] limes\n- [x] onions\n\n## Dry goods\n- [ ] rice';
 
@@ -153,5 +157,125 @@ describe('Kitchen tabs (#220)', () => {
     expect(fake.createRecipe).toHaveBeenLastCalledWith('Miso soup');
     expect(navigate).toHaveBeenCalledWith(['/n', expect.any(String)]);
     expect(el.querySelector('form')).toBeNull();
+  });
+});
+
+// A plan or the pantry in Trash is never made again over it (2026-12-02,
+// #364): the tab says so, with Restore, Trash's own way back, and opens
+// the note once it is back.
+describe('Kitchen with its note in Trash (#364)', () => {
+  // Wednesday, Nov 11, 2026: its week starts Monday the 9th.
+  const WED = Date.parse('2026-11-11T12:00:00Z');
+
+  function trashed(notes: NoteRecord[], day?: string) {
+    const fake = new FakeNotes();
+    const modules = new FakeModules();
+    modules.set('kitchen', true);
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: NotesService, useValue: fake },
+        { provide: ModulesService, useValue: modules },
+        { provide: NOW, useValue: () => WED },
+        ...(day
+          ? [
+              {
+                provide: ActivatedRoute,
+                useValue: { paramMap: of(convertToParamMap({ day })) },
+              },
+            ]
+          : []),
+      ],
+    });
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    fake.trash.set(notes.map((n) => ({ ...n, deletedAt: WED })));
+    // As the snapshot does after Restore: out of Trash, into the notes.
+    fake.setDeleted.mockImplementation((id, deleted) => {
+      const note = fake.trashed(id);
+      if (deleted || !note) return;
+      fake.trash.update((list) => list.filter((n) => n.id !== id));
+      fake.notes.update((list) => [...list, { ...note, deletedAt: undefined }]);
+    });
+    fake.signIn([]);
+    return { fake, navigate };
+  }
+
+  const restoreButton = (el: HTMLElement) =>
+    [...el.querySelectorAll('button')].find((b) => text(b) === 'Restore');
+
+  it('says this week’s plan is in Trash, and opens it once Restore brings it back', async () => {
+    const plan: NoteRecord = {
+      ...noteRecord('meals-2026-11-09', '## Week of Nov 9\n\n- [ ] Mon dinner: [[Dal]]'),
+      kind: 'mealplan',
+      periodStart: '2026-11-09',
+    };
+    const { fake, navigate } = trashed([plan]);
+    const fixture = TestBed.createComponent(KitchenWeek);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(fake.ensurePlan).toHaveBeenCalledWith('2026-11-09', expect.anything());
+    expect(navigate).not.toHaveBeenCalled();
+    const status = el.querySelector('[role="status"]')!;
+    expect(text(status)).toBe('This week’s plan is in Trash.');
+    expect(el.textContent).not.toContain('Opening the week');
+    const restore = restoreButton(el)!;
+    expect(restore.getAttribute('type')).toBe('button');
+    expect(restore.getAttribute('aria-describedby')).toBe(status.id);
+    // No way to start a new one over it: that is Eric's call (#364).
+    expect([...el.querySelectorAll('main > button')].map(text)).toEqual(['Restore']);
+
+    restore.click();
+    await fixture.whenStable();
+    expect(fake.setDeleted).toHaveBeenCalledWith('meals-2026-11-09', false);
+    expect(navigate).toHaveBeenCalledWith(['/n', 'meals-2026-11-09'], { replaceUrl: true });
+    expect(restoreButton(el)).toBeUndefined();
+  });
+
+  it('names another week’s plan by its week', async () => {
+    const plan: NoteRecord = {
+      ...noteRecord('meals-2026-11-16', '## Week of Nov 16'),
+      kind: 'mealplan',
+      periodStart: '2026-11-16',
+    };
+    trashed([plan], '2026-11-18');
+    const fixture = TestBed.createComponent(KitchenWeek);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(text(el.querySelector('[role="status"]'))).toBe(
+      'The plan for the week of Nov 16 is in Trash.',
+    );
+  });
+
+  it('says the pantry is in Trash, and opens it once Restore brings it back', async () => {
+    const pantry: NoteRecord = {
+      ...noteRecord(PANTRY_ID, '## Produce\n\n- 3 lemons'),
+      kind: 'pantry',
+      title: 'On hand',
+    };
+    const { fake, navigate } = trashed([pantry]);
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(fake.ensurePantry).toHaveBeenCalled();
+    expect(fake.written.has(PANTRY_ID)).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    const status = el.querySelector('[role="status"]')!;
+    expect(text(status)).toBe('The pantry is in Trash.');
+    const restore = restoreButton(el)!;
+    expect(restore.getAttribute('aria-describedby')).toBe(status.id);
+    expect([...el.querySelectorAll('main > button')].map(text)).toEqual(['Restore']);
+
+    restore.click();
+    await fixture.whenStable();
+    expect(fake.setDeleted).toHaveBeenCalledWith(PANTRY_ID, false);
+    expect(navigate).toHaveBeenCalledWith(['/n', PANTRY_ID], { replaceUrl: true });
+  });
+
+  it('opens the pantry at once when it is not in Trash', async () => {
+    const { navigate } = trashed([]);
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    expect(navigate).toHaveBeenCalledWith(['/n', PANTRY_ID], { replaceUrl: true });
+    expect(restoreButton(fixture.nativeElement as HTMLElement)).toBeUndefined();
   });
 });
