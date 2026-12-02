@@ -10,9 +10,11 @@ import {
   removeShareCopies,
   shareFiles,
   sweepShareCopies,
+  RETRY_FOR_MS,
   syncShareFiles,
+  tooOldToRetry,
 } from './files';
-import { sharpShareCopy } from './files-store';
+import { shareCopier, sharpShareCopy } from './files-store';
 
 const OWNER = 'u1';
 const S = 'AbCdEfGhIjKlMnOpQrStUvWxYz012-_9';
@@ -121,24 +123,45 @@ class FakeStore implements ShareFilesStore {
   }
 }
 
+const EXIF = {
+  IFD0: { Make: 'Phone', Model: 'Camera' },
+  IFD3: {
+    GPSLatitudeRef: 'N',
+    GPSLatitude: '51/1 30/1 0/1',
+    GPSLongitudeRef: 'W',
+    GPSLongitude: '0/1 7/1 0/1',
+  },
+};
+const XMP =
+  '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+  '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="51,30.0N"/>' +
+  '</rdf:RDF></x:xmpmeta>';
+
+/** Whether EXIF holds the GPS IFD's pointer tag, 0x8825, in either byte order. */
+const hasGps = (exif: Buffer | undefined) =>
+  !!exif && (exif.includes(Buffer.from([0x88, 0x25])) || exif.includes(Buffer.from([0x25, 0x88])));
+
+/** Asserts a copy carries no metadata at all, nor any trace of it in its bytes. */
+async function expectNoMetadata(bytes: Uint8Array, format: string) {
+  const meta = await sharp(bytes).metadata();
+  expect(meta.format).toBe(format);
+  expect(meta.exif).toBeUndefined();
+  expect(meta.xmp).toBeUndefined();
+  expect(meta.iptc).toBeUndefined();
+  expect(meta.icc).toBeUndefined();
+  const text = Buffer.from(bytes).toString('latin1');
+  for (const mark of ['Exif', 'GPS', 'xmpmeta', 'XMP', 'Phone', '51.5N']) {
+    expect(text).not.toContain(mark);
+  }
+  return meta;
+}
+
 /** A phone photo: landscape pixels turned by EXIF, with GPS in EXIF and in XMP. */
 async function phonePhoto(width = 64, height = 48): Promise<Uint8Array> {
   return sharp({ create: { width, height, channels: 3, background: '#3a7a4c' } })
     .jpeg()
-    .withExif({
-      IFD0: { Make: 'Phone', Model: 'Camera' },
-      IFD3: {
-        GPSLatitudeRef: 'N',
-        GPSLatitude: '51/1 30/1 0/1',
-        GPSLongitudeRef: 'W',
-        GPSLongitude: '0/1 7/1 0/1',
-      },
-    })
-    .withXmp(
-      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
-        '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="51,30.0N"/>' +
-        '</rdf:RDF></x:xmpmeta>',
-    )
+    .withExif(EXIF)
+    .withXmp(XMP)
     .withIccProfile('p3')
     .withMetadata({ orientation: 6 })
     .toBuffer();
@@ -159,6 +182,46 @@ const png = (alpha: boolean) =>
 const GIF = Uint8Array.from(
   Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
 );
+
+/** GIF data sub-blocks: at most 255 bytes each, then a zero. */
+function subBlocks(data: Buffer): Buffer {
+  const out: Buffer[] = [];
+  for (let i = 0; i < data.length; i += 255) {
+    const chunk = data.subarray(i, i + 255);
+    out.push(Buffer.from([chunk.length]), chunk);
+  }
+  return Buffer.concat([...out, Buffer.from([0])]);
+}
+
+/**
+ * An animation of three 300 by 100 frames carrying a comment block and
+ * an XMP application block with a location, put after the colour
+ * table, where an editor writes them.
+ */
+async function taggedGif(): Promise<Buffer> {
+  const frames = await Promise.all(
+    ['#f00', '#0f0', '#00f'].map((background) =>
+      sharp({ create: { width: 300, height: 100, channels: 3, background } })
+        .png()
+        .toBuffer(),
+    ),
+  );
+  const gif = await sharp(frames, { join: { animated: true } })
+    .gif({ delay: [100, 100, 100], loop: 0 })
+    .toBuffer();
+  const flags = gif[10];
+  const at = 13 + (flags & 0x80 ? 3 * 2 ** ((flags & 7) + 1) : 0);
+  const comment = Buffer.concat([
+    Buffer.from([0x21, 0xfe]),
+    subBlocks(Buffer.from('taken at home, 51.5N')),
+  ]);
+  const xmp = Buffer.concat([
+    Buffer.from([0x21, 0xff, 0x0b]),
+    Buffer.from('XMP DataXMP'),
+    subBlocks(Buffer.from(XMP)),
+  ]);
+  return Buffer.concat([gif.subarray(0, at), comment, xmp, gif.subarray(at)]);
+}
 /** The first bytes of a HEIC file: what the sniffer reads. */
 const HEIC = Uint8Array.from([0, 0, 0, 0x18, ...Buffer.from('ftypheic'), 0, 0, 0, 0]);
 const PDF = Uint8Array.from(Buffer.from('%PDF-1.7\n%%EOF'));
@@ -202,10 +265,7 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     const s = new FakeStore();
     const original = await phonePhoto();
     const before = await sharp(original).metadata();
-    // The GPS IFD's pointer tag, 0x8825, in either byte order.
-    const gps = (exif: Buffer) =>
-      exif.includes(Buffer.from([0x88, 0x25])) || exif.includes(Buffer.from([0x25, 0x88]));
-    expect(gps(before.exif!)).toBe(true);
+    expect(hasGps(before.exif)).toBe(true);
     expect(before.xmpAsString).toContain('GPSLatitude');
     expect(before.xmp).toBeDefined();
     expect(before.icc).toBeDefined();
@@ -251,18 +311,115 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     expect([meta.width, meta.height]).toEqual([2400, 480]);
   });
 
-  it('keeps transparency as WebP, makes an opaque PNG a JPEG, and copies a GIF as it is', async () => {
+  it('keeps transparency as WebP and makes an opaque PNG a JPEG', async () => {
     const s = new FakeStore();
     s.put(`${dir('a1')}/clear.png`, await png(true), {});
     s.put(`${dir('a2')}/flat.png`, await png(false), {});
-    s.put(`${dir('a3')}/move.gif`, GIF, {});
-    s.setShare(S, { files: [image('a1'), image('a2'), image('a3')] });
-    expect(await sync(s)).toMatchObject({ copied: 3 });
+    s.setShare(S, { files: [image('a1'), image('a2')] });
+    expect(await sync(s)).toMatchObject({ copied: 2 });
     expect(s.copy(S, '1')!.contentType).toBe('image/webp');
     expect((await sharp(s.copy(S, '1')!.bytes).metadata()).hasAlpha).toBe(true);
     expect(s.copy(S, '2')!.contentType).toBe('image/jpeg');
-    expect(s.copy(S, '3')!.contentType).toBe('image/gif');
-    expect(Buffer.from(s.copy(S, '3')!.bytes)).toEqual(Buffer.from(GIF));
+  });
+
+  it('leaves no metadata on every other way in: PNG to WebP, WebP to JPEG, CMYK JPEG (review of #380)', async () => {
+    const s = new FakeStore();
+    const clearPng = await sharp(await png(true))
+      .png()
+      .withExif(EXIF)
+      .withXmp(XMP)
+      .toBuffer();
+    const webp = await sharp({ create: { width: 20, height: 10, channels: 3, background: '#123' } })
+      .webp()
+      .withExif(EXIF)
+      .withXmp(XMP)
+      .toBuffer();
+    const cmyk = await sharp({ create: { width: 20, height: 10, channels: 3, background: '#a33' } })
+      .toColourspace('cmyk')
+      .jpeg()
+      .withExif(EXIF)
+      .withXmp(XMP)
+      .toBuffer();
+    // Each fixture really carries what must not go.
+    for (const [bytes, format] of [
+      [clearPng, 'png'],
+      [webp, 'webp'],
+      [cmyk, 'jpeg'],
+    ] as const) {
+      const meta = await sharp(bytes).metadata();
+      expect(meta.format).toBe(format);
+      expect(hasGps(meta.exif), format).toBe(true);
+      expect(meta.xmpAsString, format).toContain('GPSLatitude');
+    }
+    expect((await sharp(cmyk).metadata()).space).toBe('cmyk');
+
+    s.put(`${dir('a1')}/clear.png`, clearPng, {});
+    s.put(`${dir('a2')}/photo.webp`, webp, {});
+    s.put(`${dir('a3')}/print.jpg`, cmyk, {});
+    s.setShare(S, { files: [image('a1'), image('a2'), image('a3')] });
+    expect(await sync(s)).toMatchObject({ copied: 3 });
+    expect(s.copy(S, '1')!.contentType).toBe('image/webp');
+    await expectNoMetadata(s.copy(S, '1')!.bytes, 'webp');
+    expect(s.copy(S, '2')!.contentType).toBe('image/jpeg');
+    await expectNoMetadata(s.copy(S, '2')!.bytes, 'jpeg');
+    expect(s.copy(S, '3')!.contentType).toBe('image/jpeg');
+    expect((await expectNoMetadata(s.copy(S, '3')!.bytes, 'jpeg')).space).toBe('srgb');
+  });
+
+  it('re-encodes a GIF, keeping its frames and dropping its XMP and comment (review of #380)', async () => {
+    const s = new FakeStore();
+    const gif = await taggedGif();
+    // The fixture carries both blocks, and three frames.
+    const raw = gif.toString('latin1');
+    expect(raw).toContain('XMP DataXMP');
+    expect(raw).toContain('GPSLatitude');
+    expect(raw).toContain('taken at home, 51.5N');
+    expect((await sharp(gif, { animated: true }).metadata()).pages).toBe(3);
+
+    s.put(`${dir('a1')}/move.gif`, gif, {});
+    s.put(`${dir('a2')}/dot.gif`, GIF, {});
+    s.setShare(S, { files: [image('a1'), image('a2')] });
+    expect(await sync(s)).toMatchObject({ copied: 2 });
+    const copy = s.copy(S, '1')!;
+    expect(copy.contentType).toBe('image/gif');
+    const meta = await sharp(copy.bytes, { animated: true }).metadata();
+    expect(meta.format).toBe('gif');
+    expect(meta.pages).toBe(3);
+    expect(meta.xmp).toBeUndefined();
+    expect(meta.comments).toBeUndefined();
+    const text = Buffer.from(copy.bytes).toString('latin1');
+    for (const mark of ['XMP', 'xmpmeta', 'GPS', 'taken at home', '51.5N']) {
+      expect(text).not.toContain(mark);
+    }
+    expect(s.copy(S, '2')!.contentType).toBe('image/gif');
+  });
+
+  it('bounds a GIF’s frames at 2400 px, and leaves out one past its pixel bound', async () => {
+    const s = new FakeStore();
+    const frames = await Promise.all(
+      ['#f00', '#00f'].map((background) =>
+        sharp({ create: { width: 3000, height: 60, channels: 3, background } })
+          .png()
+          .toBuffer(),
+      ),
+    );
+    const wide = await sharp(frames, { join: { animated: true } })
+      .gif()
+      .toBuffer();
+    s.put(`${dir('a1')}/wide.gif`, wide, {});
+    s.setShare(S, { files: [image('a1')] });
+    await sync(s);
+    const meta = await sharp(s.copy(S, '1')!.bytes, { animated: true }).metadata();
+    expect([meta.width, meta.pageHeight, meta.pages]).toEqual([2400, 48, 2]);
+
+    // The bound counts every frame: never copied raw instead.
+    const t = new FakeStore();
+    t.put(`${dir('a1')}/move.gif`, await taggedGif(), {});
+    t.setShare(S, { files: [image('a1')] });
+    const tight = shareCopier(300 * 100 * 3 - 1);
+    expect(await sync(t, tight)).toEqual({ copied: 0, kept: 0, removed: 0, skipped: 1 });
+    expect(t.names(S)).toEqual([]);
+    expect(await sync(t, shareCopier(300 * 100 * 3))).toMatchObject({ copied: 1 });
   });
 
   it('leaves out HEIC, a PDF (step 5), bytes that are not a photo, and an unreadable photo', async () => {
@@ -288,7 +445,7 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     );
     expect(report).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 5 });
     expect(s.names(S)).toEqual(['f/6']);
-    expect(warned).toContain('a photo could not be copied');
+    expect(warned).toContain('a photo could not be re-encoded; not shared');
   });
 
   it('acts only for the deployment’s owner', async () => {
@@ -440,6 +597,44 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     };
     await sync(s);
     expect(s.copy(S, '1')!.metadata?.['attachmentId']).toBe('a2');
+  });
+
+  it('removes what it wrote when the share is deleted during its last pass (review of #380)', async () => {
+    const s = new FakeStore();
+    s.put(`${dir('a1')}/x.gif`, GIF, {});
+    s.put(`${dir('a2')}/y.gif`, GIF, {});
+    s.setShare(S, { files: [image('a1')] });
+    // Each pass's write changes the share, and the third deletes it.
+    let writes = 0;
+    s.onWrite = () => {
+      writes++;
+      if (writes === 1) s.setShare(S, { files: [image('a2')] });
+      if (writes === 2) s.setShare(S, { files: [image('a1')] });
+      if (writes === 3) s.shares.delete(S);
+    };
+    expect(await sync(s)).toBe('gone');
+    expect(writes).toBe(3);
+    expect(s.names(S)).toEqual([]);
+  });
+
+  it('fails the run on a Storage or Firestore error, rather than leave a photo out (review of #380)', async () => {
+    for (const fail of ['head', 'read', 'source', 'attachment', 'write'] as const) {
+      const s = new FakeStore();
+      s.put(`${dir('a1')}/x.jpg`, await phonePhoto(8, 8), {});
+      s.setShare(S, { files: [image('a1')] });
+      s[fail] = async () => {
+        throw new Error('503 Service Unavailable');
+      };
+      await expect(sync(s), fail).rejects.toThrow('503');
+    }
+  });
+
+  it('gives up on an event older than its retry window', () => {
+    const now = Date.parse('2026-12-02T12:00:00Z');
+    expect(tooOldToRetry('2026-12-02T11:00:00Z', now)).toBe(false);
+    expect(tooOldToRetry(new Date(now - RETRY_FOR_MS).toISOString(), now)).toBe(false);
+    expect(tooOldToRetry(new Date(now - RETRY_FOR_MS - 1).toISOString(), now)).toBe(true);
+    expect(tooOldToRetry('not a time', now)).toBe(false);
   });
 
   it('removes every copy of a share that is gone, however it was woken', async () => {

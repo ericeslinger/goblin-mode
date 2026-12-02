@@ -8042,6 +8042,13 @@ until step 3, so no photo is copied or shown yet. In
   files before or after the write, which is every share today. 1 GiB,
   300 s, one share at a time an instance, in us-central1 with the
   other Firestore triggers; not measured.
+- Retried (review of #380, 2026-12-02): a Storage or Firestore error
+  fails the run and `shareWritten` has `retry`, the one trigger here
+  that does, since every step is idempotent and reads the share
+  afresh. An event more than two hours old is dropped, logged, so an
+  error that never clears is not retried for the platform's day. Only
+  a file that cannot be a copy (its bytes no photo, or one the
+  library cannot re-encode) is left out without failing.
 - It acts only for a share whose `owner` is `OWNER_UID`, and copies
   only from that owner's own attachments: the record at
   `users/{owner}/attachments/{attachmentId}`, of kind `image`, whose
@@ -8054,10 +8061,16 @@ until step 3, so no photo is copied or shown yet. In
 - A JPEG, PNG or WebP is turned upright, made at most 2,400 px on its
   longer side and re-encoded by sharp with no `withMetadata`, so the
   copy has no EXIF, XMP, IPTC or ICC profile: no location. JPEG, or
-  WebP for a photo with transparency. A GIF is copied as it is, as
-  agreed: GIF has no EXIF, though one can hold an XMP block, which
-  would go with it. HEIC is left out, as is anything whose bytes are
-  not a photo. A `pdf` entry is left out until step 5.
+  WebP for a photo with transparency; a CMYK JPEG becomes sRGB. HEIC
+  is left out, as is anything whose bytes are not a photo. A `pdf`
+  entry is left out until step 5.
+- A GIF is re-encoded too (review of #380, 2026-12-02; the first build
+  copied it byte for byte, and a GIF's XMP block can hold a location):
+  every frame kept, each at most 2,400 px, no XMP or comment block.
+  sharp's pixel limit counts the frames stacked, so a GIF is bounded
+  at 50 million pixels in all (about 200 MB decoded, within the upload
+  trigger's 512 MiB); one past it, or one sharp cannot read, is left
+  out, never copied raw.
 - The copies stop at `SHARE_BYTES_MAX` in all, earlier files first;
   `files` past `SHARE_FILES_MAX` are not read.
 - Idempotent: each copy carries `attachmentId` and the original's
@@ -8081,7 +8094,9 @@ until step 3, so no photo is copied or shown yet. In
   each that names the attachment, copies that one photo, from the
   upload's own path while its record has not reached the server. No
   field was added to the share for this. A failure there is logged
-  and leaves the upload's own work alone.
+  and leaves the upload's own work alone; it is not retried, since
+  that would make the thumbnail again, so the photo then waits for
+  Update.
 - Stop: `shareDeleted` removes the prefix `shares/{shareId}/`, beside
   taking the id off the note, each tried whatever the other does. The
   daily `trashSweep` then lists the bucket's `shares/` prefixes and
@@ -8089,7 +8104,12 @@ until step 3, so no photo is copied or shown yet. In
   `shareDeleted` that failed.
 
 *Still to come.* Step 3, `/s/<id>/f/<n>` in `publicShare` and the
-Worker, and the page drawing `<img>`. Step 4, the app: sharing sends
+Worker, and the page drawing `<img>`. Two things it must keep (review
+of #380, 2026-12-02): a copy is by position, so between an Update and
+its re-copy the object at n can be another photo of the share; the
+page serves file n only when the object's `attachmentId` metadata is
+`files[n-1]`'s. And a copy whose original was deleted stays on the
+link until Update, as above. Step 4, the app: sharing sends
 `files`, and the back of the note and Settings say what goes, what
 waits on an upload and what was left out. Step 5, PDFs as downloads.
 Until step 4 no photo or file is shared.

@@ -114,19 +114,50 @@ export function copySweepStore(
 }
 
 /**
+ * The most pixels a GIF's frames may hold together. sharp's pixel limit
+ * counts an animation's frames stacked (width by frame height by
+ * frames; measured on 0.34.5, 2026-12-02), and its default, about 268
+ * million, would decode to about a gigabyte. 50 million is about 200 MB
+ * decoded, within the upload trigger's 512 MiB: a 500 px square of 200
+ * frames, or 1000 px of 50. A GIF past it is not shared.
+ */
+export const GIF_MAX_PIXELS = 50_000_000;
+
+/**
  * A photo as a share shows it: turned upright, at most SHARE_PHOTO_SIZE
  * on its longer side, and re-encoded with no `withMetadata`, so it
  * carries no EXIF, XMP, IPTC or ICC profile, location included (sharp
  * converts to sRGB and drops metadata by default). A JPEG, or a WebP
- * for a PNG or WebP with transparency.
+ * for a PNG or WebP with transparency. A GIF stays a GIF, every frame
+ * kept and each bounded the same, its XMP and comment blocks dropped
+ * (review of #380: an XMP block can hold a location).
  */
-export const sharpShareCopy: Cleaner = async (bytes, type) => {
-  const image = sharp(bytes)
-    .rotate()
-    .resize(SHARE_PHOTO_SIZE, SHARE_PHOTO_SIZE, { fit: 'inside', withoutEnlargement: true });
-  const { hasAlpha } = await sharp(bytes).metadata();
-  if (hasAlpha && type !== 'image/jpeg') {
-    return { bytes: await image.webp({ quality: 85 }).toBuffer(), contentType: 'image/webp' };
-  }
-  return { bytes: await image.jpeg({ quality: 85 }).toBuffer(), contentType: 'image/jpeg' };
-};
+export const shareCopier =
+  (gifMaxPixels: number): Cleaner =>
+  async (bytes, type) => {
+    const bound = [
+      SHARE_PHOTO_SIZE,
+      SHARE_PHOTO_SIZE,
+      { fit: 'inside', withoutEnlargement: true },
+    ] as const;
+    if (type === 'image/gif') {
+      const gif = sharp(bytes, { animated: true, limitInputPixels: gifMaxPixels });
+      return {
+        bytes: await gif
+          .resize(...bound)
+          .gif()
+          .toBuffer(),
+        contentType: 'image/gif',
+      };
+    }
+    const image = sharp(bytes)
+      .rotate()
+      .resize(...bound);
+    const { hasAlpha } = await sharp(bytes).metadata();
+    if (hasAlpha && type !== 'image/jpeg') {
+      return { bytes: await image.webp({ quality: 85 }).toBuffer(), contentType: 'image/webp' };
+    }
+    return { bytes: await image.jpeg({ quality: 85 }).toBuffer(), contentType: 'image/jpeg' };
+  };
+
+export const sharpShareCopy = shareCopier(GIF_MAX_PIXELS);

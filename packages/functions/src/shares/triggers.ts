@@ -2,7 +2,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions/v2';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
-import { shareFiles, syncShareFiles } from './files';
+import { RETRY_FOR_MS, shareFiles, syncShareFiles, tooOldToRetry } from './files';
 import { shareFilesStore, sharpShareCopy } from './files-store';
 
 /**
@@ -13,13 +13,32 @@ import { shareFilesStore, sharpShareCopy } from './files-store';
  * transcription (whose photos are the same size), and one share at a
  * time per instance so two never share the memory; not measured. In
  * us-central1 with the other Firestore triggers, reading the bucket in
- * its own region (STORAGE_REGION). Sets no `retry`, as no trigger here
- * does: a run that fails leaves the copies as they were, and the next
- * Update or upload brings them in step.
+ * its own region (STORAGE_REGION).
+ *
+ * The one trigger here with `retry` (review of #380): every step is
+ * idempotent and reads the share afresh, and a Storage or Firestore
+ * failure fails the run, so a transient one is repaired by the retry
+ * rather than leaving the link without a photo until Update. A photo
+ * that cannot be a copy is left out without failing. An event older
+ * than RETRY_FOR_MS is dropped, logged, so an error that never clears
+ * is retried for two hours, not the platform's day.
  */
 export const shareWritten = onDocumentWritten(
-  { document: 'shares/{shareId}', memory: '1GiB', timeoutSeconds: 300, concurrency: 1 },
+  {
+    document: 'shares/{shareId}',
+    memory: '1GiB',
+    timeoutSeconds: 300,
+    concurrency: 1,
+    retry: true,
+  },
   async (event) => {
+    if (tooOldToRetry(event.time, Date.now())) {
+      logger.error('shareWritten: given up after retrying', {
+        shareId: event.params.shareId,
+        retriedForMs: RETRY_FOR_MS,
+      });
+      return;
+    }
     const after = event.data?.after;
     if (!after?.exists) return;
     // A share that never named a file has none to copy or remove.

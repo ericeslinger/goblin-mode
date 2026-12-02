@@ -142,7 +142,9 @@ export async function syncShareFiles(
     const report = await syncOnce(store, clean, shareId, ownerUid, share.data, only, warn);
     const now = await store.share(shareId);
     if (now?.version === share.version) return report;
-    if (pass + 1 >= SYNC_PASSES) {
+    // Gone meanwhile: the next turn removes what was written, however
+    // many passes it took (review of #380).
+    if (now && pass + 1 >= SYNC_PASSES) {
       // Still changing: the trigger for the latest write copies it.
       warn('share changed while its files were copied', { shareId });
       return report;
@@ -275,11 +277,19 @@ async function sourceOf(
   return { path, ...object };
 }
 
+/** The photos a share copies, each re-encoded by the cleaner. */
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
 /**
- * The bytes to share for a photo: JPEG, PNG and WebP re-encoded, which
- * leaves every piece of metadata behind (location among it); a GIF as
- * it is, since GIF has no EXIF. HEIC, which the image library here
- * cannot decode, and anything that is not a photo, are not shared.
+ * The bytes to share for a photo: JPEG, PNG, WebP and GIF re-encoded,
+ * which leaves every piece of metadata behind (location among it).
+ * HEIC, which the image library here cannot decode, and anything that
+ * is not a photo, are not shared.
+ *
+ * Only what says the file cannot be a copy (its bytes are no photo, or
+ * the cleaner refuses them) is answered with undefined. A failure to
+ * read Storage is thrown, so the run fails and is retried (review of
+ * #380): a transient error is never taken for a file left out.
  */
 async function copyOf(
   store: ShareFilesStore,
@@ -287,19 +297,31 @@ async function copyOf(
   source: { path: string; generation: string },
   warn: (message: string, detail?: unknown) => void,
 ): Promise<{ bytes: Uint8Array; contentType: string } | undefined> {
+  const type = sniffType(await store.head(source.path, source.generation, SNIFF_BYTES));
+  if (!type || !PHOTO_TYPES.has(type)) return undefined;
+  const bytes = await store.read(source.path, source.generation);
   try {
-    const type = sniffType(await store.head(source.path, source.generation, SNIFF_BYTES));
-    if (type !== 'image/jpeg' && type !== 'image/png' && type !== 'image/webp') {
-      if (type !== 'image/gif') return undefined;
-      return { bytes: await store.read(source.path, source.generation), contentType: type };
-    }
-    return await clean(await store.read(source.path, source.generation), type);
+    return await clean(bytes, type);
   } catch (err) {
-    // A photo the library cannot read, or a generation replaced since:
-    // the next upload or Update copies it.
-    warn('a photo could not be copied', { path: source.path, err: String(err) });
+    // Bytes the library cannot read, or a GIF past its pixel bound.
+    warn('a photo could not be re-encoded; not shared', { path: source.path, err: String(err) });
     return undefined;
   }
+}
+
+/**
+ * How long a failed share write is retried (review of #380). Functions
+ * retry an event for up to a day; past this the run gives up, logged,
+ * so an error that never clears cannot cost a day of retries. Every
+ * step is idempotent and reads the share afresh, so a retry, or any
+ * later write or upload, finishes what a failed run left.
+ */
+export const RETRY_FOR_MS = 2 * 60 * 60 * 1000;
+
+/** Whether an event from `time` (RFC 3339) is too old to try again at `now`. */
+export function tooOldToRetry(time: string, now: number): boolean {
+  const at = Date.parse(time);
+  return Number.isFinite(at) && now - at > RETRY_FOR_MS;
 }
 
 /**
