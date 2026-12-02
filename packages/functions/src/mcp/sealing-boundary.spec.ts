@@ -351,10 +351,16 @@ function contextCalls(
  * `keyedStore` call anywhere else in the service is a problem.
  * `context()` holds one return, of one object literal, every property
  * written out: no spread, and no shorthand of a value declared outside
- * `context()` (review of #371, 2026-12-02). `keyedStore` is imported
- * only from `./keyed-store`, and named nowhere else in the service but
- * as the callee of a call read here, so an alias, a namespace or
- * another path cannot hide a store.
+ * `context()` (review of #371, 2026-12-02). In the service,
+ * `keyedStore` is imported by name only from `./keyed-store`, never
+ * whole, and named nowhere but as the callee of a call read here, so
+ * an alias, a namespace import or another path to keyed-store is a
+ * problem. And since the review of #372 (2026-12-02, #349) the service
+ * hands the maker on to no one: it has no `export *` of any form, and
+ * no export but a type-only one that is named `keyedStore` or comes
+ * from keyed-store. Another file then reaches the maker only through
+ * keyed-store itself, which `keyedStoreElsewhere` reads. A guard over
+ * these files' text, not a proof.
  */
 function contextStores(
   service: string,
@@ -378,6 +384,36 @@ function contextStores(
     return undefined;
   };
   const imports = new Map<string, { spec: string; name: string }>();
+  // What the service exports (review of #372): no `export *`, and no
+  // value export named keyedStore or taken from keyed-store.
+  for (const st of sf.statements) {
+    if (ts.isExportDeclaration(st)) {
+      const from = st.moduleSpecifier && (st.moduleSpecifier as ts.StringLiteral).text;
+      const clause = st.exportClause;
+      if (!clause || !ts.isNamedExports(clause)) {
+        problems.push(`exports everything: ${st.getText(sf)}`);
+        continue;
+      }
+      if (st.isTypeOnly) continue;
+      for (const el of clause.elements) {
+        if (el.isTypeOnly) continue;
+        const names = [el.name.text, el.propertyName?.text];
+        if (names.includes('keyedStore') || (from !== undefined && /keyed-store/.test(from))) {
+          problems.push(`exports ${el.getText(sf)}${from ? ` from ${from}` : ''}`);
+        }
+      }
+    } else if (
+      ts.canHaveModifiers(st) &&
+      ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) &&
+      !ts.isInterfaceDeclaration(st) &&
+      !ts.isTypeAliasDeclaration(st)
+    ) {
+      const named = ts.isVariableStatement(st)
+        ? st.declarationList.declarations.map((d) => d.name.getText(sf))
+        : [(st as { name?: ts.Node }).name?.getText(sf)];
+      if (named.includes('keyedStore')) problems.push(`exports keyedStore: ${st.getText(sf)}`);
+    }
+  }
   for (const st of sf.statements) {
     if (!ts.isImportDeclaration(st) || !st.importClause) continue;
     const named = st.importClause.namedBindings;
@@ -1147,6 +1183,33 @@ describe('the sealing boundary', () => {
       ),
     ];
     wrong.forEach((r, i) => expect(r.problems, `plant ${i}`).not.toEqual([]));
+    // Since the review of #372 (2026-12-02): the maker handed on by an
+    // export of the service, for another file to reach through a
+    // namespace import of it (`n['keyed' + 'Store']`).
+    const handedOn = [
+      `export * from './keyed-store';`,
+      `export * as ks from './keyed-store';`,
+      `export * from './note-record';`,
+      `export type * from './keyed-store';`,
+      `export { keyedStore } from './keyed-store';`,
+      `export { keyedStore as ks } from '../notes/keyed-store';`,
+      `export { KeyedStore } from './keyed-store';`,
+      `export { keyedStore };`,
+      `export { keyedStore as makeStore };`,
+      `export const ks = keyedStore;`,
+      `export function keyedStore() {}`,
+    ];
+    for (const p of handedOn) {
+      expect(contextStores(`${service}\n${p}\n`, read).problems, p).not.toEqual([]);
+    }
+    // Its types may be handed on.
+    const types = [
+      `export type { KeyedStore } from './keyed-store';`,
+      `export { type KeyedStore } from './keyed-store';`,
+    ];
+    for (const p of types) {
+      expect(contextStores(`${service}\n${p}\n`, read).problems, p).toEqual([]);
+    }
     // A shorthand of a value declared inside context() is allowed.
     expect(service).toContain('      now: () => this.now(),\n');
     const local = service

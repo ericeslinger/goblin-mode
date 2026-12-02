@@ -364,8 +364,24 @@ test('the article: a smaller title, and Keep unread and Reader mode in its top r
   await markRead.click();
   await expect(keep).toBeVisible();
   await keep.click();
-  await expect(markRead).toBeVisible();
+  // Once in a full run the label stayed Keep unread, and nothing showed
+  // what was written (2026-12-01, #312). Now a failure says what the
+  // store held then and once settled, and the store is checked too: the
+  // page or the store, whichever was wrong (2026-12-02).
+  try {
+    await expect(markRead).toBeVisible();
+  } catch (failed) {
+    const at = await storedRead('Three chairs').catch(String);
+    await letItSave(page);
+    const settled = await storedRead('Three chairs').catch(String);
+    await test.info().attach('stored read', {
+      body: `at the failed check: ${at}\nonce settled: ${settled}\n`,
+      contentType: 'text/plain',
+    });
+    throw failed;
+  }
   await letItSave(page);
+  expect(await storedRead('Three chairs'), 'Three chairs is stored unread').toBe(false);
   await page.getByRole('link', { name: 'Design', exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'Show read' })).not.toBeChecked();
   await expect(
@@ -387,6 +403,21 @@ test('the article: a smaller title, and Keep unread and Reader mode in its top r
 });
 
 const ITEMS = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents/users/${OWNER.uid}/feedItems`;
+
+/**
+ * The stored `read` of the article titled `title`, read past the rules
+ * as admin (2026-12-02, #312); undefined when there is no such article.
+ * Feed items are not sealed, so no key is needed.
+ */
+async function storedRead(title: string): Promise<boolean | undefined> {
+  const res = await fetch(`${ITEMS}?pageSize=300`, { headers: { authorization: 'Bearer owner' } });
+  if (!res.ok) throw new Error(`GET feedItems: ${res.status} ${await res.text()}`);
+  const { documents = [] } = (await res.json()) as {
+    documents?: { fields: Record<string, { stringValue?: string; booleanValue?: boolean }> }[];
+  };
+  const item = documents.find((d) => d.fields['title']?.stringValue === title);
+  return item?.fields['read']?.booleanValue;
+}
 
 /**
  * `n` more unread articles in Design notes, past the rules as admin,
