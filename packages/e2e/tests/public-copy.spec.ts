@@ -175,11 +175,17 @@ test('a shared recipe’s page carries schema.org Recipe JSON-LD', async ({ page
   await page.getByRole('textbox', { name: 'New recipe' }).fill('Potato gratin');
   await page.getByRole('textbox', { name: 'New recipe' }).press('Enter');
   await expect(page).toHaveURL(/\/n\/\w+$/);
+  // The recipe is on the page before the keys that place the line
+  // (2026-12-02, #312): pressed sooner, Home and the arrow went
+  // nowhere and the line landed under Notes, so no ingredient.
+  const card = page.getByRole('region', { name: 'Recipe' });
+  await expect(card).toContainText('0 ingredients · 0 steps');
   await note(page).click();
   await page.keyboard.press('ControlOrMeta+Home');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.type('- 1 kg potatoes, sliced');
   await letItSave(page);
+  await expect(card).toContainText('1 ingredient · 0 steps');
   await letItSave(page);
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('textbox', { name: 'Source' }).fill('https://recipes.example/gratin');
