@@ -32,10 +32,7 @@ import {
   ProjectStatus,
   RESTORE_SUFFIX,
   autoId,
-  canParent,
-  conceptId,
   firstWordsTitle,
-  moodTargets,
   nameIndex,
   normalizeName,
   paths,
@@ -80,6 +77,14 @@ import { type NoteRecord, toRecord } from './note-record';
 import { OpenedTexts } from './opened-texts';
 import type { NotesContext } from './notes-context';
 import {
+  createConcept,
+  createItem,
+  makePendingConcepts,
+  plantConcepts,
+  updateConcept,
+  writeConcept,
+} from './concept-writes';
+import {
   PUBLIC_COPY_WRITES_KEY,
   type PublicCopyWrite,
   settlePendingShares,
@@ -95,14 +100,8 @@ import {
 export { type NoteRecord, SEALED_TITLE, toRecord } from './note-record';
 export { type FieldOpener, OpenedTexts } from './opened-texts';
 export { PUBLIC_COPY_WRITES_KEY, type PublicCopyWrite } from './note-shares';
+export { PENDING_CONCEPTS_KEY, PENDING_ITEMS_KEY, PENDING_MOODS_KEY } from './concept-writes';
 
-/** Names linked before their concept could be made (needs the server). */
-export const PENDING_CONCEPTS_KEY = 'goblin.pendingConcepts';
-/** The ids among them to make as moods (#40). */
-export const PENDING_MOODS_KEY = 'goblin.pendingMoods';
-/** Items waiting to be made, by id: the project they go in, and their stage. */
-export const PENDING_ITEMS_KEY = 'goblin.pendingItems';
-type PendingItems = Record<string, { parent: string; stage?: string }>;
 /**
  * Instructions for Claude written or typed but not yet acknowledged
  * (#198, #200), by note id (a template's, or since #231 any note that
@@ -545,9 +544,11 @@ export class NotesService {
    * The context the modules get (notes-context.ts): this class's own
    * members, private as they are, so its public surface is unchanged.
    * Nothing is copied: every member reads the class when it is used, so
-   * `uid` follows sign-in and `copyWrites` (a field declared after
-   * `ctx`) is there by the time anything reads it. `api` is the sealed
-   * seam itself, narrowed to the calls the modules make.
+   * `uid` and `ready` follow sign-in and `copyWrites` (a field declared
+   * after `ctx`) is there by the time anything reads it. `api` is the
+   * sealed seam itself, narrowed to the calls the modules make, with
+   * the Firestore bound in here (review of #368), so a module holds no
+   * handle on the database.
    */
   private context(): NotesContext {
     const self = this;
@@ -555,14 +556,11 @@ export class NotesService {
       get uid() {
         return self.uid;
       },
-      fb: {
-        get db() {
-          return self.fb.db;
-        },
-      },
       api: {
-        commit: (db, writes) => this.api.commit(db, writes),
-        synced: (db) => this.api.synced(db),
+        set: (path, data, merge) => this.api.set(this.fb.db, path, data, merge),
+        createIfAbsent: (path, data) => this.api.createIfAbsent(this.fb.db, path, data),
+        commit: (writes) => this.api.commit(this.fb.db, writes),
+        synced: () => this.api.synced(this.fb.db),
         serverTime: () => this.api.serverTime(),
         removeField: () => this.api.removeField(),
       },
@@ -576,8 +574,21 @@ export class NotesService {
       get copyWrites() {
         return self.copyWrites;
       },
+      get ready() {
+        return self.ready;
+      },
+      online: () => this.online(),
+      get making() {
+        return self.making;
+      },
+      names: () => this.names(),
+      notes: () => this.notes(),
       find: (id) => this.find(id),
       trashed: (id) => this.trashed(id),
+      exists: (id) => this.exists(id),
+      setDeleted: (id, deleted) => this.setDeleted(id, deleted),
+      deviceId: () => this.deviceId(),
+      inForm: (id, field, text) => this.inForm(id, field, text),
       shareRefusal: (id) => this.shareRefusal(id),
       report: (err) => report(err),
     };
@@ -1537,7 +1548,7 @@ export class NotesService {
     const concept = this.find(id)?.kind === 'concept';
     const { refused, written } = this.asKept(() =>
       concept
-        ? this.writeConcept(id, { title })
+        ? writeConcept(this.ctx, id, { title })
         : { refused: [] as string[], written: this.writeRecipe(id, { title }) },
     );
     if (written) {
@@ -1687,156 +1698,30 @@ export class NotesService {
     this.api.set(this.fb.db, paths.note(this.uid, id), update, true).catch(report);
   }
 
-  /**
-   * Makes the concepts a body links to by names nothing answers to yet
-   * (stub concepts, #29): kind 'concept', the name as written, no text.
-   * A name linked on a Moods line is made a mood (#40).
-   */
+  // Concepts: stubs from links, items, the names waiting to be made,
+  // and a concept's edits are in concept-writes.ts (#349 pass 4,
+  // 2026-12-02). Kept here: `making`, and the calls that make the
+  // waiting names when the notes load or the device is back online.
+
   plantConcepts(body: string): void {
-    const names = this.names();
-    const moods = new Set(moodTargets(body).map(normalizeName));
-    for (const target of wikiLinkTargets(parseNote(body))) {
-      if (names.has(normalizeName(target))) continue;
-      this.createConcept(target, moods.has(normalizeName(target)) ? 'mood' : 'other');
-    }
+    plantConcepts(this.ctx, body);
   }
 
-  /**
-   * Asks for a stub concept for `name` and returns its id. The stub is
-   * made in a transaction that writes only if the concept does not
-   * exist, so it can never replace a concept another device or Claude
-   * made (review on #65). A transaction needs the server: until the
-   * notes have loaded and the device is online, the name waits on the
-   * device and is made then. A concept in Trash by that name (its id
-   * is the name's) comes back instead, as Restore brings it (review on
-   * #230): its text and filing as they were.
-   */
   createConcept(name: string, type: 'other' | 'mood' = 'other'): string {
-    const id = conceptId(name);
-    if (this.exists(id)) return id;
-    if (this.trashed(id)) {
-      this.setDeleted(id, false);
-      return id;
-    }
-    const pending = this.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
-    if (!pending.some((n) => conceptId(n) === id)) {
-      this.store.set(PENDING_CONCEPTS_KEY, [...pending, name.trim()]);
-    }
-    const moods = this.store.get<string[]>(PENDING_MOODS_KEY) ?? [];
-    if (type === 'mood' && !moods.includes(id)) this.store.set(PENDING_MOODS_KEY, [...moods, id]);
-    this.makePendingConcepts();
-    return id;
+    return createConcept(this.ctx, name, type);
   }
 
-  /**
-   * A new item in project `parent` (2026-10-17): a sub-project named
-   * `name`, at `stage`. A name a concept already answers to files that
-   * concept there instead. Made like any concept: once online.
-   */
   createItem(parent: string, name: string, stage?: string): string | undefined {
-    const trimmed = name.trim();
-    if (!trimmed) return undefined;
-    const known = this.names().get(normalizeName(trimmed));
-    if (known !== undefined) {
-      // Only a project or a plain concept, and only where it may go: a
-      // person stays a person, and a project never goes under its own
-      // sub-project (review on #122).
-      const concept = this.find(known);
-      const type = concept?.conceptType ?? 'other';
-      const projects = this.notes().filter((n) => n.conceptType === 'project');
-      if (concept?.kind !== 'concept' || (type !== 'project' && type !== 'other')) return undefined;
-      if (known === parent || !canParent(known, parent, projects)) return undefined;
-      this.updateConcept(known, { conceptType: 'project', parent, ...(stage ? { stage } : {}) });
-      return known;
-    }
-    const id = conceptId(trimmed);
-    const items = this.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
-    this.store.set(PENDING_ITEMS_KEY, { ...items, [id]: { parent, ...(stage ? { stage } : {}) } });
-    return this.createConcept(trimmed);
+    return createItem(this.ctx, parent, name, stage);
   }
 
-  /** Makes the concepts waiting on this device, where it can. */
   makePendingConcepts(): void {
-    const uid = this.uid;
-    if (!this.ready || !uid || !this.online()) return;
-    for (const name of this.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? []) {
-      const id = conceptId(name);
-      if (this.exists(id)) {
-        this.donePending(id);
-        continue;
-      }
-      // Named again while in Trash: brought back, not made (review on #230).
-      if (this.trashed(id)) {
-        this.setDeleted(id, false);
-        this.donePending(id);
-        continue;
-      }
-      if (this.making.has(id)) continue;
-      this.making.add(id);
-      const now = this.api.serverTime();
-      const item = (this.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {})[id];
-      const stub = {
-        kind: 'concept',
-        body: '',
-        title: name,
-        // The name is Eric's: a settle never retitles a concept.
-        titleSource: 'user',
-        conceptType: item
-          ? 'project'
-          : (this.store.get<string[]>(PENDING_MOODS_KEY) ?? []).includes(id)
-            ? 'mood'
-            : 'other',
-        ...(item ? { parent: item.parent, ...(item.stage ? { stage: item.stage } : {}) } : {}),
-        synonyms: [],
-        links: [],
-        tags: [],
-        archived: false,
-        createdAt: now,
-        updatedAt: now,
-        updatedBy: 'user',
-        deviceId: this.deviceId(),
-      };
-      this.api
-        .createIfAbsent(this.fb.db, paths.note(uid, id), stub)
-        // Not made: it is there already. Known here, or in Trash, it is
-        // done now; otherwise it waits for the snapshot that shows it, so
-        // one in Trash this device has not seen yet still comes back.
-        .then((made) => {
-          if (made || this.exists(id)) this.donePending(id);
-          else if (this.trashed(id)) {
-            this.setDeleted(id, false);
-            this.donePending(id);
-          }
-        })
-        // Offline after all, or refused: it stays waiting for next time.
-        .catch((err) => console.warn('concept not made yet', err))
-        .finally(() => this.making.delete(id));
-    }
+    makePendingConcepts(this.ctx);
   }
 
-  private donePending(id: string): void {
-    const pending = this.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
-    const rest = pending.filter((n) => conceptId(n) !== id);
-    if (rest.length) this.store.set(PENDING_CONCEPTS_KEY, rest);
-    else this.store.remove(PENDING_CONCEPTS_KEY);
-    const moods = (this.store.get<string[]>(PENDING_MOODS_KEY) ?? []).filter((m) => m !== id);
-    if (moods.length) this.store.set(PENDING_MOODS_KEY, moods);
-    else this.store.remove(PENDING_MOODS_KEY);
-    const { [id]: _made, ...items } = this.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
-    if (Object.keys(items).length) this.store.set(PENDING_ITEMS_KEY, items);
-    else this.store.remove(PENDING_ITEMS_KEY);
-  }
-
-  /**
-   * Changes a concept's name, type or other names. A new name keeps the
-   * id (derived from the first name) and adds the old one as a synonym,
-   * so links written with it still land (#30). A name another note
-   * already answers to is refused, so a concept can never take over
-   * another's links (review on #66); the refused names are returned.
-   * The exception is an empty stub concept (no text, no other names),
-   * made by linking the name before it was known to mean this concept:
-   * it is folded in, archived with `mergedInto`, never deleted.
-   */
+  // The signature as it was, so the public face is unchanged; it and
+  // concept-writes.ts's pass `change` to each other, so the compiler
+  // holds the two types to each other.
   updateConcept(
     id: string,
     change: {
@@ -1855,88 +1740,7 @@ export class NotesService {
       tags?: string[];
     },
   ): string[] {
-    const { refused, written } = this.writeConcept(id, change);
-    written?.catch(report);
-    return refused;
-  }
-
-  /** `updateConcept`'s write of the concept, absent when nothing was written. */
-  private writeConcept(
-    id: string,
-    change: Parameters<NotesService['updateConcept']>[1],
-  ): { refused: string[]; written?: Promise<void> } {
-    const concept = this.find(id);
-    if (!this.uid || concept?.kind !== 'concept') return { refused: [] };
-    const names = this.names();
-    const refused: string[] = [];
-    const folded = new Set<string>();
-    const free = (name: string) => {
-      const owner = names.get(normalizeName(name));
-      if (owner === undefined || owner === id) return true;
-      const stub = this.find(owner);
-      if (stub?.kind === 'concept' && !stub.locked && !stub.body.trim() && !stub.synonyms?.length) {
-        folded.add(owner);
-        return true;
-      }
-      refused.push(name.trim());
-      return false;
-    };
-    const update: Record<string, unknown> = {};
-    let synonyms = change.synonyms ?? concept.synonyms ?? [];
-    const title = change.title?.trim();
-    if (title && title !== concept.title && free(title)) {
-      update['title'] = title;
-      update['titleSource'] = 'user';
-      if (!synonyms.some((s) => normalizeName(s) === normalizeName(concept.title))) {
-        synonyms = [...synonyms, concept.title];
-      }
-    }
-    const named = (update['title'] as string | undefined) ?? concept.title;
-    const clean = [...new Map(synonyms.map((s) => [normalizeName(s), s.trim()])).values()].filter(
-      (s) => s && normalizeName(s) !== normalizeName(named) && free(s),
-    );
-    let unsealable: unknown;
-    if (change.synonyms || update['title']) {
-      // In the form the note keeps them (step 3d): sealed beside a sealed
-      // title too, since a rename keeps the old title among them.
-      try {
-        update['synonyms'] = this.inForm(id, 'synonyms', clean);
-      } catch (err) {
-        unsealable = err;
-      }
-    }
-    if (change.conceptType) update['conceptType'] = change.conceptType;
-    if (change.parent === null) update['parent'] = this.api.removeField();
-    else if (change.parent !== undefined) {
-      const projects = this.notes().filter((n) => n.conceptType === 'project');
-      if (change.parent !== id && canParent(id, change.parent, projects)) {
-        update['parent'] = change.parent;
-      }
-    }
-    if (change.projectKind) update['projectKind'] = change.projectKind;
-    if (change.projectStatus) update['projectStatus'] = change.projectStatus;
-    const tidy = (list: string[]) => [...new Set(list.map((n) => n.trim()).filter(Boolean))];
-    if (change.stages) update['stages'] = tidy(change.stages);
-    if (change.itemTags) update['itemTags'] = tidy(change.itemTags);
-    if (change.stage === null) update['stage'] = this.api.removeField();
-    else if (change.stage !== undefined) update['stage'] = change.stage;
-    if (change.tags) update['tags'] = tidy(change.tags);
-    // Not written at all rather than without its other names; a rename
-    // stays kept (rename) until it can be.
-    if (unsealable) return { refused, written: Promise.reject(unsealable) };
-    if (Object.keys(update).length === 0) return { refused };
-    const path = paths.note(this.uid, id);
-    const stamp = {
-      updatedAt: this.api.serverTime(),
-      updatedBy: 'user',
-      deviceId: this.deviceId(),
-    };
-    const written = this.api.set(this.fb.db, path, { ...update, ...stamp }, true);
-    for (const stub of folded) {
-      const merged = { archived: true, mergedInto: id, ...stamp };
-      this.api.set(this.fb.db, paths.note(this.uid, stub), merged, true).catch(report);
-    }
-    return { refused, written };
+    return updateConcept(this.ctx, id, change);
   }
 
   /**
