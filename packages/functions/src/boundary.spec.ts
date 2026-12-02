@@ -46,6 +46,7 @@ const EXPORTS = [
   'importFeedlySaves',
   'publicShare',
   'shareDeleted',
+  'shareWritten',
 ];
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
