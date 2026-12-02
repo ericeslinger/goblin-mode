@@ -1250,19 +1250,19 @@ the plan or the pantry, but another writer, or an older version of the
 app, can put them there. Now none of the three is written while its id
 is in Trash: `ensurePlan` and `ensurePantry` return nothing, as before
 the notes load, and a plan made while the fish stub is in Trash links
-the name as any name with no note. Meals and On hand say so where the
-note would open ("This week's plan is in Trash.", "The plan for the
-week of Oct 19 is in Trash.", "The pantry is in Trash.") with Restore,
-Trash's own `setDeleted(id, false)` through the cache, so it works
-offline, and the note opens once the snapshot has it back. (Cut
+the name as any name with no note. From #366 until it was cut, Meals
+and On hand said so where the note would open ("This week's plan is in
+Trash.", "The pantry is in Trash.") with a Restore button. (Cut
 2026-12-02, Eric: the notice and Restore; the guard stays. #364.)
 Since the cut, Meals and On hand stay on their opening line ("Opening
 the week…", "Opening what is on hand…") while their note is in Trash,
-as they do before the notes are here; it comes back only from Trash.
-On hand from the week goes to that tab whenever the pantry cannot be
-opened, before the notes are here too, where the tab opens it once
-they are; a dinner ticked made or Done shopping leaves a pantry in
-Trash as it is. An archived plan or pantry
+as they do before the notes are here. The note is brought back from
+the Trash screen, nowhere else; a Kitchen tab already open on its
+opening line does not watch Trash, and opens the note on the next
+visit. On hand from the week goes to that tab whenever the pantry
+cannot be opened, before the notes are here too, where the tab opens
+it once they are; a dinner ticked made or Done shopping leaves a
+pantry in Trash as it is. An archived plan or pantry
 is live and opens as it is. A week's grocery list, also a whole write
 to a derived id (`shopping-<week start>`), takes a fresh id while one
 by that id is in Trash, as it already did for one in the list; an old
