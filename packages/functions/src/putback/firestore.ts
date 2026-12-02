@@ -448,7 +448,8 @@ async function putBackRun(
         continue;
       }
       // A keyed hash and a text kept under its plain id, before the note
-      // was sealed (Seal everything now keys a plain hash, 2026-11-15):
+      // was sealed (the migration's runner, since removed, keyed a plain
+      // hash, 2026-11-15):
       // the plain-id replaced texts left, each opened and matched by the
       // keyed hash of its text, as the merge matches them, so no hash of
       // the other kind is ever trusted. They expire within two days.

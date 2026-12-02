@@ -905,8 +905,7 @@ export class NotesService {
     // (Claude's, another device's) is merged on the server (#37). Keyed
     // (2026-11-14, always since 2026-11-15), with the key it is sealed
     // with.
-    const baseHash =
-      base === undefined ? '' : noteTextHash(id, base, 'sealed', () => this.keys.key());
+    const baseHash = base === undefined ? '' : noteTextHash(id, base, () => this.keys.key());
     if (baseHash === undefined) return;
     const update = { body, ...title, links, baseHash, updatedAt: now, updatedBy: 'user', deviceId };
     // A known note gets a merged update, keeping fields this device did

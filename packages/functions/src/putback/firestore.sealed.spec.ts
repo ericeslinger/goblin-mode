@@ -63,7 +63,7 @@ const db = () => fakeDb(store);
 const tools = () => new NotesTools(db(), UID, () => T, undefined, undefined, keyFor);
 
 /** A sealed note's body hash (2026-11-14), under this test's key. */
-const keyed = (id: string, text: string) => noteTextHash(id, text, 'sealed', () => key)!;
+const keyed = (id: string, text: string) => noteTextHash(id, text, () => key)!;
 
 /**
  * What noteHistory keeps for a write: the text it replaced, in the

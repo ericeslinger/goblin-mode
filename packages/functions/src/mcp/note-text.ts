@@ -216,7 +216,7 @@ export class NoteCodec {
    */
   async hashText(noteId: string, text: string): Promise<string> {
     const key = await this.dataKey(noteId);
-    const hash = noteTextHash(noteId, text, 'sealed', () => key);
+    const hash = noteTextHash(noteId, text, () => key);
     if (hash === undefined) throw new SealedNoteError(noteId, 'no-key');
     return hash;
   }

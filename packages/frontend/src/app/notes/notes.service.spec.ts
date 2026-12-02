@@ -62,7 +62,7 @@ const asSent = <C extends unknown[]>(call: C): C =>
   call.map((v, i) => (i === 2 && v && typeof v === 'object' ? (RAW.get(v) ?? v) : v)) as C;
 /** A body hash as every save now writes it: keyed with the device's key (2026-11-15). */
 const keyedHash = (id: string, text: string, key: DataKey = TEST_NOTE_KEY) =>
-  noteTextHash(id, text, 'sealed', () => key);
+  noteTextHash(id, text, () => key);
 
 /** The device's clock in these specs. */
 const CLOCK = Date.parse('2026-11-09T12:00:00Z');
@@ -2416,7 +2416,7 @@ describe('NotesService', () => {
           {},
           'users/u1/notes/n1',
           expect.objectContaining({
-            baseHash: noteTextHash('n1', 'old words', 'sealed', () => KEY),
+            baseHash: noteTextHash('n1', 'old words', () => KEY),
           }),
           true,
         ],
@@ -2435,7 +2435,7 @@ describe('NotesService', () => {
       notes.save('n1', 'new words', { base: 'old words' });
       const baseHash = String(api.set.mock.lastCall![2]['baseHash']);
       expect(isKeyedHash(baseHash)).toBe(true);
-      expect(baseHash).toBe(noteTextHash('n1', 'old words', 'sealed', () => KEY));
+      expect(baseHash).toBe(noteTextHash('n1', 'old words', () => KEY));
       expect(baseHash).not.toContain(textHash('old words'));
       // The note id is bound: the same words in another note hash apart.
       notes.save('n2', 'new words', { base: 'old words' });
@@ -2449,7 +2449,7 @@ describe('NotesService', () => {
       push([{ id: 'n1', data: { body: 'old words', title: seal('n1', 'title', 'Old') } }]);
       notes.save('n1', 'new words', { base: 'old words' });
       expect(api.set.mock.lastCall![2]['baseHash']).toBe(
-        noteTextHash('n1', 'old words', 'sealed', () => KEY),
+        noteTextHash('n1', 'old words', () => KEY),
       );
     });
 
@@ -2743,7 +2743,7 @@ describe('NotesService', () => {
       expect(t.api.set).toHaveBeenCalledTimes(2);
       const [edit] = sentTo(t, 'a');
       expect(open('a', 'body', edit['body'])).toBe('Buy milk\n- eggs');
-      expect(edit['baseHash']).toBe(noteTextHash('a', 'Buy milk', 'sealed', () => KEY));
+      expect(edit['baseHash']).toBe(noteTextHash('a', 'Buy milk', () => KEY));
       expect(open('fresh', 'body', sentTo(t, 'fresh')[0]['body'])).toBe('Plumber on Tuesday');
       expect(t.notes.waitingForKey()).toBe(false);
       expect(t.notes.heldForKey('fresh')).toBe(false);
@@ -2871,7 +2871,7 @@ describe('NotesService', () => {
       expect(open('fresh', 'body', fresh['body'])).toBe('Plumber on Tuesday');
       const [edit] = sentTo(t, 'a');
       expect(open('a', 'body', edit['body'])).toBe('Buy milk\n- eggs\n- bread');
-      expect(edit['baseHash']).toBe(noteTextHash('a', 'Buy milk', 'sealed', () => KEY));
+      expect(edit['baseHash']).toBe(noteTextHash('a', 'Buy milk', () => KEY));
       expect(everything(t)).not.toContain('Plumber');
       expect(everything(t)).not.toContain('bread');
       expect(t.notes.waitingForKey()).toBe(false);
@@ -2940,7 +2940,7 @@ describe('NotesService', () => {
       TestBed.tick();
       const [data] = sentTo(next, 'a');
       expect(open('a', 'body', data['body'])).toBe('Shopping: Buy milk\n- eggs\n- bread');
-      expect(data['baseHash']).toBe(noteTextHash('a', 'Shopping: Buy milk', 'sealed', () => KEY));
+      expect(data['baseHash']).toBe(noteTextHash('a', 'Shopping: Buy milk', () => KEY));
     });
 
     it('a held save whose note went to Trash goes into the trashed note; one gone for good stays gone', () => {

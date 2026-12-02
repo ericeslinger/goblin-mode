@@ -100,7 +100,7 @@ beforeEach(() => {
 });
 
 /** A sealed note's body hash (2026-11-14), under this test's key. */
-const keyed = (text: string) => noteTextHash(ID, text, 'sealed', () => key)!;
+const keyed = (text: string) => noteTextHash(ID, text, () => key)!;
 
 describe('noteHistory, plain notes (still read, written sealed)', () => {
   it('keeps, remembers and merges a plain write, every copy sealed, its hashes keyed', async () => {
@@ -204,7 +204,7 @@ describe('noteHistory, a sealed note with its key', () => {
     const before = sealedNote('a\nb\nx', { deviceId: 'phone' });
     const after = sealedNote('a\nb\nc', {
       deviceId: 'laptop',
-      baseHash: noteTextHash('n2', 'a\nb\nx', 'sealed', () => key),
+      baseHash: noteTextHash('n2', 'a\nb\nx', () => key),
     });
     expect((await history(before, after)).merged).toBe('kept-both');
     // Made for this note, it says the writer saw the text: nothing to merge.

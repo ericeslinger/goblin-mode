@@ -1090,7 +1090,16 @@ guard also holds the keyed stores' lists: read by parsing
 `conceptStore` exactly `goblin.pendingConcepts`,
 `goblin.pendingMoods` and `goblin.pendingItems`, each list an array
 literal of key constants, so a key added, a spread or a variable in
-its place fails. Out of the guards' sight, and left to review: a call
+its place fails. Since the review of #371 (2026-12-02) a store cannot
+be made out of its sight: `keyedStore` is named, outside its own file,
+only in `notes.service.ts`, and no other app file takes a value from
+`keyed-store` (types only); in the service it is imported by name from
+`./keyed-store` alone and called only as a property of `context()`'s
+object; and `context()` has one return, of one object literal with
+every property written out (no spread, no shorthand of a value
+declared outside it). Out of the guards' sight, and left to review: a
+store-shaped object made without `keyedStore` (written out by hand
+over `STORAGE`) and handed to a module as a new member; a call
 made by `bind`, `call` or `Reflect.apply`; the context, or any field,
 reached another way, as by `Object.values(this)`; a further parameter
 of a module function typed `NotesContext` (only the first is read); a
@@ -7439,7 +7448,11 @@ them to `scripts/deploy.sh`:
   functions deploy (`scripts/deploy-functions.sh`, 2026-11-15): a
   non-interactive deploy aborts on a function the source no longer
   exports. The first are the sealing switch's three key checks and
-  the migration's callable.
+  the migration's callable. (Removed 2026-12-02, #349 pass 2: the
+  first deploy that ran it, 2026-11-15, found none of the four left,
+  and every deploy since has passed; a function retired later is
+  deleted by hand, or the deploy stops and names it. Cleanup pass 2,
+  under Note encryption.)
 
 The deploy fails before building when a required variable is missing
 or the web config names another project. Optional ones leave their
@@ -8665,7 +8678,10 @@ of it) and an item's is unkeyed SHA-256, so anyone holding the
 database could check a guess at a short note against either. For a
 sealed note each is now a keyed hash. With only plain notes every one
 is written byte for byte as before, nothing is migrated, and no key is
-asked for.
+asked for. (Removed 2026-12-02, #349 pass 2: `noteTextHash`'s plain
+form, since every caller asked for the keyed one; a plain body hash
+stored before is still matched as plain, `noteTextHashMatches`.
+Cleanup pass 2, below.)
 
 *The primitive* (`packages/schema/src/text-hash.ts`, shared by the app
 and the functions). HMAC-SHA-256 under a hash key of its own:
@@ -8764,7 +8780,8 @@ schema's hash helpers called anywhere but the codec on the server, or
 `notes.service.ts` and `run-changes.ts` in the app, and on any other
 hashing (`createHash`, `createHmac`, `subtle.digest`) outside the two
 places that hash OAuth codes and the local sealer's secret. No MCP
-tool's name, input or documented behaviour changed.
+tool's name, input or documented behaviour changed. (Since 2026-12-02,
+#349 pass 2, it also fails if `noteTextHash` regains a plain way out.)
 
 **The gardener's switch (2026-11-15).** Eric set the master at
 Cloudflare on 2026-11-15, so the key service answers in production
@@ -9415,7 +9432,10 @@ its first load or after a reload, online or offline, holds nothing.
 Saves an app from before held while it had not heard the switch are
 kept saves of the same shape, and are written once the key is here.
 What it remembered of the switch (`goblin.sealNotes.<uid>`) holds
-nothing now and is cleared at every sign-in and sign-out.
+nothing now and is cleared at every sign-in and sign-out. (Its
+clearing went on 2026-12-02, #349 pass 2: nothing reads it, and every
+device that loaded a build since 2026-11-15 has cleared it already.
+Cleanup pass 2, below.)
 
 *The stored setting.* `sealNotes` stays in `AssistantSettings` as an
 optional boolean that nothing reads, and Eric's document keeps it
@@ -9428,7 +9448,8 @@ No rules change: `npm run rules:gen -- --check` finds no drift.
 *Removed.* Settings' switch and its check, Seal everything now and its
 component; the callables `checkNoteKey`, `checkNoteKeyTitles`,
 `checkNoteKeyRunner` and `sealEverything` (and the deploy deletes them
-by name, Deploy configuration); `freshDataKeyFor`; `key-check.ts` and
+by name, Deploy configuration; that deletion went on 2026-12-02, #349
+pass 2); `freshDataKeyFor`; `key-check.ts` and
 `seal-all.ts` in schema; the runner's pass, cursor, dry run, report,
 page loop, and its suggestion, run and activity relabels
 (`notes/seal-all.ts`, `notes/seal-everything.ts`, `agent/seal-runs.ts`).
@@ -9535,6 +9556,27 @@ concept since step 3d.
 **Backups.** Backups made before the migration hold plain text and are
 left to age out on their own schedule, not rewritten (Eric,
 2026-11-12).
+
+**Cleanup pass 2 (#349, 2026-12-02).** What sealing made obsolete.
+The large plain-era code (the runner, the switch and its checks) went
+on 2026-11-15 with the switch. This pass removed only what is dead
+whatever is stored: the deploy's deletion of the four retired
+functions, the clearing of `goblin.sealNotes.<uid>`, `PLAIN_FORMS`,
+and `noteTextHash`'s plain form. Kept on purpose: the server's seal
+of a plain write (Kept from the migration, above), with the plain
+reads and plain hash matching it needs, and `sealNotes` in the
+settings. Nothing forces an app update: there is no handler for a
+ready new version, a tab left open keeps its build, and the
+persistent cache can send a plain write queued offline long after,
+whatever build sends it. Waiting on a production count of what is
+stored plain: put back's lookup of a replaced text under a plain id,
+itemAssigned's of a run under a plain item id (`itemHash`'s plain
+form with it), and the plain reads of suggestions and runs. The rules
+deliberately do not refuse plain note text: the format needed no
+rules change (Format, 2026-11-12), and the rules check no sealed form
+anywhere (Habits, What the rules check, 2026-11-21); refusing it
+would leave an old build's words stuck on its device instead of
+sealed seconds later.
 
 ## Delivery
 

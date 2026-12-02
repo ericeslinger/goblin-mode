@@ -3,7 +3,6 @@ import { Note, Proposal, SEND_ASK_MAX, SEND_OUTCOME_MAX } from './model';
 import { Run } from './runs';
 import { aadFor, newDataKey, openText, recordAadFor, sealText } from './sealed';
 import {
-  PLAIN_FORMS,
   SEALED_FORMS,
   anySealed,
   fieldValue,
@@ -117,16 +116,19 @@ describe('a sealed note against the stored schema (2026-11-13)', () => {
 });
 
 describe('recordForm (step 3e, 2026-11-13)', () => {
+  // A note stored with nothing sealed.
+  const plain = formsFound({ body: 'Buy milk', title: 'Shopping' });
+
   it('is plain when every source is plain, or there are none', () => {
     expect(recordForm()).toBe('plain');
-    expect(recordForm(PLAIN_FORMS, undefined, PLAIN_FORMS)).toBe('plain');
+    expect(recordForm(plain, undefined, plain)).toBe('plain');
   });
 
   it('is sealed when any field of any source is sealed', () => {
-    expect(recordForm(PLAIN_FORMS, SEALED_FORMS)).toBe('sealed');
+    expect(recordForm(plain, SEALED_FORMS)).toBe('sealed');
     // A plain title beside a sealed body is no reason to name it in the clear.
-    expect(recordForm({ ...PLAIN_FORMS, body: 'sealed' })).toBe('sealed');
-    expect(recordForm({ ...PLAIN_FORMS, instructions: 'sealed' })).toBe('sealed');
+    expect(recordForm({ ...plain, body: 'sealed' })).toBe('sealed');
+    expect(recordForm({ ...plain, instructions: 'sealed' })).toBe('sealed');
   });
 });
 

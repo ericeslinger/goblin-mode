@@ -161,7 +161,7 @@ describe('firestoreNotesStore', () => {
     expect(merged).toMatchObject({
       deviceId: 'merge',
       updatedBy: 'user',
-      baseHash: noteTextHash('n1', 'mine', 'sealed', () => KEY),
+      baseHash: noteTextHash('n1', 'mine', () => KEY),
     });
   });
 });

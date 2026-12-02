@@ -14,8 +14,9 @@
 // A keyed hash says so by its shape, `k1.` then hex, which a plain hash
 // never has (`textHash` is base36, a dash and hex; an item's is hex
 // alone), so a reader computes the kind the stored hash is and a plain
-// hash is never taken for a keyed one. Plain notes keep the plain
-// hashes exactly as before, and nothing asks for a key for them.
+// hash is never taken for a keyed one. Every hash stored is keyed
+// (always since 2026-11-15); a plain hash stored before is still
+// matched as one, and matching it asks for no key.
 //
 // This is the one place note text is hashed for storing or matching:
 // `hash-boundary.spec.ts` fails on a bare `textHash(` elsewhere in the
@@ -71,18 +72,12 @@ function keyedHex(key: DataKey, purpose: string, noteId: string, text: string, h
 /**
  * The hash of `text`, the body of note `noteId`, to store as a
  * `baseHash`, a replaced text's id or an activity entry's `before.body`:
- * `textHash` when `form` is plain, as before; for a sealed note the
- * keyed hash, or undefined when there is no key, so a writer without
+ * the keyed hash, or undefined when there is no key, so a writer without
  * the key leaves things as stored rather than writing a plain hash in
- * its place.
+ * its place. (Its plain form, `textHash` for a plain note, went on
+ * 2026-12-02, #349 pass 2: every caller asked for the keyed one.)
  */
-export function noteTextHash(
-  noteId: string,
-  text: string,
-  form: NoteForm,
-  key: KeyGetter,
-): string | undefined {
-  if (form === 'plain') return textHash(text);
+export function noteTextHash(noteId: string, text: string, key: KeyGetter): string | undefined {
   const k = key();
   return k ? keyedHex(k, 'note-body', noteId, text, BODY_HEX) : undefined;
 }
