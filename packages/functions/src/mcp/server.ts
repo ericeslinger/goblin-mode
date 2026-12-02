@@ -121,6 +121,11 @@ export const INSTRUCTIONS = [
     "A habit's today, and its nudge's time, are in the zone of the device Eric last used " +
     'the app on (each result gives it as timeZone), so the day you log is the day the app ' +
     'shows; when he travels it moves once he opens the app there. Say which day you logged. ' +
+    'When log_habit gives noticed, the tick you made landed on a round moment (a first ' +
+    'day, a seventh day running, a third week, a new run after a long one): you may tell ' +
+    'him its line once, in its words or your own; never make one up when there is none. ' +
+    'The app does not say it for your tick, and it is said again only if the day is ' +
+    'cleared and done again. ' +
     'A habit is answered with done, one of a short list of choices (a mood), one line of ' +
     'text, or a note opened from a template (create_habit and update_habit: answer, with ' +
     'choices or template). When he tells you how a choice or text habit went, log it done ' +
@@ -1223,7 +1228,10 @@ export function buildServer(
         'refused, and tabs and runs of spaces become one space, the ends trimmed), sealed ' +
         "before it is stored; noteId is a note habit's entry, made first with use_template from its " +
         "template. Gives back the day, its state, a weekly habit's week so far (thisWeek: " +
-        'done of target), its weekday and nextDue if it has one, and the streak. Habits only.',
+        'done of target), its weekday and nextDue if it has one, and the streak; and ' +
+        'noticed (moment, count, unit, line) when a done tick it made lands on a round ' +
+        'moment (first, milestone, past, overflow or fresh), unless Eric turned Notice runs ' +
+        'off: a line you may pass on to him once. Habits only.',
       inputSchema: {
         habit,
         state: z.enum(['done', 'skipped', 'none']),

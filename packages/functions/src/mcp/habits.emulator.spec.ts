@@ -925,3 +925,38 @@ describe('a weekly habit on its own weekday (2026-11-25)', () => {
     expect(swept.streak).toMatchObject({ count: 1 });
   });
 });
+
+describe('Noticed: log_habit gives noticed (step 8, 2026-12-02)', () => {
+  it('gives a seventh day, none for a sixth, a skip or a clear, and none switched off', async () => {
+    await habitsOn();
+    await appHabit('floss', 'Floss');
+    await appTicks('floss', '2026-11-15', '2026-11-20');
+    await appHabit('walk', 'Walk');
+    await appTicks('walk', '2026-11-16', '2026-11-20');
+    const t = tools();
+    expect(await t.logHabit({ habit: 'floss', state: 'skipped' })).not.toHaveProperty('noticed');
+    expect(await t.logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      noticed: {
+        moment: 'milestone',
+        count: 7,
+        unit: 'days',
+        line: expect.stringMatching(/^Floss: /),
+      },
+    });
+    expect(await t.logHabit({ habit: 'floss', state: 'none' })).not.toHaveProperty('noticed');
+    expect(await t.logHabit({ habit: 'walk', state: 'done' })).not.toHaveProperty('noticed');
+    // Nothing of it kept: the only habit documents are the two habits.
+    expect((await db.collection('users/u1/habits').get()).size).toBe(2);
+    await habitsOn({ notice: false });
+    expect(await t.logHabit({ habit: 'floss', state: 'done' })).not.toHaveProperty('noticed');
+  });
+
+  it('reads back for a hundredth day across months', async () => {
+    await habitsOn();
+    await appHabit('floss', 'Floss', { createdAt: at(Date.parse('2026-06-01T12:00:00Z')) });
+    await appTicks('floss', '2026-08-14', '2026-11-20');
+    expect(await tools().logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      noticed: { moment: 'milestone', count: 100 },
+    });
+  });
+});

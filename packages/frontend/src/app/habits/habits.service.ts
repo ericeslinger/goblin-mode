@@ -493,11 +493,14 @@ export class HabitsService {
     doc.addEventListener('visibilitychange', back);
     doc.defaultView?.addEventListener('pageshow', back);
     // Another tab said a line or put one away (review of #379): this one
-    // shows the same.
+    // shows the same. A value that cannot be read (corrupt, removed, or
+    // a `clear()`, whose key is null) is passed over, as `freshNotices`
+    // passes it over, so this tab keeps its standing line and what it
+    // has said (review of #379, 2026-12-02).
     const notices = (e: StorageEvent) => {
-      if (e.key === HABIT_NOTICES_KEY || e.key === null) {
-        this.noticeRecords.set(readNotices(this.store));
-      }
+      if (e.key !== HABIT_NOTICES_KEY && e.key !== null) return;
+      if (this.store.get(HABIT_NOTICES_KEY) === undefined) return;
+      this.noticeRecords.set(readNotices(this.store));
     };
     doc.defaultView?.addEventListener('storage', notices);
     inject(DestroyRef).onDestroy(() => {

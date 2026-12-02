@@ -26,6 +26,7 @@ import {
   habitLogId,
   habitLogMonths,
   habitMonth,
+  habitNoticeOn,
   habitPeriodCount,
   habitPeriodState,
   habitsConfig,
@@ -46,6 +47,7 @@ import {
   findHabit,
   habitNameKey,
   habitToday,
+  noticeReadBack,
   readHabitDays,
   streakReadBack,
   streakUnit,
@@ -324,11 +326,26 @@ async function habitLogDays(
   return out;
 }
 
+/** Months of one habit's log, in the order asked; a missing one has no days. */
+async function readMonths(
+  ctx: ToolsContext,
+  habitId: string,
+  months: readonly string[],
+): Promise<HabitMonthRead[]> {
+  const got = await habitLogDays(
+    ctx,
+    months.map((m) => habitLogId(habitId, m)),
+  );
+  return months.map((m) => got.get(habitLogId(habitId, m)) ?? { month: m, days: {} });
+}
+
 /**
  * Each habit as it stands today, in `habitZone`: due, today's and
  * yesterday's own state, its period's for a weekly or monthly one,
  * and with `streaks` its streak, read back as far as it runs (at most
  * HABIT_STREAK_MONTHS). The months the day needs are read in one go.
+ * With `reads`, each habit's months read, oldest first, are kept there
+ * by its id, so log_habit's notice starts from them (step 8).
  */
 async function placeHabits(
   ctx: ToolsContext,
@@ -336,6 +353,7 @@ async function placeHabits(
   config: HabitsConfig,
   streaks: boolean,
   answers = false,
+  reads?: Map<string, HabitMonthRead[]>,
 ) {
   const now = ctx.now();
   const { weekStart } = config;
@@ -394,6 +412,7 @@ async function placeHabits(
           ? { thisWeek: habitPeriodCount(h.habit, entries, h.today, weekStart) }
           : {}),
       };
+      reads?.set(h.id, read);
       if (!streaks) return { ...view, streak: undefined as HabitStreakView | undefined };
       const createdOn = h.createdAt === undefined ? undefined : habitToday(h.createdAt, h.zone);
       const streak = await streakReadBack(h.habit, h.today, {
@@ -401,11 +420,9 @@ async function placeHabits(
         createdOn,
         read,
         readMore: async (more) => {
-          const got = await habitLogDays(
-            ctx,
-            more.map((m) => habitLogId(h.id, m)),
-          );
-          return more.map((m) => got.get(habitLogId(h.id, m)) ?? { month: m, days: {} });
+          const got = await readMonths(ctx, h.id, more);
+          if (reads) reads.set(h.id, [...got, ...(reads.get(h.id) ?? [])]);
+          return got;
         },
       });
       const shown: HabitStreakView = {
@@ -733,7 +750,11 @@ export async function updateHabit(
  * in the shape the app writes (`habit`, `month`, `updatedAt`,
  * `days.<DD>` with `state` and `at`, `answer` and `noteId` removed),
  * so the two never fight over a month. An archived
- * habit is refused. Gives back the day's new state and the streak.
+ * habit is refused. Gives back the day's new state and the streak, and
+ * `noticed` when a done tick it made lands on a round moment (step 8):
+ * the moment, the run's count and unit, and the line the app would say,
+ * worked out afresh each time, as the server keeps no record of what
+ * was said; none with Notice runs off.
  */
 export async function logHabit(
   ctx: ToolsContext,
@@ -797,9 +818,10 @@ export async function logHabit(
     const month = habitMonth(date);
     const key = habitDayKey(date);
     const ref = habitLogs(ctx).doc(habitLogId(found.id, month));
-    const had = readHabitDays((await tx.get(ref)).data(), month)[key]?.state ?? 'none';
+    const had: 'done' | 'skipped' | 'none' =
+      readHabitDays((await tx.get(ref)).data(), month)[key]?.state ?? 'none';
     if (had === args.state && args.answer === undefined && args.noteId === undefined)
-      return { found, date, changed: false };
+      return { found, date, today, createdOn, had, changed: false };
     const sealed = text
       ? await ctx.codec.sealHabitAnswer(
           found.id,
@@ -833,9 +855,10 @@ export async function logHabit(
     const when = date === today ? 'today' : 'yesterday';
     const what = args.state === 'none' ? `cleared ${when}` : `${args.state} ${when}`;
     tx.set(...ctx.activity('log_habit', `Logged ${h.name}: ${what}`, []));
-    return { found, date, changed: true };
+    return { found, date, today, createdOn, had, changed: true };
   });
-  const [view] = await placeHabits(ctx, [logged.found], config, true, true);
+  const reads = new Map<string, HabitMonthRead[]>();
+  const [view] = await placeHabits(ctx, [logged.found], config, true, true, reads);
   const habit = logged.found.habit;
   const kind = habit.answer;
   // Said only of a day just logged: done again with none keeps its answer.
@@ -850,6 +873,24 @@ export async function logHabit(
           'with none. To make the entry, use use_template with that template, then log it ' +
           'again with noteId.'
         : undefined);
+  // Noticed (step 8 of #324, 2026-12-02): a done tick made here that
+  // lands on a round moment gives the app's own line for it, from the
+  // same rule over the logs just read (DESIGN.md, Habits, Noticed).
+  const had = logged.had;
+  const noticed =
+    logged.changed && args.state === 'done' && had !== 'done' && habitNoticeOn(config)
+      ? await noticeReadBack({
+          habitId: logged.found.id,
+          habit,
+          day: logged.date,
+          ...(had === 'skipped' ? { before: had } : {}),
+          today: logged.today,
+          weekStart,
+          ...(logged.createdOn !== undefined ? { createdOn: logged.createdOn } : {}),
+          read: reads.get(logged.found.id) ?? [],
+          readMore: (more) => readMonths(ctx, logged.found.id, more),
+        })
+      : undefined;
   return {
     id: view.id,
     name: view.name,
@@ -865,6 +906,7 @@ export async function logHabit(
     ...('thisWeek' in view ? { thisWeek: view.thisWeek } : {}),
     streak: view.streak,
     ...(unanswered ? { note: unanswered } : {}),
+    ...(noticed ? { noticed } : {}),
   };
 }
 

@@ -63,7 +63,9 @@ Follow them; they are not repeated here.
   refusal asks for it, 2026-11-22); "I did it" is
   `log_habit`, with `answer` in his words for a habit answered with
   a choice or a line of text, and for one that opens a note, the
-  entry made first with `use_template` and given as `noteId`;
+  entry made first with `use_template` and given as `noteId` (when
+  its result has `noticed`, its line may be told to Eric once, never
+  made up; 2026-12-02);
   renaming, rescheduling (daily, weekly or monthly, how many days a
   week a weekly one is for, or its one day of the week, `weekday`),
   retiming,
