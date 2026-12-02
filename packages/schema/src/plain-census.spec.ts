@@ -136,13 +136,14 @@ describe('censusOf: notes', () => {
     expect(c.plain).toEqual(['body']);
   });
 
-  it('takes null as absent and a value that is not text as other, never plain', () => {
+  it('takes null as absent, a value of an unexpected type as other, and any string as text', () => {
     const c = censusOf('note', NOTE, {
       body: null,
       title: 42,
       synonyms: 'a single string',
       instructions: { text: WORDS.instructions },
       sendAsk: [],
+      sendOutcome: [WORDS.sendOutcome],
       source: { text: 7 },
       baseHash: 12,
       titleHash: null,
@@ -150,22 +151,34 @@ describe('censusOf: notes', () => {
     expect(c.fields).toMatchObject({
       body: 'absent',
       title: 'other',
-      synonyms: 'other',
+      // A lone string where a list belongs is still words in the clear.
+      synonyms: 'plain',
       instructions: 'other',
-      sendAsk: 'other',
+      sendAsk: 'absent',
+      sendOutcome: 'plain',
       'source.text': 'other',
       baseHash: 'other',
       titleHash: 'absent',
     });
-    expect(c.plain).toEqual([]);
+    expect(c.plain).toEqual(['synonyms', 'sendOutcome']);
+    expect(c.odd).toEqual(['title', 'instructions', 'source.text', 'baseHash']);
     holdsNoneOf(c);
   });
 
-  it('leaves out list elements that are not text, as fieldValue does', () => {
-    expect(censusOf('note', NOTE, { synonyms: [3, null] }).fields['synonyms']).toBe('absent');
+  it('reads a source that is not a map as the text it holds', () => {
+    expect(censusOf('note', NOTE, { source: WORDS.source }).fields['source.text']).toBe('plain');
+    expect(censusOf('note', NOTE, { source: 3 }).fields['source.text']).toBe('other');
+    expect(censusOf('note', NOTE, { source: { url: 'u' } }).fields['source.text']).toBe('absent');
+  });
+
+  it('takes a list element that is not text as other, and a plain one as plain', () => {
+    expect(censusOf('note', NOTE, { synonyms: [3, null] }).fields['synonyms']).toBe('other');
     expect(censusOf('note', NOTE, { synonyms: [3, WORDS.synonym] }).fields['synonyms']).toBe(
       'plain',
     );
+    expect(
+      censusOf('note', NOTE, { synonyms: [seal('synonyms', 'x'), { x: 1 }] }).fields['synonyms'],
+    ).toBe('other');
     expect(censusOf('note', NOTE, { synonyms: [] }).fields['synonyms']).toBe('absent');
     expect(censusOf('note', NOTE, { synonyms: [''] }).fields['synonyms']).toBe('empty');
   });
@@ -247,15 +260,17 @@ describe('censusOf: suggestions', () => {
 
   it('a sealed one: fields sealed, notes labelled, key keyed', () => {
     const c = censusOf('proposal', ID, sealedProposal());
-    expect(c.fields).toEqual({
+    expect(c.fields).toMatchObject({
       title: 'sealed',
       reason: 'sealed',
       synonyms: 'sealed',
       'notes.title': 'labelled',
+      'notes.before.body': 'absent',
       key: 'keyed',
       outcome: 'labelled',
     });
     expect(c.plain).toEqual([]);
+    expect(c.odd).toEqual([]);
     holdsNoneOf(c, KEYED_NAMES);
   });
 
@@ -286,17 +301,70 @@ describe('censusOf: suggestions', () => {
     holdsNoneOf(c, KEYED_NAMES);
   });
 
-  it('reads the outcomes as organize/apply.ts writes them', () => {
-    const outcome = (o: unknown) =>
-      censusOf('proposal', ID, { ...sealedProposal(), outcome: o }).fields['outcome'];
-    expect(outcome('Linked Sealed note, Sealed note')).toBe('labelled');
-    expect(outcome('Already linked')).toBe('labelled');
-    expect(outcome('Merged into Sealed note')).toBe('labelled');
-    expect(outcome(`Merged into ${WORDS.title}`)).toBe('plain');
-    expect(outcome('added another name; tagged x')).toBe('labelled');
-    expect(outcome(`Nothing left to change; a, b already names another note`)).toBe('plain');
+  const outcome = (o: unknown) =>
+    censusOf('proposal', ID, { ...sealedProposal(), outcome: o }).fields['outcome'];
+
+  it('takes as labelled only the fixed wordings its writers use', () => {
+    // organize/apply.ts and organize/store.ts, as written now.
+    for (const o of [
+      'Already linked',
+      'Linked Sealed note',
+      'Linked Sealed note, Sealed note',
+      'Merged into Sealed note',
+      'Nothing left to change',
+      'Something went wrong; try again',
+      'Stopped partway; check the changes below',
+      // An applied refile of a sealed concept (mcp/tools/organize.ts).
+      'filed as a person',
+      'filed as a concept',
+      'filed as a project; added the project sections',
+      'added another name',
+      'added 3 other names',
+      'filed as a mood; added 2 other names',
+      // The 2026-11-15 migration's relabel.
+      'Merged into a sealed note',
+      'Linked a sealed note',
+      'Linked 4 sealed notes',
+      'Changed a sealed note',
+      'Could not be done; it was about a sealed note',
+    ]) {
+      expect(outcome(o), o).toBe('labelled');
+    }
+  });
+
+  it('takes every other outcome as plain: names, error messages, unknown wordings', () => {
+    for (const o of [
+      // The review of #376: a refile of a concept that was not sealed.
+      'added other names: Quokka, Wombat',
+      'added another name: Quokka',
+      `Merged into ${WORDS.title}`,
+      `Linked Sealed note, ${WORDS.title}`,
+      `Nothing left to change; ${WORDS.synonym} already names another note`,
+      'filed as a person; Numbat already names another note',
+      // A failed suggestion stores the tool's error message (apply.ts).
+      'nothing links to n1 by name: its title is empty or names another note; give it its own title first',
+      'note c-quokka is archived',
+      // Wordings no writer uses.
+      'Done',
+      'Linked',
+      'Linked 2 notes',
+      'filed as a wombat',
+      'added -1 other names',
+      'tagged Quokka',
+      'Merged into  Sealed note',
+      'Already linked.',
+    ]) {
+      expect(outcome(o), o).toBe('plain');
+    }
+    expect(outcome('')).toBe('empty');
     expect(outcome(undefined)).toBe('absent');
     expect(outcome(3)).toBe('other');
+    const c = censusOf('proposal', ID, {
+      ...sealedProposal(),
+      outcome: 'added other names: Quokka, Wombat',
+    });
+    expect(c.plain).toEqual(['outcome']);
+    holdsNoneOf(c, 'Quokka', 'Wombat', KEYED_NAMES);
   });
 
   it('a key that is not a refile, or a refile with no names, says nothing of names', () => {
@@ -306,6 +374,10 @@ describe('censusOf: suggestions', () => {
     expect(key('merge:a,b')).toBe('absent');
     expect(key('refile:c-x:person:')).toBe('absent');
     expect(key('refile:c-x::a:b')).toBe('plain');
+    // A key of no shape `keyOf` makes is read as text.
+    expect(key('rename:Quokka')).toBe('plain');
+    expect(key('link:a>b:c')).toBe('plain');
+    expect(key('')).toBe('empty');
     expect(key(null)).toBe('absent');
     expect(key(9)).toBe('other');
   });
@@ -323,9 +395,12 @@ describe('censusOf: suggestions', () => {
       reason: 'other',
       title: 'absent',
       synonyms: 'other',
-      'notes.title': 'absent',
+      // A string where the list of notes belongs is words in the clear.
+      'notes.title': 'plain',
     });
-    expect(odd.plain).toEqual([]);
+    expect(odd.plain).toEqual(['notes.title']);
+    expect(odd.odd).toEqual(['reason', 'synonyms']);
+    expect(censusOf('proposal', ID, { notes: [3] }).odd).toEqual(['notes.title']);
     expect(censusOf('proposal', ID, { notes: [{ title: '' }] }).plain).toEqual(['notes.title']);
   });
 });
@@ -391,8 +466,10 @@ describe('censusOf: runs', () => {
     expect(censusOf('run', 'r', {}).plain).toEqual([]);
     const odd = censusOf('run', 'r', { itemText: 1, itemKey: null, outcome: ['x'] });
     expect(odd.fields).toEqual({ itemText: 'other', itemKey: 'absent', outcome: 'plain' });
-    // An item run whose id has lost its hash part has no hash to judge.
-    expect(censusOf('run', 'item-', { kind: 'item' }).fields['id']).toBe('absent');
+    // An item run whose id is not `item-{noteId}-{hash}` is not understood.
+    expect(censusOf('run', 'item-', { kind: 'item' }).fields['id']).toBe('other');
+    expect(censusOf('run', 'item-n1-', { kind: 'item' }).fields['id']).toBe('other');
+    expect(censusOf('run', 'abc', { kind: 'item' }).odd).toEqual(['id']);
   });
 
   it('shows an item run id without its hash', () => {
@@ -492,8 +569,59 @@ describe('censusOf: activity', () => {
       'notes.title': 'other',
       'notes.before.body': 'other',
       'notes.before.title': 'other',
+      // A string where a map of values belongs is words in the clear.
+      'notes.before': 'plain',
     });
-    expect(odd.plain).toEqual([]);
+    expect(odd.plain).toEqual(['notes.before']);
+  });
+
+  it("reads a before value under a key it does not know as text, and a note's plain fields not", () => {
+    const c = censusOf('activity', 'a1', {
+      notes: [
+        {
+          id: NOTE,
+          title: 'Sealed note',
+          before: {
+            body: KEYED_HASH,
+            tags: ['plain-on-purpose'],
+            stage: 'doing',
+            conceptType: 'person',
+            importState: 'failed',
+            quokka: WORDS.instructions,
+          },
+        },
+      ],
+    });
+    expect(c.plain).toEqual(['notes.before.(unknown field)']);
+    holdsNoneOf(c);
+    const sealedUnknown = censusOf('activity', 'a1', {
+      notes: [{ title: 'Sealed note', before: { quokka: seal('body', 'x') } }],
+    });
+    expect(sealedUnknown.plain).toEqual([]);
+  });
+
+  it('reads a source map in before as the note does', () => {
+    const c = censusOf('activity', 'a1', {
+      notes: [{ title: 'Sealed note', before: { source: { url: 'u', text: WORDS.source } } }],
+    });
+    expect(c.plain).toEqual(['notes.before.source.text']);
+  });
+
+  it('takes a summary by the notes its entry names', () => {
+    const summary = (notes: unknown, s: unknown = 'Changed a sealed note') =>
+      censusOf('activity', 'a1', { notes, summary: s }).fields['summary'];
+    expect(summary([{ title: 'Sealed note' }, { title: 'Sealed note' }])).toBe('labelled');
+    // Named in the clear: the summary may quote the title.
+    expect(summary([{ title: 'Sealed note' }, { title: WORDS.title }])).toBe('plain');
+    expect(summary([3])).toBe('plain');
+    // Naming no note: reminders' text, plain on purpose, not read.
+    expect(summary([])).toBe('unchecked');
+    expect(summary(undefined)).toBe('unchecked');
+    expect(summary([{ title: 'Sealed note' }], '')).toBe('absent');
+    expect(summary([{ title: 'Sealed note' }], 4)).toBe('other');
+    const unchecked = censusOf('activity', 'a1', { notes: [], summary: 'Snoozed a reminder' });
+    expect(unchecked.unchecked).toEqual(['summary']);
+    expect(unchecked.plain).toEqual([]);
   });
 });
 
@@ -522,6 +650,12 @@ describe('censusOf: habit answers', () => {
     expect(
       censusOf('habitLog', LOG, { days: { '01': null, '02': 3, '03': { answer: 4 } } }).fields,
     ).toEqual({ 'days.answer': 'other' });
+    // A string where a day's entry or the days belong is words in the clear.
+    expect(censusOf('habitLog', LOG, { days: { '01': WORDS.answer } }).plain).toEqual([
+      'days.answer',
+    ]);
+    expect(censusOf('habitLog', LOG, { days: WORDS.answer }).plain).toEqual(['days.answer']);
+    expect(censusOf('habitLog', LOG, { days: 5 }).odd).toEqual(['days.answer']);
     holdsNoneOf([sealed, plain, mixed]);
   });
 });
@@ -532,7 +666,7 @@ describe('censusOf: every kind', () => {
     for (const kind of CENSUS_KINDS) {
       const c = censusOf(kind as CensusKind, `item-${NOTE}-${PLAIN_ITEM_HASH}`, everything);
       expect(c.kind).toBe(kind);
-      for (const name of Object.keys(c.fields)) expect(name).toMatch(/^[A-Za-z.]+$/);
+      for (const name of Object.keys(c.fields)) expect(name).toMatch(/^[A-Za-z. ()]+$/);
       holdsNoneOf(c, PLAIN_ITEM_HASH);
     }
   });

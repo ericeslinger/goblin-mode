@@ -8,23 +8,27 @@
 // since Node's type stripping cannot load the schema's sources) how
 // each field that holds note text, or a hash or label of it, is stored.
 // It prints counts, and with --ids document paths and field names:
-// never a value, never text, never a hash.
+// never a value, never text, never a hash. "Sealed" means the stored
+// value has the sealed shape; it holds no key and opens nothing.
 //
-// It writes nothing. It only ever lists documents (`listDocuments`)
-// and gets pages of a collection ordered by document id; every handle
-// it is given goes through `readOnly`, which throws on set, update,
-// delete, create, add, batch, bulkWriter, runTransaction and
-// recursiveDelete, so a write cannot reach Firestore whatever the code
-// below says (count-plain.spec.ts). No query needs an index: each
-// reads one collection in document id order, which Firestore serves
-// without one; History and replaced texts are read note by note, never
-// by a collection group.
+// It makes no write call: it only lists documents (`listDocuments`)
+// and gets pages of one collection at a time, ordered by document id.
+// As a tripwire, not a sandbox, every handle it holds goes through
+// `readOnly`, under which a method or property named as a write (the
+// names in WRITES) throws; code that went round it (a prototype, a
+// second app) could still write, so the protection that holds is an
+// account that can only read (README, Checks). No query needs an
+// index: each reads one collection in document id order, which
+// Firestore serves without one; History and replaced texts are read
+// note by note, never by a collection group.
 //
 // The project comes from --project and nothing else (CLAUDE.md, No
 // deployment in the code). Credentials are application default ones
-// (`gcloud auth application-default login`); --emulator, or
-// FIRESTORE_EMULATOR_HOST, reads the emulator instead. Exit 0 when
-// nothing is stored plain, 1 when something is, 2 on an error. README,
+// (`gcloud auth application-default login`). --emulator reads the
+// emulator; FIRESTORE_EMULATOR_HOST set without --emulator is refused,
+// so a variable left in the shell never stands in for the project.
+// Exit 0 when nothing is stored plain; 1 when something is, or a value
+// was not understood; 2 when nothing was read, or on an error. README,
 // Checks, says how to run it and read it.
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,12 +40,15 @@ Counts what is stored plain in a garden's Firestore, read only.
   --project <id>  the Firebase project to read (required)
   --uid <uid>     only this user (default: every user under users/)
   --ids           also print the path and field names of each document
-                  holding something plain (never its text or a hash)
+                  holding something plain or not understood (never its
+                  text or a hash; paths name notes by id)
   --emulator      read the Firestore emulator (FIRESTORE_EMULATOR_HOST,
-                  or 127.0.0.1:8080, firebase.json's port)
+                  or 127.0.0.1:8080, firebase.json's port); without it,
+                  FIRESTORE_EMULATOR_HOST must not be set
   --help          this
 
-Exit status: 0 nothing stored plain, 1 something is, 2 an error.`;
+Exit status: 0 nothing stored plain; 1 something is, or a value was not
+understood; 2 nothing was read, or an error.`;
 
 /** A page of documents, as each collection is read. */
 export const PAGE = 300;
@@ -75,7 +82,12 @@ export function parseArgs(argv) {
   return out;
 }
 
-/** The names a write goes by, on the database, a reference, a query or a snapshot's ref. */
+/**
+ * The names a write or a change of the client goes by in the admin
+ * SDK's Firestore (@google-cloud/firestore's typings): on the database,
+ * a reference, a query, a transaction, a batch, a bulk writer and a
+ * pipeline (whose `delete` and `update` stages are writes).
+ */
 export const WRITES = new Set([
   'set',
   'update',
@@ -86,16 +98,23 @@ export const WRITES = new Set([
   'bulkWriter',
   'runTransaction',
   'recursiveDelete',
+  'settings',
+  'terminate',
+  'pipeline',
+  'execute',
+  'commit',
+  'flush',
+  'close',
 ]);
 
 /**
- * `target` as this script may use it: every property read through it,
- * and everything a method of it returns (a promise's value, a list's
- * elements), is wrapped the same way, and reading a write's name
- * throws, so neither a method on the database nor one on any
- * reference, query or snapshot it leads to can write. Setting a
- * property throws too. A snapshot's `data()` comes back as it is:
- * stored data holds no methods, and its keys are the garden's.
+ * `target` behind a tripwire: every property read through it, and
+ * everything a method of it returns (a promise's value, a list's
+ * elements), is wrapped the same way, and reading a name in WRITES
+ * throws, as does setting a property. A write by name throws; it is not
+ * a sandbox (a prototype reached with `Object.getPrototypeOf` is not
+ * wrapped). A snapshot's `data()` comes back as it is: stored data
+ * holds no methods, and its keys are the garden's.
  */
 export function readOnly(target) {
   if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
@@ -153,14 +172,25 @@ const TOP = [
 const RUN_STATUSES = ['done', 'failed', 'requested', 'working', 'other'];
 
 function emptyTally() {
-  return { read: 0, sealed: 0, plain: 0, none: 0, fields: {}, statuses: {}, docs: [] };
+  return {
+    read: 0,
+    sealed: 0,
+    plain: 0,
+    odd: 0,
+    oddAny: 0,
+    none: 0,
+    unchecked: 0,
+    fields: {},
+    statuses: {},
+    docs: [],
+  };
 }
 
 /**
  * The census of `db` (already `readOnly`): every user, or `uid` alone.
  * `classifier` is plain-census.ts; `byId` is `FieldPath.documentId()`.
- * Counts by kind; the documents holding anything plain or odd by path
- * and field names. Holds no value read.
+ * Counts by kind and by user; the documents holding anything plain or
+ * not understood by path and field names. Holds no value read.
  *
  * @param {any} db
  * @param {any} classifier
@@ -169,26 +199,29 @@ function emptyTally() {
 export async function census(db, classifier, { uid, byId, size = PAGE }) {
   const { censusOf, shownId } = classifier;
   const kinds = Object.fromEntries(KINDS.map(([k]) => [k, emptyTally()]));
-  const report = { users: 0, kinds, orphans: 0 };
+  const report = { users: 0, usersRead: 0, read: 0, kinds, orphans: 0 };
 
   const count = (kind, path, id, data) => {
     const c = censusOf(kind, id, data);
     const t = kinds[kind];
     t.read++;
+    report.read++;
+    // Each document once, by the worst it holds.
     if (c.plain.length) t.plain++;
+    else if (c.odd.length) t.odd++;
     else if (c.sealed) t.sealed++;
     else t.none++;
-    const odd = [];
+    if (c.odd.length) t.oddAny++;
+    if (c.unchecked.length) t.unchecked++;
     for (const [field, form] of Object.entries(c.fields)) {
       if (form !== 'plain' && form !== 'empty' && form !== 'other') continue;
       const f = (t.fields[field] ??= { plain: 0, empty: 0, other: 0 });
       f[form === 'other' ? 'other' : 'plain']++;
       if (form === 'empty') f.empty++;
-      if (form === 'other') odd.push(field);
     }
     if (c.status) t.statuses[c.status] = (t.statuses[c.status] ?? 0) + 1;
-    if (c.plain.length || odd.length) {
-      t.docs.push({ path: `${path}/${shownId(kind, id)}`, plain: [...c.plain], odd });
+    if (c.plain.length || c.odd.length) {
+      t.docs.push({ path: `${path}/${shownId(kind, id)}`, plain: [...c.plain], odd: [...c.odd] });
     }
   };
 
@@ -197,6 +230,7 @@ export async function census(db, classifier, { uid, byId, size = PAGE }) {
     : (await db.collection('users').listDocuments()).map((r) => r.id).sort();
   for (const u of users) {
     report.users++;
+    const before = report.read;
     const notesPath = `users/${u}/notes`;
     const noteIds = [];
     for await (const d of pages(db, notesPath, byId, size)) {
@@ -226,30 +260,62 @@ export async function census(db, classifier, { uid, byId, size = PAGE }) {
       const path = `users/${u}/${sub}`;
       for await (const d of pages(db, path, byId, size)) count(kind, path, d.id, d.data());
     }
+    if (report.read > before) report.usersRead++;
   }
   return report;
 }
 
-/** How many documents hold anything plain, and in how many kinds. */
-export function plainTotal(report) {
-  const kinds = Object.values(report.kinds).filter((t) => t.plain > 0);
-  return { docs: kinds.reduce((n, t) => n + t.plain, 0), kinds: kinds.length };
+/** Documents holding anything plain, and those holding a value not understood, and in how many kinds. */
+export function totals(report) {
+  const all = Object.values(report.kinds);
+  const sum = (key) => all.reduce((n, t) => n + t[key], 0);
+  return {
+    plain: sum('plain'),
+    plainKinds: all.filter((t) => t.plain > 0).length,
+    odd: sum('oddAny'),
+    oddKinds: all.filter((t) => t.oddAny > 0).length,
+    unchecked: sum('unchecked'),
+  };
 }
 
-/** The report as lines: counts, then what is plain by field, then with `ids` the paths. */
+/** The exit status a report gives: 2 when nothing was read, 1 when anything is plain or odd. */
+export function exitStatus(report) {
+  if (report.read === 0 || report.users === 0) return 2;
+  const t = totals(report);
+  return t.plain > 0 || t.odd > 0 ? 1 : 0;
+}
+
+/**
+ * The report as lines: counts, then what is plain or not understood by
+ * field, then with `ids` the paths, then the closing block. `where`
+ * names what was read: the project, the emulator host or none, the user.
+ */
 export function format(report, { where, at, ids = false }) {
   const pad = (s, n) => String(s).padStart(n);
-  const lines = [
-    `count-plain: ${where}, read only, ${at}`,
+  const row = (name, ...cols) =>
+    `${String(name).padEnd(18)}${cols.map((c, i) => pad(c, i === 3 ? 16 : i === 4 ? 9 : 8)).join('')}`;
+  const lines = [`count-plain: ${where}, read only, ${at}`];
+  if (exitStatus(report) === 2) {
+    lines.push(
+      '',
+      `Read nothing: ${report.users === 0 ? 'no user found' : 'no document found'} (${where}).`,
+      'Wrong project, wrong user, or an empty emulator? Nothing here says anything is sealed.',
+    );
+    return lines;
+  }
+  if (ids) {
+    lines.push(
+      'Paths name notes by id, and a concept id spells its name: for your eyes, or this chat, only.',
+    );
+  }
+  lines.push(
     `users: ${report.users}`,
     '',
-    `${'kind'.padEnd(18)}${pad('read', 8)}${pad('sealed', 8)}${pad('plain', 8)}${pad('no text', 9)}`,
-  ];
+    row('kind', 'read', 'sealed', 'plain', 'not understood', 'no text'),
+  );
   for (const [kind, name] of KINDS) {
     const t = report.kinds[kind];
-    lines.push(
-      `${name.padEnd(18)}${pad(t.read, 8)}${pad(t.sealed, 8)}${pad(t.plain, 8)}${pad(t.none, 9)}`,
-    );
+    lines.push(row(name, t.read, t.sealed, t.plain, t.odd, t.none));
   }
   if (report.orphans) {
     lines.push(
@@ -278,25 +344,44 @@ export function format(report, { where, at, ids = false }) {
     }
     if (odd.length) {
       const said = odd.map(([field, f]) => `${field} ${f.other}`);
-      lines.push(`${name}, not text where text goes (not counted as plain): ${said.join(', ')}`);
+      lines.push(`${name}, not understood (a value of the wrong type): ${said.join(', ')}`);
     }
     if (ids) {
       for (const d of t.docs) {
         const parts = [
           d.plain.length ? `plain: ${d.plain.join(',')}` : '',
-          d.odd.length ? `not text: ${d.odd.join(',')}` : '',
+          d.odd.length ? `not understood: ${d.odd.join(',')}` : '',
         ].filter(Boolean);
         lines.push(`  ${d.path}  ${parts.join('; ')}`);
       }
     }
   }
-  const total = plainTotal(report);
+  const t = totals(report);
+  const docs = (n) => `${n} document${n === 1 ? '' : 's'}`;
   lines.push(
     '',
-    total.docs === 0
-      ? 'Nothing stored plain.'
-      : `Stored plain: ${total.docs} documents in ${total.kinds} kinds.`,
+    `Read ${docs(report.read)} for ${report.users} user${report.users === 1 ? '' : 's'}.`,
   );
+  if (report.users > report.usersRead) {
+    lines.push(`Users with no document read: ${report.users - report.usersRead}.`);
+  }
+  if (t.unchecked) {
+    lines.push(
+      `Not checked: the summaries of ${t.unchecked} activity entries naming no note (reminders, plain on purpose).`,
+    );
+  }
+  if (t.plain) lines.push(`Stored plain: ${t.plain} documents in ${t.plainKinds} kinds.`);
+  if (t.odd) {
+    lines.push(
+      `Not understood: ${docs(t.odd)} in ${t.oddKinds} kinds ${t.odd === 1 ? 'holds' : 'hold'} a value of the wrong type where text goes; look before believing the rest.`,
+    );
+  }
+  if (!t.plain && !t.odd) {
+    lines.push(
+      'Sealed here means the stored value has the sealed shape: the census holds no key and opened nothing.',
+      'Nothing stored plain.',
+    );
+  }
   return lines;
 }
 
@@ -315,10 +400,23 @@ export async function loadClassifier() {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 }
 
-/** Runs the command line `argv`; answers the exit status. */
+/**
+ * Runs the command line `argv`; answers the exit status. `connect`
+ * gives the database handle for a project (the admin SDK's, by
+ * default), so a spec can run the whole of it over a fake.
+ *
+ * @param {string[]} argv
+ * @param {{
+ *   out?: (line: string) => void,
+ *   err?: (line: string) => void,
+ *   env?: Record<string, string | undefined>,
+ *   connect?: (project: string) => Promise<{ db: any, byId: unknown }>,
+ *   classifier?: any,
+ * }} [options]
+ */
 export async function main(
   argv,
-  { out = console.log, err = console.error, env = process.env } = {},
+  { out = console.log, err = console.error, env = process.env, connect = adminDb, classifier } = {},
 ) {
   let args;
   try {
@@ -332,35 +430,42 @@ export async function main(
     out(USAGE);
     return 0;
   }
+  if (env.FIRESTORE_EMULATOR_HOST && !args.emulator) {
+    err(
+      `error: FIRESTORE_EMULATOR_HOST is set (${env.FIRESTORE_EMULATOR_HOST}), so the emulator ` +
+        `would be read instead of project ${args.project}. Unset it, or pass --emulator to read the emulator.`,
+    );
+    return 2;
+  }
   try {
     if (args.emulator && !env.FIRESTORE_EMULATOR_HOST) env.FIRESTORE_EMULATOR_HOST = EMULATOR_HOST;
     const emulator = env.FIRESTORE_EMULATOR_HOST;
-    const classifier = await loadClassifier();
-    const { initializeApp } = await import('firebase-admin/app');
-    const { FieldPath, getFirestore } = await import('firebase-admin/firestore');
-    const app = initializeApp({ projectId: args.project }, 'count-plain');
-    const db = readOnly(getFirestore(app));
-    const report = await census(db, classifier, {
+    const { db, byId } = await connect(args.project);
+    const report = await census(readOnly(db), classifier ?? (await loadClassifier()), {
       uid: args.uid,
-      byId: FieldPath.documentId(),
+      byId,
     });
     const where = [
       `project ${args.project}`,
-      emulator ? `emulator ${emulator}` : undefined,
+      emulator ? `emulator ${emulator}` : 'no emulator',
       args.uid ? `user ${args.uid}` : 'every user',
-    ].filter(Boolean);
-    for (const line of format(report, {
-      where: where.join(', '),
-      at: new Date().toISOString(),
-      ids: args.ids,
-    })) {
-      out(line);
-    }
-    return plainTotal(report).docs === 0 ? 0 : 1;
+    ].join(', ');
+    const lines = format(report, { where, at: new Date().toISOString(), ids: args.ids });
+    const status = exitStatus(report);
+    for (const line of lines) (status === 2 ? err : out)(line);
+    return status;
   } catch (e) {
     err(`error: ${e instanceof Error ? e.message : String(e)}`);
     return 2;
   }
+}
+
+/** The admin SDK's Firestore for `project`, under application default credentials. */
+async function adminDb(project) {
+  const { initializeApp } = await import('firebase-admin/app');
+  const { FieldPath, getFirestore } = await import('firebase-admin/firestore');
+  const app = initializeApp({ projectId: project }, 'count-plain');
+  return { db: getFirestore(app), byId: FieldPath.documentId() };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

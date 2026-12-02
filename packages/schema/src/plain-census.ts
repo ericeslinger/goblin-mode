@@ -7,15 +7,22 @@
 // It answers field names and forms, never a value, so nothing it returns
 // holds a word or a hash of the garden.
 //
-// Every test is the schema's own: `isSealed` (sealed.ts) for a sealed
-// value, `fieldValue` (sealed-note.ts) for where a note's sealed field
-// sits, `SEALED_FIELDS` and `SEALED_RECORD_FIELDS` for which fields are
-// sealed, and `isKeyedHash` (text-hash.ts) for a keyed hash. Not
-// exported from index.ts: no app or function imports it, and the script
-// bundles this file by path (unused.mjs counts it as an entry).
+// Its tests are the schema's own: `isSealed` (sealed.ts) for a sealed
+// value, `SEALED_FIELDS` and `SEALED_RECORD_FIELDS` for which fields are
+// sealed, `isKeyedHash` (text-hash.ts) for a keyed hash, the `Note`
+// shape for which other fields a note has. "Sealed" is the shape test:
+// the census holds no key and opens nothing.
+//
+// Unknown is never fine (review of #376): a stored string that is not
+// sealed, not a keyed hash and not exactly a known label or fixed
+// wording counts as plain, and a value of a type it does not expect is
+// `other`, which the script reports as not understood.
+//
+// Not exported from index.ts: no app or function imports it, and the
+// script bundles this file by path (unused.mjs counts it as an entry).
+import { ConceptType, Note } from './model';
 import { RunStatus } from './runs';
 import { SEALED_FIELDS, SEALED_RECORD_FIELDS, type SealedField, isSealed } from './sealed';
-import { fieldValue } from './sealed-note';
 import { isKeyedHash } from './text-hash';
 
 type Data = Record<string, unknown>;
@@ -24,9 +31,9 @@ type Data = Record<string, unknown>;
  * The documents the census reads, all under `users/{uid}`: `note`
  * (`notes`, archived and in Trash too), `version` (`notes/{id}/history`),
  * `replaced` (`notes/{id}/replaced`), `proposal` (`proposals`), `run`
- * (`runs`), `activity` and `habitLog` (`habitLogs`). Shares,
- * attachments, reminders, the Reader, habits and settings are plain on
- * purpose (DESIGN.md, Always sealed) and not counted.
+ * (`runs`), `activity` and `habitLog` (`habitLogs`). The rest is plain
+ * on purpose or holds no note text (README, Checks, What is stored
+ * plain).
  */
 export const CENSUS_KINDS = [
   'note',
@@ -41,19 +48,22 @@ export type CensusKind = (typeof CENSUS_KINDS)[number];
 
 /**
  * How one field is stored:
- * - `sealed`: sealed text (`isSealed`; a list, every text element);
+ * - `sealed`: the sealed shape (`isSealed`; a list, every element);
  * - `keyed`: a keyed hash (`isKeyedHash`);
- * - `labelled`: a title or outcome that names a note only as a sealed
- *   one ("Sealed note"), or says fixed words;
- * - `plain`: words, a plain hash, or a title, in the clear;
- * - `empty`: '' stored plain (writers seal '' too, so it is counted as
- *   plain, apart, so an odd one is seen);
- * - `absent`: missing, null, an empty list, or '' where '' means "not
+ * - `labelled`: exactly the label a record names a sealed note by, or
+ *   exactly one of the fixed wordings its writers use (`outcomeForm`);
+ * - `plain`: any other stored text, in the clear;
+ * - `empty`: '' stored where text is sealed (writers seal '' too), so
+ *   counted as plain, apart;
+ * - `absent`: missing or null, an empty list, or '' where '' means "not
  *   known" (a hash);
- * - `other`: present but not text (a number, a map): not plain text,
- *   reported so it is seen.
+ * - `other`: a value of a type the census does not expect there (a
+ *   number, a map): not understood, which the script reports and exits 1 on;
+ * - `unchecked`: free text the census does not read, named so the
+ *   report can say how much (an activity summary naming no note).
  */
-export type StoredForm = 'sealed' | 'keyed' | 'labelled' | 'plain' | 'empty' | 'absent' | 'other';
+export type StoredForm =
+  'sealed' | 'keyed' | 'labelled' | 'plain' | 'empty' | 'absent' | 'other' | 'unchecked';
 
 /** The forms that count as stored plain. */
 export const STORED_PLAIN: readonly StoredForm[] = ['plain', 'empty'];
@@ -65,7 +75,11 @@ export interface DocCensus {
   fields: Readonly<Record<string, StoredForm>>;
   /** The fields stored plain (`plain` or `empty`), in the order of `fields`. */
   plain: readonly string[];
-  /** Whether any field holds sealed text or a keyed hash, or names a note only as sealed. */
+  /** The fields holding a value of a type not expected there (`other`). */
+  odd: readonly string[];
+  /** The fields not read (`unchecked`). */
+  unchecked: readonly string[];
+  /** Whether any field is sealed, keyed or labelled. */
   sealed: boolean;
   /**
    * Only for an item run under a plain id: its status, so a plain-id
@@ -82,105 +96,218 @@ export interface DocCensus {
  * spec checks that all three agree.
  */
 export const SEALED_NOTE_LABEL = 'Sealed note';
-/** How a summary or a suggestion's outcome names one ("Merged into a sealed note"). */
-const SEALED_NOTE_IN_LINE = 'a sealed note';
 
-const isLabel = (t: unknown) => t === SEALED_NOTE_LABEL || t === SEALED_NOTE_IN_LINE;
+const isMap = (v: unknown): v is Data => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** The form of a value read as text: a string, or a list of strings. */
+/** The form of a stored value where sealed text belongs. */
 function textForm(value: unknown): StoredForm {
   if (value === undefined || value === null) return 'absent';
   if (typeof value === 'string')
     return isSealed(value) ? 'sealed' : value === '' ? 'empty' : 'plain';
   if (Array.isArray(value)) {
-    const texts = value.filter((v): v is string => typeof v === 'string');
-    if (texts.length === 0) return value.length === 0 ? 'absent' : 'other';
-    const forms = texts.map(textForm);
-    return forms.includes('plain') ? 'plain' : forms.includes('empty') ? 'empty' : 'sealed';
+    if (value.length === 0) return 'absent';
+    return worst(value.map((v) => (typeof v === 'string' ? textForm(v) : 'other')));
   }
   return 'other';
 }
 
-/** The stored value of a note's sealed field, raw, so a value that is not text is seen. */
+/**
+ * A note's sealed field, raw, where `fieldValue` (sealed-note.ts) reads
+ * it: `source.text` from the `source` map or a dotted key. Raw, so a
+ * value of the wrong type is seen rather than read as absent; a
+ * `source` that is not a map is taken as what holds its text.
+ */
 function rawField(data: Data, field: SealedField): unknown {
   if (field !== 'source.text') return data[field];
   const source = data['source'];
-  if (source && typeof source === 'object' && !Array.isArray(source)) {
-    return (source as Data)['text'];
-  }
+  if (isMap(source)) return source['text'];
+  if (source !== undefined && source !== null) return source;
   return data['source.text'];
 }
 
-/**
- * A note's sealed field: read where the schema reads it (`fieldValue`),
- * its form from that; `other` when something is stored there that the
- * schema does not read as text (a number, a map, a single string in a
- * list field), and a list's elements that are not text are left out,
- * as `fieldValue` leaves them.
- */
-function noteField(data: Data, field: SealedField): StoredForm {
-  const value = fieldValue(data, field);
-  if (value !== undefined) return textForm(value);
-  const raw = rawField(data, field);
-  return raw === undefined || raw === null ? 'absent' : 'other';
-}
+const noteField = (data: Data, field: SealedField) => textForm(rawField(data, field));
 
-/** A stored hash of text: keyed, plain, or absent ('' is "not known", null none). */
+/** A stored hash of text: keyed, plain, or absent ('' is "not known"). */
 function hashForm(value: unknown): StoredForm {
   if (value === undefined || value === null || value === '') return 'absent';
   if (typeof value !== 'string') return 'other';
   return isKeyedHash(value) ? 'keyed' : 'plain';
 }
 
-/** A title a record names a note by: labelled as sealed, or in the clear. */
+/** A title a record names a note by: exactly the label, or in the clear. */
 function labelForm(value: unknown): StoredForm {
   if (value === undefined || value === null) return 'absent';
   if (typeof value !== 'string') return 'other';
-  return isLabel(value) ? 'labelled' : value === '' ? 'empty' : 'plain';
+  if (value === SEALED_NOTE_LABEL) return 'labelled';
+  return isSealed(value) ? 'sealed' : value === '' ? 'empty' : 'plain';
 }
 
 /** The worst of several forms of the same field, as the census counts it. */
 function worst(forms: readonly StoredForm[]): StoredForm {
-  const order: StoredForm[] = ['plain', 'empty', 'other', 'sealed', 'keyed', 'labelled'];
+  const order: StoredForm[] = [
+    'plain',
+    'empty',
+    'other',
+    'unchecked',
+    'sealed',
+    'keyed',
+    'labelled',
+  ];
   return order.find((f) => forms.includes(f)) ?? 'absent';
 }
 
-/** The `notes` of a record, each a map; anything else is none. */
-function touchedOf(data: Data): Data[] {
-  const notes = data['notes'];
-  return Array.isArray(notes)
-    ? notes.filter((n): n is Data => !!n && typeof n === 'object' && !Array.isArray(n))
-    : [];
+const SEALED_HEADS: ReadonlySet<string> = new Set(SEALED_FIELDS.map((f) => f.split('.')[0]));
+/** A note's fields the schema leaves plain (tags, ids, project fields, dates, ...). */
+const NOTE_PLAIN_FIELDS: ReadonlySet<string> = new Set(
+  Object.keys(Note.shape).filter((k) => !SEALED_HEADS.has(k) && k !== 'baseHash'),
+);
+
+/**
+ * A record's `before` (`Touched.before`): what a run changed, as
+ * stored. `body` is the hash of the text before; a sealed field's value
+ * must be sealed; a note field the schema leaves plain is not counted;
+ * any other key is read as text, under one name, since its key is not
+ * one the census knows.
+ */
+function beforeForms(befores: readonly unknown[]): Record<string, StoredForm> {
+  const forms: Record<string, StoredForm[]> = {};
+  const add = (name: string, form: StoredForm) => (forms[name] ??= []).push(form);
+  for (const b of befores) {
+    if (b === undefined || b === null) continue;
+    if (!isMap(b)) {
+      add('notes.before', textForm(b));
+      continue;
+    }
+    add('notes.before.body', hashForm(b['body']));
+    for (const f of SEALED_FIELDS) if (f !== 'body') add(`notes.before.${f}`, noteField(b, f));
+    for (const [k, v] of Object.entries(b)) {
+      if (k === 'body' || SEALED_HEADS.has(k) || k === 'source.text' || NOTE_PLAIN_FIELDS.has(k)) {
+        continue;
+      }
+      add('notes.before.(unknown field)', textForm(v));
+    }
+  }
+  const out: Record<string, StoredForm> = {
+    'notes.before.body': 'absent',
+    ...Object.fromEntries(
+      SEALED_FIELDS.filter((f) => f !== 'body').map((f) => [`notes.before.${f}`, 'absent']),
+    ),
+  };
+  for (const [name, list] of Object.entries(forms)) out[name] = worst(list);
+  return out;
 }
 
-const SEALED_ELSEWHERE = SEALED_FIELDS.filter((f) => f !== 'body');
+/**
+ * The notes a record names (`Touched[]`): each title exactly the label,
+ * and their `before` values. A list that is not one, or an element
+ * that is not a map, is read as what it holds.
+ */
+function touchedForms(notes: unknown): Record<string, StoredForm> {
+  if (notes === undefined || notes === null) {
+    return { 'notes.title': 'absent', ...beforeForms([]) };
+  }
+  if (!Array.isArray(notes)) return { 'notes.title': textForm(notes), ...beforeForms([]) };
+  const titles = notes.map((n) =>
+    isMap(n) ? labelForm(n['title']) : n === null ? 'absent' : textForm(n),
+  );
+  return {
+    'notes.title': worst(titles),
+    ...beforeForms(notes.filter(isMap).map((n) => n['before'])),
+  };
+}
 
-/** What a refile suggestion's key says of its names: `refile:{id}:{type}:{names}`. */
-function refileKeyForm(key: unknown): StoredForm {
-  if (typeof key !== 'string') return key === undefined || key === null ? 'absent' : 'other';
-  const m = /^refile:[^:]*:[^:]*:([\s\S]*)$/.exec(key);
-  if (!m) return 'absent';
-  const names = m[1];
+/** Whether every note a record names is named exactly by the label. */
+function allLabelled(notes: unknown): boolean {
+  return (
+    Array.isArray(notes) &&
+    notes.length > 0 &&
+    notes.every((n) => isMap(n) && n['title'] === SEALED_NOTE_LABEL)
+  );
+}
+
+/** What a suggestion's key says of its names: only a refile's holds them. */
+function keyForm(key: unknown): StoredForm {
+  if (key === undefined || key === null) return 'absent';
+  if (typeof key !== 'string') return 'other';
+  // `keyOf` (organize/proposals.ts): link and merge keys hold note ids only.
+  if (/^link:[^:]*>[^:]*$/.test(key) || /^merge:[^:]*$/.test(key)) return 'absent';
+  const refile = /^refile:[^:]*:[^:]*:([\s\S]*)$/.exec(key);
+  if (!refile) return key === '' ? 'empty' : 'plain';
+  const names = refile[1];
   if (names === '') return 'absent';
   return isKeyedHash(names) ? 'keyed' : 'plain';
 }
 
 /**
- * A suggestion's outcome, as `organize/apply.ts` writes it: the notes
- * it names are named as recorded ("Linked Sealed note", "Merged into
- * Sealed note"), or fixed words; a refile's refused names ("... X
- * already names another note") are said as they are. `plain` when it
- * names a note or a name in the clear, else `labelled`.
+ * Every whole outcome a suggestion's writers store that names nothing
+ * in the clear. Written now: `organize/apply.ts` (Already linked,
+ * Nothing left to change, Something went wrong; try again, Merged into
+ * the label) and `organize/store.ts` (Stopped partway). Written by the
+ * 2026-11-15 migration's relabel (`relabelOutcome`, notes/seal-all.ts,
+ * removed that day): the rest.
+ */
+const FIXED_OUTCOMES: ReadonlySet<string> = new Set([
+  'Already linked',
+  'Nothing left to change',
+  'Something went wrong; try again',
+  'Stopped partway; check the changes below',
+  `Merged into ${SEALED_NOTE_LABEL}`,
+  'Merged into a sealed note',
+  'Linked a sealed note',
+  'Changed a sealed note',
+  'Could not be done; it was about a sealed note',
+]);
+
+/**
+ * The parts of an applied refile's outcome, `changed.join('; ')`, as
+ * `refile` (mcp/tools/organize.ts) words them for a sealed concept and
+ * a suggestion's arguments (its type and names only): `filed as a
+ * <type>`, `added the project sections`, `added another name`, `added
+ * N other names`. A part naming names (`added other names: ...`, for a
+ * concept not sealed) or a refused name is not among them.
+ */
+const REFILE_PARTS: ReadonlySet<string> = new Set([
+  ...ConceptType.options.map((t) => `filed as ${t === 'other' ? 'a concept' : `a ${t}`}`),
+  'added the project sections',
+  'added another name',
+]);
+const isRefilePart = (p: string) => REFILE_PARTS.has(p) || /^added [0-9]+ other names$/.test(p);
+
+/**
+ * A suggestion's outcome: `labelled` only when it is exactly a fixed
+ * wording, `Linked` then notes each named exactly by the label
+ * (apply.ts, titles as recorded), `Linked N sealed notes` (the
+ * relabel), or an applied refile's fixed parts. Anything else, a failed
+ * suggestion's error message and any wording not listed here included,
+ * is `plain`.
  */
 function outcomeForm(outcome: unknown): StoredForm {
   if (outcome === undefined || outcome === null) return 'absent';
   if (typeof outcome !== 'string') return 'other';
-  if (/ already names? another note$/.test(outcome)) return 'plain';
-  const merged = /^Merged into ([\s\S]*)$/.exec(outcome);
-  if (merged) return isLabel(merged[1]) ? 'labelled' : 'plain';
-  const linked = /^Linked ([\s\S]*)$/.exec(outcome);
-  if (linked) return linked[1].split(', ').every(isLabel) ? 'labelled' : 'plain';
-  return 'labelled';
+  if (outcome === '') return 'empty';
+  if (FIXED_OUTCOMES.has(outcome)) return 'labelled';
+  if (/^Linked [0-9]+ sealed notes$/.test(outcome)) return 'labelled';
+  const linked = /^Linked ([\s\S]+)$/.exec(outcome);
+  if (linked && linked[1].split(', ').every((t) => t === SEALED_NOTE_LABEL)) return 'labelled';
+  if (outcome.split('; ').every(isRefilePart)) return 'labelled';
+  return isSealed(outcome) ? 'sealed' : 'plain';
+}
+
+/**
+ * An activity entry's summary. Not read: it is free text. Every writer
+ * names a note through `titleIn`/`shownTitle`, which since 2026-11-15
+ * says "a sealed note", and the migration's relabel (`relabelEntry`,
+ * same day) rewrote the summary of every entry naming a note other than
+ * by the label. So a summary is taken as `labelled` when its entry
+ * names notes only by the label, `plain` when it names any in the clear
+ * (it may quote it), and `unchecked` when it names no note (an entry
+ * about reminders, whose text is plain on purpose).
+ */
+function summaryForm(summary: unknown, notes: unknown): StoredForm {
+  if (summary === undefined || summary === null || summary === '') return 'absent';
+  if (typeof summary !== 'string') return 'other';
+  if (!Array.isArray(notes) || notes.length === 0) return 'unchecked';
+  return allLabelled(notes) ? 'labelled' : 'plain';
 }
 
 /** A record's sealed fields (`SEALED_RECORD_FIELDS`). */
@@ -198,7 +325,19 @@ function recordFields(data: Data, collection: keyof typeof SEALED_RECORD_FIELDS)
 function itemRunHash(id: string): string | undefined {
   if (!id.startsWith('item-')) return undefined;
   const at = id.lastIndexOf('-');
-  return at > 'item'.length ? id.slice(at + 1) : undefined;
+  return at > 'item'.length && at < id.length - 1 ? id.slice(at + 1) : undefined;
+}
+
+/** A habit log's answers: each day's `answer` sealed. */
+function answersForm(days: unknown): StoredForm {
+  if (days === undefined || days === null) return 'absent';
+  if (!isMap(days))
+    return textForm(days) === 'absent' ? 'absent' : worst([textForm(days), 'other']);
+  return worst(
+    Object.values(days).map((e) =>
+      isMap(e) ? textForm(e['answer']) : e === null ? 'absent' : worst([textForm(e), 'other']),
+    ),
+  );
 }
 
 function fieldsOf(kind: CensusKind, id: string, data: Data): Record<string, StoredForm> {
@@ -217,47 +356,25 @@ function fieldsOf(kind: CensusKind, id: string, data: Data): Record<string, Stor
     case 'proposal':
       return {
         ...recordFields(data, 'proposals'),
-        'notes.title': worst(touchedOf(data).map((n) => labelForm(n['title']))),
-        key: refileKeyForm(data['key']),
+        ...touchedForms(data['notes']),
+        key: keyForm(data['key']),
         outcome: outcomeForm(data['outcome']),
       };
     case 'run': {
+      const item = data['kind'] === 'item' || id.startsWith('item-');
       const hash = itemRunHash(id);
       return {
         ...recordFields(data, 'runs'),
-        ...(hash === undefined && data['kind'] !== 'item' ? {} : { id: hashForm(hash) }),
+        ...(item ? { id: hash === undefined ? 'other' : hashForm(hash) } : {}),
       };
     }
-    case 'activity': {
-      const notes = touchedOf(data);
-      const befores = notes
-        .map((n) => n['before'])
-        .filter((b): b is Data => !!b && typeof b === 'object' && !Array.isArray(b));
+    case 'activity':
       return {
-        'notes.title': worst(notes.map((n) => labelForm(n['title']))),
-        // A body is kept as the hash of the text before (`Touched.before`).
-        'notes.before.body': worst(befores.map((b) => hashForm(b['body']))),
-        ...Object.fromEntries(
-          SEALED_ELSEWHERE.map(
-            (f) => [`notes.before.${f}`, worst(befores.map((b) => noteField(b, f)))] as const,
-          ),
-        ),
+        ...touchedForms(data['notes']),
+        summary: summaryForm(data['summary'], data['notes']),
       };
-    }
-    case 'habitLog': {
-      const days = data['days'];
-      const entries =
-        days && typeof days === 'object' && !Array.isArray(days) ? Object.values(days) : [];
-      return {
-        'days.answer': worst(
-          entries.map((e) =>
-            e && typeof e === 'object' && !Array.isArray(e)
-              ? textForm((e as Data)['answer'])
-              : 'absent',
-          ),
-        ),
-      };
-    }
+    case 'habitLog':
+      return { 'days.answer': answersForm(data['days']) };
   }
 }
 
@@ -267,13 +384,18 @@ function fieldsOf(kind: CensusKind, id: string, data: Data): Record<string, Stor
  * missing document) has every field absent.
  */
 export function censusOf(kind: CensusKind, id: string, data: unknown): DocCensus {
-  const d: Data = data && typeof data === 'object' && !Array.isArray(data) ? (data as Data) : {};
+  const d: Data = isMap(data) ? data : {};
   const fields = fieldsOf(kind, id, d);
-  const plain = Object.keys(fields).filter((f) => STORED_PLAIN.includes(fields[f]));
-  const sealed = Object.values(fields).some(
-    (f) => f === 'sealed' || f === 'keyed' || f === 'labelled',
-  );
-  const out: DocCensus = { kind, fields, plain, sealed };
+  const named = (forms: readonly StoredForm[]) =>
+    Object.keys(fields).filter((f) => forms.includes(fields[f]));
+  const out: DocCensus = {
+    kind,
+    fields,
+    plain: named(STORED_PLAIN),
+    odd: named(['other']),
+    unchecked: named(['unchecked']),
+    sealed: named(['sealed', 'keyed', 'labelled']).length > 0,
+  };
   if (kind === 'run' && fields['id'] === 'plain') {
     const status = RunStatus.safeParse(d['status']);
     out.status = status.success ? status.data : 'other';
@@ -285,7 +407,8 @@ export function censusOf(kind: CensusKind, id: string, data: unknown): DocCensus
  * Document `id` as the census may print it with `--ids`: a replaced
  * text's id and an item run's hash are hashes of the garden's words,
  * so they are shown only as `(hash)`. Every other id is generated or
- * derived and printed as it is.
+ * derived and printed as it is; a concept's id spells its name
+ * (`c-<slug>`), which the script's `--ids` header says.
  */
 export function shownId(kind: CensusKind, id: string): string {
   if (kind === 'replaced') return '(hash)';

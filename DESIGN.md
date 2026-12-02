@@ -9591,11 +9591,16 @@ versions and replaced texts, suggestions, runs, activity entries and
 habit logs, and asks one pure classifier,
 `packages/schema/src/plain-census.ts`, how each field holding note
 text, or a hash or label of it, is stored, by the schema's own tests
-(`SEALED_FIELDS`, `SEALED_RECORD_FIELDS`, `fieldValue`, `isSealed`,
-`isKeyedHash`). It is read only: it lists documents and pages through
-one collection at a time in document id order, needing no index, and
-every handle it holds throws on a write. It prints counts, and with
-`--ids` paths and field names, never text or a hash. Eric decided on
+(`SEALED_FIELDS`, `SEALED_RECORD_FIELDS`, `isSealed`, `isKeyedHash`);
+"sealed" is that shape, since it holds no key. Unknown is never taken
+as fine (review of #376): any other stored string counts as plain, a
+value of an unexpected type as not understood, and a run that read
+nothing exits 2 rather than saying nothing is plain. It makes no write
+call: it lists documents and pages through one collection at a time in
+document id order, needing no index, and a write called by name on any
+handle it holds throws (a tripwire, not a sandbox; an account that can
+only read is what stops a write). It prints counts, and with `--ids`
+paths and field names, never text or a hash. Eric decided on
 2026-12-02 to remove the server's seal of a plain write (Kept from the
 migration, above), in his words "no, no open tabs", asked whether a
 tab left open could still run a build from before #276. The removal

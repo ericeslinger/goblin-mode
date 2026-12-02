@@ -24,7 +24,9 @@ import {
   loadClassifier,
   main,
   parseArgs,
-  plainTotal,
+  exitStatus,
+  totals,
+  WRITES,
   readOnly,
 } from './count-plain.mjs';
 
@@ -177,7 +179,7 @@ describe('census', () => {
     const report = await run(store);
     expect(report.users).toBe(2);
     const k = report.kinds;
-    expect(k.note).toMatchObject({ read: 5, sealed: 3, plain: 2, none: 0 });
+    expect(k.note).toMatchObject({ read: 5, sealed: 2, plain: 2, odd: 1, none: 0 });
     expect(k.note.fields).toEqual({
       body: { plain: 2, empty: 1, other: 0 },
       baseHash: { plain: 1, empty: 0, other: 0 },
@@ -195,7 +197,9 @@ describe('census', () => {
     expect(k.activity).toMatchObject({ read: 2, sealed: 1, plain: 1 });
     expect(k.habitLog).toMatchObject({ read: 2, sealed: 1, plain: 1 });
     expect(report.orphans).toBe(1);
-    expect(plainTotal(report)).toEqual({ docs: 10, kinds: 7 });
+    expect(report.read).toBe(20);
+    expect(totals(report)).toMatchObject({ plain: 10, plainKinds: 7, odd: 1, oddKinds: 1 });
+    expect(exitStatus(report)).toBe(1);
     // Read, not written.
     expect(JSON.stringify([...store])).toBe(before);
   });
@@ -204,8 +208,12 @@ describe('census', () => {
     const report = await run(garden(), { uid: 'bob' });
     expect(report.users).toBe(1);
     expect(report.kinds.note).toMatchObject({ read: 1, sealed: 1, plain: 0 });
-    expect(plainTotal(report)).toEqual({ docs: 0, kinds: 0 });
-    expect(lines(report)).toMatch(/\nNothing stored plain\.$/);
+    expect(totals(report)).toMatchObject({ plain: 0, odd: 0 });
+    expect(exitStatus(report)).toBe(0);
+    const out = lines(report);
+    expect(out).toContain('\nRead 1 document for 1 user.\n');
+    expect(out).toContain('the census holds no key and opened nothing');
+    expect(out).toMatch(/\nNothing stored plain\.$/);
   });
 
   it('visits every document across pages', async () => {
@@ -237,13 +245,18 @@ describe('the report', () => {
     const ids = lines(report, true);
     expect(plain).toContain("notes, plain: body 2 (1 of them ''), baseHash 1");
     expect(plain).toContain('runs under a plain item id, by status: done 1, failed 0');
-    expect(plain).toContain('notes, not text where text goes (not counted as plain): title 1');
+    expect(plain).toContain('notes, not understood (a value of the wrong type): title 1');
     expect(plain).toContain('Notes no longer stored whose History or replaced texts remain: 1');
-    expect(plain).toMatch(/\nStored plain: 10 documents in 7 kinds\.$/);
+    expect(plain).toContain('\nRead 20 documents for 2 users.\n');
+    expect(plain).toContain('\nStored plain: 10 documents in 7 kinds.\n');
+    expect(plain).toMatch(/\nNot understood: 1 document in 1 kinds .*\.$/);
+    expect(plain).not.toContain('Nothing stored plain');
+    expect(plain).not.toContain('for your eyes');
+    expect(ids).toContain('a concept id spells its name: for your eyes, or this chat, only.');
     expect(plain).not.toContain('users/alice/');
     expect(ids).toContain('  users/alice/notes/n2  plain: body,baseHash');
     expect(ids).toContain('  users/alice/notes/n3  plain: body');
-    expect(ids).toContain('  users/alice/notes/n4  not text: title');
+    expect(ids).toContain('  users/alice/notes/n4  not understood: title');
     expect(ids).toContain('  users/alice/notes/n2/replaced/(hash)  plain: body,id');
     expect(ids).toContain('  users/alice/runs/item-n2-(hash)  plain: id');
     expect(ids).toContain('  users/alice/notes/gone/history/v1  plain: body,title');
@@ -281,6 +294,12 @@ describe('readOnly', () => {
     expect(() => {
       db.collection = () => undefined;
     }).toThrow(/reads only/);
+    // Every name in WRITES throws, on the database and on a reference.
+    for (const name of WRITES) {
+      expect(() => db[name], name).toThrow(/reads only/);
+      expect(() => ref[name], name).toThrow(/reads only/);
+    }
+    for (const name of ['settings', 'terminate', 'pipeline']) expect(WRITES.has(name)).toBe(true);
     // Reading still works, and the data comes back as stored.
     expect(snap.data().baseHash).toBe(KEYED('n1'));
     expect(JSON.stringify([...store])).toBe(before);
@@ -288,11 +307,14 @@ describe('readOnly', () => {
 
   it('is what the script reads through, and the script names no write', () => {
     const source = readFileSync(new URL('./count-plain.mjs', import.meta.url), 'utf8');
-    expect(source).toMatch(/const db = readOnly\(getFirestore\(app\)\);/);
+    // The one handle main gets is wrapped where census is handed it.
+    expect(source).toMatch(/await census\(readOnly\(db\), /);
+    expect(source.match(/getFirestore\(/g)).toHaveLength(1);
+    expect(source.match(/await census\(/g)).toHaveLength(1);
     // Calls of a write anywhere in the script (the guard's list names
     // them as strings, never as calls).
     const writes =
-      /\.(set|update|delete|create|add|batch|bulkWriter|runTransaction|recursiveDelete)\(/g;
+      /\.(set|update|delete|create|add|batch|bulkWriter|runTransaction|recursiveDelete|settings|terminate|pipeline|execute|commit|flush|close)\(/g;
     expect(source.match(writes)).toBeNull();
     expect(source).not.toMatch(/collectionGroup\(/);
   });
@@ -323,6 +345,82 @@ describe('the command line', () => {
     expect(err[0]).toContain('--project <id> is required');
     expect(await main(['--project'], quiet)).toBe(2);
     expect(await main(['--project', 'p', '--write'], quiet)).toBe(2);
+  });
+
+  /** main over `store`, as the script runs it, with what it printed. */
+  async function runMain(store: Store, argv: string[], env: Record<string, string> = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const connect = vi.fn(async () => ({ db: withListing(store), byId }));
+    const status = await main(argv, {
+      out: (l: string) => out.push(l),
+      err: (l: string) => err.push(l),
+      env,
+      connect,
+      classifier,
+    });
+    return { status, out: out.join('\n'), err: err.join('\n'), connect };
+  }
+
+  it('reads nothing from an empty project: says so and exits 2, never "Nothing stored plain"', async () => {
+    const r = await runMain(new Map(), ['--project', 'wrong-project']);
+    expect(r.status).toBe(2);
+    expect(r.err).toContain(
+      'Read nothing: no user found (project wrong-project, no emulator, every user).',
+    );
+    expect(r.out + r.err).not.toContain('Nothing stored plain');
+  });
+
+  it('reads nothing for a uid with no documents: exit 2, naming the uid', async () => {
+    const r = await runMain(garden(), ['--project', 'p', '--uid', 'mistyped']);
+    expect(r.status).toBe(2);
+    expect(r.err).toContain(
+      'Read nothing: no document found (project p, no emulator, user mistyped).',
+    );
+    expect(r.out + r.err).not.toContain('Nothing stored plain');
+  });
+
+  it('refuses FIRESTORE_EMULATOR_HOST without --emulator, before connecting', async () => {
+    const r = await runMain(garden(), ['--project', 'p'], {
+      FIRESTORE_EMULATOR_HOST: '127.0.0.1:1',
+    });
+    expect(r.status).toBe(2);
+    expect(r.err).toContain('FIRESTORE_EMULATOR_HOST is set (127.0.0.1:1)');
+    expect(r.err).toContain('instead of project p');
+    expect(r.connect).not.toHaveBeenCalled();
+  });
+
+  it('reads the emulator with --emulator, and says so', async () => {
+    const env: Record<string, string> = {};
+    const r = await runMain(garden(), ['--project', 'demo-x', '--uid', 'bob', '--emulator'], env);
+    expect(r.status).toBe(0);
+    expect(env['FIRESTORE_EMULATOR_HOST']).toBe('127.0.0.1:8080');
+    expect(r.out).toContain('project demo-x, emulator 127.0.0.1:8080, user bob');
+    expect(r.out).toMatch(/Nothing stored plain\.$/);
+  });
+
+  it('exits 1 on a garden holding plain or not understood values', async () => {
+    expect((await runMain(garden(), ['--project', 'p'])).status).toBe(1);
+    const odd: Store = new Map([
+      ['users/u/notes/n1', { body: seal('u', 'n1', 'body', BODY), synonyms: [3] }],
+    ]);
+    const r = await runMain(odd, ['--project', 'p']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('Not understood: 1 document in 1 kinds');
+    expect(r.out).not.toContain('Nothing stored plain');
+    // A document holding both is in the plain column, and named in both closing lines.
+    const both: Store = new Map([['users/u/notes/n1', { body: BODY, synonyms: [3] }]]);
+    const b = await runMain(both, ['--project', 'p']);
+    expect(b.status).toBe(1);
+    expect(b.out).toContain('Stored plain: 1 documents in 1 kinds.');
+    expect(b.out).toContain('Not understood: 1 document in 1 kinds');
+  });
+
+  it('counts a user with no documents beside one with some', async () => {
+    const store = garden();
+    store.set('users/carol/devices/d1', { token: 't' });
+    const r = await runMain(store, ['--project', 'p']);
+    expect(r.out).toContain('Users with no document read: 1.');
   });
 
   it('loads the schema classifier as the script does, bundled', async () => {
