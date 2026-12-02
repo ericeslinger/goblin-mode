@@ -1560,8 +1560,8 @@ describe('NotesService', () => {
     });
 
     // In Trash (2026-12-02, #364): a whole write would replace the note,
-    // his words and the Trash stamp with them. Nothing is written; Kitchen
-    // offers Restore instead.
+    // his words and the Trash stamp with them. Nothing is written; Trash's
+    // own Restore brings it back (Kitchen's notice was cut, 2026-12-02).
     const deleted = { toMillis: () => CLOCK };
 
     it('never writes over a plan in Trash, and opens it once it is restored', () => {
@@ -1655,6 +1655,66 @@ describe('NotesService', () => {
       expect(notes.ensurePlan(START, config)).toBe(PLAN);
       expect(notes.ensurePantry()).toBe(PANTRY_ID);
       expect(api.set).not.toHaveBeenCalled();
+    });
+
+    // A share's recipe in Trash, import asked again (2026-12-02, #364):
+    // brought back by Trash's own Restore, a merged write, never made
+    // again by a whole write over it.
+    const SHARED = 'https://refused.invalid/gratin';
+    const sharedStub = {
+      body: '## Ingredients\n\n## Method\n\n## Notes\n',
+      title: 'Recipe from refused.invalid',
+      kind: 'recipe',
+      source: { url: SHARED },
+      importState: 'failed',
+      importError: SHARED_IMPORT_WAITING,
+    };
+    const restored = (id: string) => [
+      `users/u1/notes/${id}`,
+      {
+        deletedAt: REMOVED,
+        updatedAt: 'SERVER_TIME',
+        updatedBy: 'user',
+        deviceId: expect.any(String),
+      },
+      true,
+    ];
+
+    it('brings back a share’s recipe it put in Trash when import is asked again', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([]);
+      await notes.sharedRecipe(SHARED, 'r9');
+      push([{ id: 'r9', data: sharedStub }]);
+      // Kept as a note instead: the untouched stub goes to Trash.
+      expect(notes.dropSharedRecipe('r9', SHARED)).toBe(true);
+      push([{ id: 'r9', data: { ...sharedStub, deletedAt: deleted } }]);
+      api.set.mockClear();
+
+      const written = notes.sharedRecipe(SHARED, 'r9');
+      // A promise, so the share page goes on to hand over the words;
+      // undefined would read there as "not a web address".
+      await expect(written).resolves.toBeUndefined();
+      expect(api.set.mock.calls.map(([, ...call]) => call)).toEqual([restored('r9')]);
+      // Back from Trash: asked again, nothing more is written.
+      push([{ id: 'r9', data: sharedStub }]);
+      api.set.mockClear();
+      await expect(notes.sharedRecipe(SHARED, 'r9')).resolves.toBeUndefined();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(notes.find('r9')).toMatchObject({ title: 'Recipe from refused.invalid' });
+    });
+
+    it('brings back a share’s recipe Eric wrote in and deleted, his words as they were', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const words = '## Ingredients\n\n- a pinch of saffron\n\n## Method\n\n## Notes\n';
+      // Deleted from its back: written in, so no share would drop it.
+      push([{ id: 'r9', data: { ...sharedStub, body: words, deletedAt: deleted } }]);
+      expect(notes.dropSharedRecipe('r9', SHARED)).toBe(false);
+      await expect(notes.sharedRecipe(` ${SHARED} `, 'r9')).resolves.toBeUndefined();
+      // No write carries a body: his words are not touched.
+      expect(api.set.mock.calls.map(([, ...call]) => call)).toEqual([restored('r9')]);
+      expect(notes.trashed('r9')?.body).toBe(words);
     });
 
     it('imports a link as a recipe at once, offline too, named after its site and numbered when taken', () => {
