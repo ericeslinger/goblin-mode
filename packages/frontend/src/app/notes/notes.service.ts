@@ -51,7 +51,6 @@ import {
   isSealed,
   sealText,
   withFieldValue,
-  newShareId,
 } from '@mossgoblin/schema';
 import {
   type Firestore,
@@ -76,14 +75,26 @@ import { NOW, ONLINE, RANDOM_BYTES } from '../platform/platform';
 import { NoteKeyService } from './note-key.service';
 import { type PendingWrites, isPendingWrite, lost, nextPending } from './pending-writes';
 import { KeyWaitNotice } from './key-wait-notice';
-import { shareCopyOf, shareRefusal } from '../public-copy/share-copy';
+import { shareRefusal } from '../public-copy/share-copy';
 import { type NoteRecord, toRecord } from './note-record';
 import { OpenedTexts } from './opened-texts';
+import type { NotesContext } from './notes-context';
+import {
+  PUBLIC_COPY_WRITES_KEY,
+  type PublicCopyWrite,
+  settlePendingShares,
+  share,
+  shareWrite,
+  stopShare,
+  storedCopyWrites,
+  updateShare,
+} from './note-shares';
 
 // Moved out unchanged (#349, 2026-12-02) and exported from here as
 // before, so their importers do not change.
 export { type NoteRecord, SEALED_TITLE, toRecord } from './note-record';
 export { type FieldOpener, OpenedTexts } from './opened-texts';
+export { PUBLIC_COPY_WRITES_KEY, type PublicCopyWrite } from './note-shares';
 
 /** Names linked before their concept could be made (needs the server). */
 export const PENDING_CONCEPTS_KEY = 'goblin.pendingConcepts';
@@ -136,39 +147,6 @@ type PendingSaves = Record<
     held?: { base?: string };
   }
 >;
-
-/**
- * Public-copy writes waiting for the server, kept on the device
- * (2026-11-26). Its own key: `goblin.pendingShares` is the share
- * sheet's (share-store.ts), and writing there emptied the shares
- * waiting to be filed (a full run caught it).
- */
-export const PUBLIC_COPY_WRITES_KEY = 'goblin.publicCopyWrites';
-/**
- * A public-copy write: what it does, to which note, for which account.
- * Waiting until the server has it; `failed` once the server refused it
- * (review of #343: a refused batch is never read as done).
- */
-export interface PublicCopyWrite {
-  uid: string;
-  noteId: string;
-  title: string;
-  op: 'share' | 'update' | 'stop';
-  at: number;
-  failed?: true;
-}
-
-/** Whether a stored value is a public-copy write of today's shape. */
-function isCopyWrite(v: unknown): v is PublicCopyWrite {
-  const w = v as Partial<PublicCopyWrite> | null;
-  return (
-    !!w &&
-    typeof w.uid === 'string' &&
-    typeof w.noteId === 'string' &&
-    typeof w.at === 'number' &&
-    (w.op === 'share' || w.op === 'update' || w.op === 'stop')
-  );
-}
 
 /** A note document as a snapshot gives it. */
 export interface NoteDoc {
@@ -459,6 +437,13 @@ export class NotesService {
   private readonly making = new Set<string>();
   private readonly online = inject(ONLINE);
   private readonly now = inject(NOW);
+  /**
+   * What the modules under notes/ use of this class (#349 pass 4,
+   * 2026-12-02): built here, before `copyWrites`, whose initialiser
+   * reads storage through it (field initialisers run in declaration
+   * order, all before the constructor body).
+   */
+  private readonly ctx: NotesContext = this.context();
 
   constructor() {
     effect(() => {
@@ -493,7 +478,7 @@ export class NotesService {
           // #204). Offline, they wait on the device for the server.
           if (!fromCache && !this.replayed) {
             this.replayed = true;
-            this.settlePendingShares();
+            settlePendingShares(this.ctx);
             // Saves held on the device for the key since sign-in are
             // replayed here too: nothing else wakes them when the key
             // came before this snapshot (review on #276, a fresh device
@@ -545,7 +530,7 @@ export class NotesService {
     // Concepts waiting for the server are made when it is back.
     const back = () => {
       this.makePendingConcepts();
-      this.settlePendingShares();
+      settlePendingShares(this.ctx);
     };
     globalThis.addEventListener?.('online', back);
     globalThis.addEventListener?.('storage', this.copyWritesChanged as EventListener);
@@ -554,6 +539,48 @@ export class NotesService {
       globalThis.removeEventListener?.('online', back);
       globalThis.removeEventListener?.('storage', this.copyWritesChanged as EventListener);
     });
+  }
+
+  /**
+   * The context the modules get (notes-context.ts): this class's own
+   * members, private as they are, so its public surface is unchanged.
+   * Nothing is copied: every member reads the class when it is used, so
+   * `uid` follows sign-in and `copyWrites` (a field declared after
+   * `ctx`) is there by the time anything reads it. `api` is the sealed
+   * seam itself, narrowed to the calls the modules make.
+   */
+  private context(): NotesContext {
+    const self = this;
+    return {
+      get uid() {
+        return self.uid;
+      },
+      fb: {
+        get db() {
+          return self.fb.db;
+        },
+      },
+      api: {
+        commit: (db, writes) => this.api.commit(db, writes),
+        synced: (db) => this.api.synced(db),
+        serverTime: () => this.api.serverTime(),
+        removeField: () => this.api.removeField(),
+      },
+      store: {
+        get: (key) => this.store.get(key),
+        set: (key, value) => this.store.set(key, value),
+        remove: (key) => this.store.remove(key),
+      },
+      random: (bytes) => this.random(bytes),
+      now: () => this.now(),
+      get copyWrites() {
+        return self.copyWrites;
+      },
+      find: (id) => this.find(id),
+      trashed: (id) => this.trashed(id),
+      shareRefusal: (id) => this.shareRefusal(id),
+      report: (err) => report(err),
+    };
   }
 
   /**
@@ -1593,7 +1620,7 @@ export class NotesService {
     };
     if (shared) {
       // One batch: the copy is never left public behind a note in Trash.
-      this.shareWrite(shared, id, 'stop', [
+      shareWrite(this.ctx, shared, id, 'stop', [
         { path: paths.share(shared) },
         { path: paths.note(this.uid, id), data: update, merge: true },
       ]);
@@ -1955,7 +1982,7 @@ export class NotesService {
     this.snapshot.update((snap) => snap && { ...snap, docs: snap.docs.filter((d) => d.id !== id) });
     if (shared) {
       // Its public copy goes with it, in the same batch (2026-11-26).
-      this.shareWrite(shared, id, 'stop', [
+      shareWrite(this.ctx, shared, id, 'stop', [
         { path: paths.share(shared) },
         { path: paths.note(this.uid, id) },
       ]);
@@ -1972,72 +1999,21 @@ export class NotesService {
     return shareRefusal(this.find(id), this.heldForKey(id));
   }
 
-  /**
-   * Shares a public copy of note `id` (2026-11-26, Eric; DESIGN.md,
-   * Sharing a public copy): a new `shares/{shareId}` document with the
-   * note's title and body as they are now, and the id on the note, in
-   * one batch through the persistent cache, so they never disagree:
-   * offline the share is made here and its link works once it syncs. A
-   * new id every time, made on this device: a link once stopped never
-   * comes back. Returns the id, or undefined when the note cannot be
-   * shared.
-   */
+  // Share, Update the shared copy and Stop sharing, and the record of
+  // their writes, are in note-shares.ts (#349 pass 4, 2026-12-02). Kept
+  // here: the record's signal and what is shown from it, and the
+  // listener that follows another window's changes.
+
   share(id: string): string | undefined {
-    const note = this.find(id);
-    if (!this.uid || !note || note.shareId || this.shareRefusal(id)) return undefined;
-    const copy = shareCopyOf(note);
-    if (!copy) return undefined;
-    const shareId = newShareId(this.random);
-    const now = this.api.serverTime();
-    const data = { owner: this.uid, noteId: id, ...copy, sharedAt: now, updatedAt: now };
-    // The note's own fields stay as they were, its edited time too:
-    // sharing is not an edit.
-    this.shareWrite(shareId, id, 'share', [
-      { path: paths.share(shareId), data },
-      { path: paths.note(this.uid, id), data: { shareId }, merge: true },
-    ]);
-    return shareId;
+    return share(this.ctx, id);
   }
 
-  /**
-   * Writes note `id`'s title and body as they are now over its public
-   * copy (Update the shared copy): never on its own, only when asked.
-   */
   updateShare(id: string): void {
-    const note = this.find(id);
-    if (!this.uid || !note?.shareId || this.shareRefusal(id)) return;
-    const copy = shareCopyOf(note);
-    if (!copy) return;
-    const data = {
-      ...copy,
-      ...(copy.source ? {} : { source: this.api.removeField() }),
-      updatedAt: this.api.serverTime(),
-    };
-    this.shareWrite(note.shareId, id, 'update', [
-      { path: paths.share(note.shareId), data, merge: true },
-    ]);
+    updateShare(this.ctx, id);
   }
 
-  /**
-   * Stops sharing note `id`: its public copy is deleted and the note
-   * forgets the id, in one batch. Until the server has the batch (this
-   * device offline) the copy is still public, and `sharesWaiting` says
-   * so. Sharing again makes a new link. A locked note's copy is deleted
-   * alone, since nothing is written to a locked note here; the server
-   * then takes the id off the note (`shareDeleted`).
-   */
   stopShare(id: string): void {
-    const note = this.find(id) ?? this.trashed(id);
-    if (!this.uid || !note?.shareId) return;
-    const writes: BatchWrite[] = [{ path: paths.share(note.shareId) }];
-    if (!note.locked) {
-      writes.push({
-        path: paths.note(this.uid, id),
-        data: { shareId: this.api.removeField() },
-        merge: true,
-      });
-    }
-    this.shareWrite(note.shareId, id, 'stop', writes);
+    stopShare(this.ctx, id);
   }
 
   /**
@@ -2058,99 +2034,14 @@ export class NotesService {
       ? Object.fromEntries(Object.entries(all).filter(([, w]) => w.uid === uid))
       : ({} as Record<string, PublicCopyWrite>);
   });
-  private readonly copyWrites = signal<Record<string, PublicCopyWrite>>(this.storedCopyWrites());
-
-  /** Every account's writes as storage holds them now, any other window's included. */
-  private storedCopyWrites(): Record<string, PublicCopyWrite> {
-    const raw = this.store.get<Record<string, unknown>>(PUBLIC_COPY_WRITES_KEY) ?? {};
-    return Object.fromEntries(
-      Object.entries(raw).filter((e): e is [string, PublicCopyWrite] => isCopyWrite(e[1])),
-    );
-  }
-
-  /**
-   * Changes the record from what storage holds now, so two windows
-   * writing it lose nothing of each other's.
-   */
-  private changeCopyWrites(
-    change: (all: Record<string, PublicCopyWrite>) => Record<string, PublicCopyWrite>,
-  ): void {
-    const next = change(this.storedCopyWrites());
-    if (Object.keys(next).length) this.store.set(PUBLIC_COPY_WRITES_KEY, next);
-    else this.store.remove(PUBLIC_COPY_WRITES_KEY);
-    this.copyWrites.set(next);
-  }
+  private readonly copyWrites = signal<Record<string, PublicCopyWrite>>(storedCopyWrites(this.ctx));
 
   /** Another window changed the record: show what storage holds now. */
   private readonly copyWritesChanged = (e: StorageEvent) => {
     if (e.key === PUBLIC_COPY_WRITES_KEY || e.key === null) {
-      this.copyWrites.set(this.storedCopyWrites());
+      this.copyWrites.set(storedCopyWrites(this.ctx));
     }
   };
-
-  /**
-   * `writes` as one batch for share `shareId`. Said to wait until the
-   * server has it; cleared only when the batch resolves; marked failed
-   * when it is refused, and then the cache takes the batch back, so the
-   * note shows as it truly is and the page says the act did not happen.
-   */
-  private shareWrite(
-    shareId: string,
-    noteId: string,
-    op: PublicCopyWrite['op'],
-    writes: BatchWrite[],
-  ): void {
-    const uid = this.uid!;
-    const title = (this.find(noteId) ?? this.trashed(noteId))?.title ?? '';
-    const entry: PublicCopyWrite = { uid, noteId, title, op, at: this.now() };
-    const same = (w: PublicCopyWrite | undefined) => w?.at === entry.at && w.op === op;
-    this.changeCopyWrites((all) => {
-      // A new act on the note replaces what was said of a refused one.
-      const kept = Object.entries(all).filter(
-        ([, w]) => !(w.failed && w.uid === uid && w.noteId === noteId),
-      );
-      return { ...Object.fromEntries(kept), [shareId]: entry };
-    });
-    this.api.commit(this.fb.db, writes).then(
-      () =>
-        this.changeCopyWrites((all) => {
-          if (!same(all[shareId])) return all;
-          const { [shareId]: _done, ...rest } = all;
-          return rest;
-        }),
-      (err) => {
-        this.changeCopyWrites((all) =>
-          same(all[shareId]) ? { ...all, [shareId]: { ...entry, failed: true } } : all,
-        );
-        report(err);
-      },
-    );
-  }
-
-  /**
-   * The signed-in account's waiting writes from an earlier load: gone
-   * once the server has every write this account made so far (Firestore
-   * keeps them across a reload and sends them when it can). Never
-   * another account's, and never a refused one.
-   */
-  private settlePendingShares(): void {
-    const uid = this.uid;
-    if (!uid) return;
-    const before = Object.entries(this.copyWrites()).filter(([, w]) => w.uid === uid && !w.failed);
-    if (!before.length) return;
-    this.api.synced(this.fb.db).then(
-      () =>
-        this.changeCopyWrites((all) => {
-          const out = { ...all };
-          for (const [id, w] of before) {
-            const now = out[id];
-            if (now && now.at === w.at && now.op === w.op && !now.failed) delete out[id];
-          }
-          return out;
-        }),
-      () => undefined,
-    );
-  }
 
   /** The notes shared now, as Settings, Shared links, lists them: newest edit first. */
   readonly shared = computed(() => this.records().filter((n) => n.shareId !== undefined));

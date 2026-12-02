@@ -7397,6 +7397,31 @@ moment, so two windows lose nothing of each other's, and each window
 follows the other's changes by the `storage` event, as the share
 sheet's store does.
 
+*Where the code is (#349 pass 4, 2026-12-02).* The writes moved out of
+`notes.service.ts`, unchanged, into `notes/note-shares.ts`: `share`,
+`updateShare`, `stopShare`, the one batch each act makes
+(`shareWrite`, which Trash and remove call too), the record's key,
+type and reads and writes (`storedCopyWrites`, `changeCopyWrites`),
+and `settlePendingShares`. Each is a free function over a
+`NotesContext` (`notes/notes-context.ts`, types only), the pattern
+the MCP tools' split set (`mcp/tools/context.ts`): NotesService keeps
+its public face, each of the three acts a one-line delegation, and
+builds the context privately from its own members, every one read
+when used (`uid` follows sign-in), with `api` its sealed seam
+narrowed to the four calls the module makes (`commit`, `synced`,
+`serverTime`, `removeField`). The class keeps the record's signal
+(`copyWrites`, built after the context, since its initialiser reads
+storage through it), what is shown from it (`sharesWaiting`,
+`shared`, `shareRefusal`) and the `storage` listener. What seals and
+writes a note stays in `notes.service.ts`, where the guards pin it:
+the raw `NOTES_API` and its one injection, the `api` field,
+`sealWrite`, and `save` (sealing-boundary.spec.ts,
+hash-boundary.spec.ts). The module names neither `NOTES_API` nor
+`sealText(`, imports `notes.service.ts` only for types, and imports
+no Firestore; a sealing-boundary test holds every module over the
+context to that. The concept and Kitchen writes are to move the same
+way, in later changes of #349.
+
 *The server's side.* `noteHistory` stops a share first, on every note
 write that puts the note in Trash, deletes it, or drops or changes its
 `shareId` (`packages/functions/src/notes/share-stop.ts`), before and
