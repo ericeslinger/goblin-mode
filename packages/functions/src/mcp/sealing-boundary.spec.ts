@@ -55,6 +55,23 @@ const NAMES_NOTES_API = ['app/notes/notes.service.ts'];
 /** Files under `app/testing/` that provide a fake NOTES_API; none yet. */
 const FAKES_OF_NOTES_API: string[] = [];
 
+/** `notes.service.ts` as an import names it, from anywhere in the app. */
+const SERVICE = String.raw`['"](?:\.{1,2}/)+(?:[\w-]+/)*notes\.service(?:\.[jt]s)?['"]`;
+/**
+ * Whether `text` imports notes.service.ts at runtime: any import or
+ * re-export of it but `import type` and `export type`, an import for
+ * its side effects, or a dynamic import or require.
+ */
+const importsService = (text: string) =>
+  new RegExp(
+    String.raw`\b(?:import|export)\s+(?!type\b)[^;]*?\bfrom\s*${SERVICE}|\bimport\s*\(?\s*${SERVICE}|\brequire\s*\(\s*${SERVICE}`,
+  ).test(text);
+/** Whether `text` imports the Firestore SDK in any form, its types included. */
+const importsFirestore = (text: string) =>
+  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:firebase|@firebase|@angular\/fire)\/firestore(?:\/[\w-]+)?['"]/.test(
+    text,
+  );
+
 /** Every top-level field that holds a sealed field: `source` holds `source.text`. */
 const SEALED_KEYS = [...new Set(SEALED_FIELDS.map((f) => f.split('.')[0]))].join('|');
 /** A sealed field written by name: `body: ...`, `'title': ...`, `update['body'] = ...`, shorthand `{ body }`. */
@@ -348,6 +365,53 @@ describe('the sealing boundary', () => {
       `const raw = reinject(NOTES_API);`,
     ];
     for (const p of fine) expect(injectsNotesApi(p), p).toBe(0);
+  });
+
+  // The modules NotesService hands its context to (notes/notes-context.ts,
+  // #349 pass 4, 2026-12-02) write only through it: no Firestore SDK of
+  // their own, not even its types, and no runtime import of
+  // notes.service.ts, where the raw seam is. The context's api, the
+  // class's sealed one, is then their only way to a write. Type imports
+  // of notes.service.ts (`import type`) are fine: they run nothing.
+  it('lets the modules over NotesContext write only through it', () => {
+    const text = (f: string) => code(join(FRONTEND, f)).join('\n');
+    const modules = sources(FRONTEND).filter(
+      (f) => f !== 'app/notes/notes.service.ts' && /\bNotesContext\b/.test(text(f)),
+    );
+    // Not vacuous: the context and the first module over it are read.
+    expect(modules).toContain('app/notes/notes-context.ts');
+    expect(modules).toContain('app/notes/note-shares.ts');
+    const flagged = modules.filter((f) => importsFirestore(text(f)) || importsService(text(f)));
+    expect(flagged).toEqual([]);
+
+    // What it is for: each way a module could reach the SDK or the raw seam.
+    const planted = [
+      `import { NOTES_API } from './notes.service';`,
+      `import {\n  type BatchWrite,\n  NotesService,\n} from './notes.service';`,
+      `import { type BatchWrite } from './notes.service';`,
+      `import { NotesService } from '../notes/notes.service';`,
+      `export { report } from './notes.service';`,
+      `export * from './notes.service';`,
+      `import './notes.service';`,
+      `const s = await import('./notes.service');`,
+      `const s = require('./notes.service.ts');`,
+      `import { writeBatch } from 'firebase/firestore';`,
+      `import type { Firestore } from 'firebase/firestore';`,
+      `import * as fs from 'firebase/firestore/lite';`,
+      `const { setDoc } = await import('firebase/firestore');`,
+      `import { doc } from '@firebase/firestore';`,
+    ];
+    for (const p of planted) expect(importsFirestore(p) || importsService(p), p).toBe(true);
+    const fine = [
+      `import type { BatchWrite } from './notes.service';`,
+      `import type {\n  BatchWrite,\n  NotesApi,\n} from './notes.service';`,
+      `export type { BatchWrite } from './notes.service';`,
+      `import type { NoteRecord } from './note-record';\nimport { paths } from '@mossgoblin/schema';`,
+      `import { NoteKeyService } from './note-key.service';`,
+      `import { shareCopyOf } from '../public-copy/share-copy';`,
+      `import type { FirebaseHandles } from '../firebase';`,
+    ];
+    for (const p of fine) expect(importsFirestore(p) || importsService(p), p).toBe(false);
   });
 
   it('writes no note document in the app but through NotesService', () => {

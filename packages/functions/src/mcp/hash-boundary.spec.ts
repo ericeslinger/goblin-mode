@@ -22,10 +22,19 @@ function sources(root: string, dir = root): string[] {
     return name.endsWith('.ts') && !name.endsWith('.spec.ts') ? [relative(root, path)] : [];
   });
 }
-const code = (path: string) =>
-  readFileSync(path, 'utf8')
+/**
+ * The lines of `text` that hold code. A comment opened and closed on one
+ * line is taken out and the code after it kept, so `/** x *\/ noteTextHash(`
+ * is read (as in sealing-boundary.spec.ts since the review of #365,
+ * 2026-12-02); a line that is then a comment (`//`, a line of a block
+ * comment, or one opening it) is dropped. Strings are not parsed.
+ */
+const codeLines = (text: string) =>
+  text
     .split('\n')
-    .filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l));
+    .map((l) => l.replace(/\/\*.*?\*\//g, ''))
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
+const code = (path: string) => codeLines(readFileSync(path, 'utf8'));
 const where = (root: string, test: (line: string) => boolean) =>
   sources(root).filter((f) => code(join(root, f)).some(test));
 
@@ -43,6 +52,25 @@ describe('the hash boundary', () => {
     // `codec.itemHash(` and `this.codec.hashText(` are the codec's own.
     const helper = (l: string) => HELPERS.test(l.replace(/\.(?:itemHash)\(/g, '.x('));
     expect(where(FUNCTIONS, helper)).toEqual(['mcp/note-text.ts']);
+  });
+
+  it('reads the code after a one-line comment, and no comment', () => {
+    const calls = (text: string) => codeLines(text).some((l) => HELPERS.test(l));
+    // Behind a comment that closes on its line, a call is still read.
+    const hidden = [
+      `/** x */ const h = noteTextHash(key, aad, text);`,
+      `/* x */ noteTextHashMatches(key, aad, text, h);`,
+      `const h = /* the key */ itemHash(key, line);`,
+    ];
+    for (const p of hidden) expect(calls(p), p).toBe(true);
+    // A line that is only a comment is not.
+    const comments = [
+      `// noteTextHash(key, aad, text)`,
+      `/** noteTextHash(key, aad, text) */`,
+      `/**\n * noteTextHash(key, aad, text)\n */`,
+      `/* refileNamesHash(\n   key, names) */`,
+    ];
+    for (const p of comments) expect(calls(p), p).toBe(false);
   });
 
   it('calls them in the app only where a note’s key is at hand', () => {
