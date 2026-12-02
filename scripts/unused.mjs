@@ -47,6 +47,7 @@ const prodEntries = [
   'packages/functions/src/index.ts',
   'infra/worker/src/index.ts',
   'packages/schema/src/rules/index.ts', // scripts/rules-gen.mjs bundles it by path
+  'packages/schema/src/plain-census.ts', // scripts/count-plain.mjs bundles it by path
   ...all.filter((f) => f.startsWith('scripts/')),
 ];
 const isSpec = (f) => /\.spec\.ts$/.test(f);

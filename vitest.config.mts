@@ -36,6 +36,8 @@ export default defineConfig({
         },
       },
       { extends: true, test: { name: 'worker', include: ['infra/worker/src/**/*.spec.ts'] } },
+      // The scripts' own logic, e.g. the plain census (2026-12-02, #349).
+      { extends: true, test: { name: 'scripts', include: ['scripts/**/*.spec.ts'] } },
       {
         extends: true,
         test: { name: 'rules', include: ['packages/rules-tests/src/**/*.spec.ts'] },

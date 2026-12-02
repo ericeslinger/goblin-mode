@@ -101,9 +101,10 @@ for anything else.
 - `npm run gate` must pass before every commit: typechecks (spec files
   included), `prettier --check`, the rules-validator drift check
   (`npm run rules:gen -- --check`), the frontend build, unit tests (vitest
-  for schema, editor, functions and worker; `ng test` for the frontend), the
-  functions deploy dry run (staged `npm install --omit=dev` and import),
-  and the Worker deploy dry run. No ESLint (house style).
+  for schema, editor, functions, worker and scripts; `ng test` for the
+  frontend), the functions deploy dry run (staged
+  `npm install --omit=dev` and import), and the Worker deploy dry run.
+  No ESLint (house style).
 - `npm run e2e` must pass before opening or merging a PR (until
   2026-11-16 also before any push; Eric agreed that day to pushing a
   commit to the session's own branch once the gate is green, after a

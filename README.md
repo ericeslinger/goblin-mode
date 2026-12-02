@@ -257,8 +257,8 @@ npm run unused     # files no entry point reaches, exports nothing imports
 ```
 
 `npm run coverage` runs the same unit suites as the gate (vitest's
-schema, editor, functions and worker projects, then `ng test`) with
-v8 coverage, and writes `coverage/summary.txt` and
+schema, editor, functions, worker and scripts projects, then `ng
+test`) with v8 coverage, and writes `coverage/summary.txt` and
 `coverage/summary.json` (git-ignored). It does not count the rules
 tests, the functions' emulator specs or the journeys, which run only
 in `npm run e2e`, so a Firestore adapter, a trigger or an emulator
@@ -270,6 +270,82 @@ lists exports that only specs or their own file use, and `--json`
 prints the lists for a script. An export counts as used when any
 non-test file imports it, even one nothing reaches, so a chain of dead
 files lists only its head: run it again after each deletion.
+
+### What is stored plain
+
+A third report, run against a deployment rather than the code
+(2026-12-02, #349 pass 2): `npm run count:plain` counts what in a
+garden's Firestore is still stored plain, where every writer now seals
+(DESIGN.md, Note encryption, Cleanup pass 2). It only reads: every
+handle it holds refuses a write, and it prints counts, and with `--ids`
+document paths and field names, never text and never a hash. It reads
+every note (archived and in Trash too), its History versions and
+replaced texts, the suggestions, runs, activity entries and habit logs
+of every user; shares, attachments, reminders, the Reader and settings
+are plain on purpose and not read. No index is needed. It takes one
+read per document: a garden of a few hundred notes is a few thousand
+reads, a minute or two.
+
+It needs this repository with `npm ci` (Node 22, as Run it locally),
+and `gcloud`, which Run your own already uses. Cloud Shell has both
+Node and `gcloud`. Then, with an account that can read the project's
+Firestore:
+
+```sh
+gcloud auth application-default login
+gcloud auth application-default set-quota-project <project>
+npm run count:plain -- --project <project>
+# only if something is plain: which documents, and which fields
+npm run count:plain -- --project <project> --ids
+```
+
+`--uid <uid>` reads one user, and `--emulator` (or
+`FIRESTORE_EMULATOR_HOST`) the local emulator, with `--project` the
+emulator's project. The output is a table, one row per kind of
+document: how many it read, how many hold sealed text (or keyed
+hashes, or name notes only as "Sealed note") and nothing plain, how
+many hold anything plain, and how many hold no text at all (a run
+with no outcome yet, a habit log of ticks). Under it, for each
+kind with something plain, the fields and how many documents hold each
+plain (`''` counted apart); for runs, those still under a plain item
+id, by status; and values that are not text where text goes, shown
+but not counted as plain. It ends `Nothing stored plain.` (exit 0) or
+`Stored plain: N documents in K kinds.` (exit 1); an error exits 2.
+To report back, send the whole output of the first command; the
+`--ids` output names documents by path and id only, so it can be sent
+too.
+
+Two read-only checks go with it. The server seals a note an
+out-of-date app wrote plain, and logs each seal, and each note it had
+to leave as stored, by note id and reason (`notes/seal-plain.ts`). The
+functions log structured JSON, so the message is in
+`jsonPayload.message`; logs are kept 30 days unless the log bucket
+says otherwise, so this reaches back to 2026-11-15 only until
+mid-December:
+
+```sh
+gcloud logging read \
+  'timestamp>="2026-11-15T00:00:00Z" AND
+   (jsonPayload.message="noteHistory sealed a note written plain" OR
+    jsonPayload.message:"noteHistory left a note written plain as stored")' \
+  --project=<project> --freshness=60d \
+  --format='table(timestamp,jsonPayload.message,jsonPayload.noteId,jsonPayload.reason)'
+```
+
+Nothing listed means no out-of-date app has written a note plain since
+the migration, as far back as the logs reach. A reason of
+`TooLargeToSeal` names a note too large to seal, which stays plain
+until it is split. If the same command finds nothing even for a
+message the functions log often (`jsonPayload.message="feedsRefresh"`,
+the Reader's scheduled refresh), try it with `textPayload` in place of
+`jsonPayload.message`. And the backups, to see whether one made before
+the migration (2026-11-15), which holds plain text, could still be
+restored:
+
+```sh
+gcloud firestore backups list --project=<project> \
+  --format='table(name,snapshotTime,expireTime)'
+```
 
 ## Layout
 

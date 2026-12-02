@@ -1,7 +1,7 @@
 // npm run coverage: a report, not a gate (2026-12-01, #349). Runs the
-// unit suites the gate runs (vitest's schema, editor, functions and
-// worker projects, then the frontend's `ng test`) with v8 coverage, and
-// writes to coverage/ (git-ignored):
+// unit suites the gate runs (vitest's schema, editor, functions, worker
+// and, since 2026-12-02, scripts projects, then the frontend's `ng
+// test`) with v8 coverage, and writes to coverage/ (git-ignored):
 //   coverage/units/     vitest's json and json-summary
 //   coverage/frontend/  ng test's json and json-summary
 //   coverage/summary.json  both, by package and by file
@@ -36,7 +36,7 @@ const exclude = ['**/*.spec.ts', '**/testing/**', '**/*.d.ts'];
 const unitsOk = run('npx', [
   'vitest',
   'run',
-  ...['schema', 'editor', 'functions', 'worker'].flatMap((p) => ['--project', p]),
+  ...['schema', 'editor', 'functions', 'worker', 'scripts'].flatMap((p) => ['--project', p]),
   '--testTimeout=30000',
   '--coverage.enabled',
   '--coverage.provider=v8',
