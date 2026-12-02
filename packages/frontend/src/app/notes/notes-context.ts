@@ -13,11 +13,20 @@
 // and text is sealed only by the class (`inForm`). A member is added
 // here only when module code needs it, as a deliberate change. Types
 // only: nothing here runs.
+//
+// Each module takes only its part (review of #369, 2026-12-02): a named
+// `Pick` of the members it uses, below, so what a module can touch is
+// in one line and the compiler holds it there. The class still builds
+// one context; each module's storage is its own keys alone
+// (keyed-store.ts). sealing-boundary.spec.ts accepts a module's context
+// parameter only as one of these aliases, each a `Pick<NotesContext,
+// ...>` of named members.
 import type { WritableSignal } from '@angular/core';
 import type { SealedField } from '@mossgoblin/schema';
-import type { LocalStore } from '../platform/local-store';
+import type { PENDING_CONCEPTS_KEY, PENDING_ITEMS_KEY, PENDING_MOODS_KEY } from './concept-writes';
+import type { KeyedStore } from './keyed-store';
 import type { NoteRecord } from './note-record';
-import type { PublicCopyWrite } from './note-shares';
+import type { PUBLIC_COPY_WRITES_KEY, PublicCopyWrite } from './note-shares';
 import type { BatchWrite } from './notes.service';
 
 export interface NotesContext {
@@ -37,8 +46,12 @@ export interface NotesContext {
     serverTime(): unknown;
     removeField(): unknown;
   };
-  /** The device's storage, for the records kept on it. */
-  readonly store: Pick<LocalStore, 'get' | 'set' | 'remove'>;
+  /** The device's storage, the public copy's record alone. */
+  readonly shareStore: KeyedStore<typeof PUBLIC_COPY_WRITES_KEY>;
+  /** The device's storage, the names waiting to be made alone. */
+  readonly conceptStore: KeyedStore<
+    typeof PENDING_CONCEPTS_KEY | typeof PENDING_MOODS_KEY | typeof PENDING_ITEMS_KEY
+  >;
   /** Random bytes, for an id made on this device. */
   readonly random: (bytes: Uint8Array<ArrayBuffer>) => void;
   /** The clock, in milliseconds. */
@@ -78,3 +91,38 @@ export interface NotesContext {
   /** Says a write failed, as every NotesService write does. */
   report(err: unknown): void;
 }
+
+/** What note-shares.ts uses of the context. */
+export type SharesContext = Pick<
+  NotesContext,
+  | 'uid'
+  | 'api'
+  | 'shareStore'
+  | 'random'
+  | 'now'
+  | 'copyWrites'
+  | 'find'
+  | 'trashed'
+  | 'shareRefusal'
+  | 'report'
+>;
+
+/** What concept-writes.ts uses of the context. */
+export type ConceptsContext = Pick<
+  NotesContext,
+  | 'uid'
+  | 'api'
+  | 'conceptStore'
+  | 'ready'
+  | 'online'
+  | 'making'
+  | 'names'
+  | 'notes'
+  | 'find'
+  | 'trashed'
+  | 'exists'
+  | 'setDeleted'
+  | 'deviceId'
+  | 'inForm'
+  | 'report'
+>;

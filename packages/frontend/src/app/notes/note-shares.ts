@@ -6,14 +6,16 @@
 // stays the public face: its `share`, `updateShare` and `stopShare` are
 // one-line delegations here, and it keeps the record's signal, what is
 // shown from it (`sharesWaiting`, `shared`, `shareRefusal`) and the
-// storage listener. Each function takes the NotesContext the class
-// builds (notes-context.ts); every write goes through its sealed api,
-// the class's own, and none through Firestore here. Imports run one
+// storage listener. Each function takes `SharesContext`, its part of
+// the NotesContext the class builds (notes-context.ts): every write goes
+// through its sealed api, the class's own, its storage is the record's
+// key alone (`shareStore`), and nothing is written through Firestore
+// here. Imports run one
 // way: notes.service.ts to this file, never back at runtime
 // (sealing-boundary.spec.ts checks).
 import { newShareId, paths } from '@mossgoblin/schema';
 import { shareCopyOf } from '../public-copy/share-copy';
-import type { NotesContext } from './notes-context';
+import type { SharesContext } from './notes-context';
 import type { BatchWrite } from './notes.service';
 
 /**
@@ -59,7 +61,7 @@ function isCopyWrite(v: unknown): v is PublicCopyWrite {
  * comes back. Returns the id, or undefined when the note cannot be
  * shared.
  */
-export function share(ctx: NotesContext, id: string): string | undefined {
+export function share(ctx: SharesContext, id: string): string | undefined {
   const note = ctx.find(id);
   if (!ctx.uid || !note || note.shareId || ctx.shareRefusal(id)) return undefined;
   const copy = shareCopyOf(note);
@@ -80,7 +82,7 @@ export function share(ctx: NotesContext, id: string): string | undefined {
  * Writes note `id`'s title and body as they are now over its public
  * copy (Update the shared copy): never on its own, only when asked.
  */
-export function updateShare(ctx: NotesContext, id: string): void {
+export function updateShare(ctx: SharesContext, id: string): void {
   const note = ctx.find(id);
   if (!ctx.uid || !note?.shareId || ctx.shareRefusal(id)) return;
   const copy = shareCopyOf(note);
@@ -103,7 +105,7 @@ export function updateShare(ctx: NotesContext, id: string): void {
  * alone, since nothing is written to a locked note here; the server
  * then takes the id off the note (`shareDeleted`).
  */
-export function stopShare(ctx: NotesContext, id: string): void {
+export function stopShare(ctx: SharesContext, id: string): void {
   const note = ctx.find(id) ?? ctx.trashed(id);
   if (!ctx.uid || !note?.shareId) return;
   const writes: BatchWrite[] = [{ path: paths.share(note.shareId) }];
@@ -118,8 +120,8 @@ export function stopShare(ctx: NotesContext, id: string): void {
 }
 
 /** Every account's writes as storage holds them now, any other window's included. */
-export function storedCopyWrites(ctx: NotesContext): Record<string, PublicCopyWrite> {
-  const raw = ctx.store.get<Record<string, unknown>>(PUBLIC_COPY_WRITES_KEY) ?? {};
+export function storedCopyWrites(ctx: SharesContext): Record<string, PublicCopyWrite> {
+  const raw = ctx.shareStore.get<Record<string, unknown>>(PUBLIC_COPY_WRITES_KEY) ?? {};
   return Object.fromEntries(
     Object.entries(raw).filter((e): e is [string, PublicCopyWrite] => isCopyWrite(e[1])),
   );
@@ -130,12 +132,12 @@ export function storedCopyWrites(ctx: NotesContext): Record<string, PublicCopyWr
  * writing it lose nothing of each other's.
  */
 function changeCopyWrites(
-  ctx: NotesContext,
+  ctx: SharesContext,
   change: (all: Record<string, PublicCopyWrite>) => Record<string, PublicCopyWrite>,
 ): void {
   const next = change(storedCopyWrites(ctx));
-  if (Object.keys(next).length) ctx.store.set(PUBLIC_COPY_WRITES_KEY, next);
-  else ctx.store.remove(PUBLIC_COPY_WRITES_KEY);
+  if (Object.keys(next).length) ctx.shareStore.set(PUBLIC_COPY_WRITES_KEY, next);
+  else ctx.shareStore.remove(PUBLIC_COPY_WRITES_KEY);
   ctx.copyWrites.set(next);
 }
 
@@ -146,7 +148,7 @@ function changeCopyWrites(
  * note shows as it truly is and the page says the act did not happen.
  */
 export function shareWrite(
-  ctx: NotesContext,
+  ctx: SharesContext,
   shareId: string,
   noteId: string,
   op: PublicCopyWrite['op'],
@@ -185,7 +187,7 @@ export function shareWrite(
  * keeps them across a reload and sends them when it can). Never
  * another account's, and never a refused one.
  */
-export function settlePendingShares(ctx: NotesContext): void {
+export function settlePendingShares(ctx: SharesContext): void {
   const uid = ctx.uid;
   if (!uid) return;
   const before = Object.entries(ctx.copyWrites()).filter(([, w]) => w.uid === uid && !w.failed);

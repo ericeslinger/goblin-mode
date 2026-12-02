@@ -76,7 +76,11 @@ import { shareRefusal } from '../public-copy/share-copy';
 import { type NoteRecord, toRecord } from './note-record';
 import { OpenedTexts } from './opened-texts';
 import type { NotesContext } from './notes-context';
+import { keyedStore } from './keyed-store';
 import {
+  PENDING_CONCEPTS_KEY,
+  PENDING_ITEMS_KEY,
+  PENDING_MOODS_KEY,
   createConcept,
   createItem,
   makePendingConcepts,
@@ -564,11 +568,11 @@ export class NotesService {
         serverTime: () => this.api.serverTime(),
         removeField: () => this.api.removeField(),
       },
-      store: {
-        get: (key) => this.store.get(key),
-        set: (key, value) => this.store.set(key, value),
-        remove: (key) => this.store.remove(key),
-      },
+      shareStore: keyedStore(() => this.store, [PUBLIC_COPY_WRITES_KEY]),
+      conceptStore: keyedStore(
+        () => this.store,
+        [PENDING_CONCEPTS_KEY, PENDING_MOODS_KEY, PENDING_ITEMS_KEY],
+      ),
       random: (bytes) => this.random(bytes),
       now: () => this.now(),
       get copyWrites() {

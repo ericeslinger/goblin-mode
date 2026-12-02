@@ -89,19 +89,45 @@ const importsFirestore = (text: string) =>
 function sdkWrites(text: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(
-    /\b(?:setDoc|updateDoc|deleteDoc|addDoc|writeBatch|runTransaction)\s*\(/g,
+    /\b(?:setDoc|updateDoc|deleteDoc|addDoc|writeBatch|runTransaction)\s*(?:\?\.\s*)?\(/g,
   )) {
     found.push(m[0]);
   }
-  for (const m of text.matchAll(/\.\s*(?:set|update|delete|commit)\s*\(/g)) {
+  // `.set(`, and an optional call, `.set?.(` (review of #369).
+  for (const m of text.matchAll(/\.\s*(?:set|update|delete|commit)\s*(?:\?\.\s*)?\(/g)) {
     const receiver = receiverAt(text, m.index);
     if (!/^ctx\b/.test(receiver)) found.push(`${receiver}${m[0]}`);
   }
+  // Since the review of #369: one of those names by element access
+  // (`db['set'](`), or taken out by destructuring (`const { set } = db`,
+  // `({ commit }) =>`), on anything, the context included.
+  for (const m of text.matchAll(
+    new RegExp(String.raw`\[\s*(['"\`])(?:${WRITE_NAMES})\1\s*\]`, 'g'),
+  )) {
+    found.push(m[0]);
+  }
+  for (const m of text.matchAll(
+    new RegExp(
+      String.raw`\{[^{}]*\b(?:${WRITE_NAMES})\b[^{}]*\}\s*(?::[^=;]*)?=(?![=>])|\(\s*\{[^{}]*\b(?:${WRITE_NAMES})\b[^{}]*\}`,
+      'g',
+    ),
+  )) {
+    found.push(m[0]);
+  }
   return found;
 }
+/** The SDK's write calls' names, and its batch and transaction write methods'. */
+const WRITE_NAMES =
+  'set|update|delete|commit|setDoc|updateDoc|deleteDoc|addDoc|writeBatch|runTransaction';
 
-/** A note's or a share's path, or the notes collection's. */
-const NOTE_OR_SHARE_PATH = /\bpaths\.(?:notes?|share)\(/;
+/**
+ * A note's or a share's path, or the notes collection's: by name, called
+ * or not, after `.` or `?.`, by element access (`paths['note']`), or
+ * taken out by destructuring (`const { note } = paths`; review of
+ * #369).
+ */
+const NOTE_OR_SHARE_PATH =
+  /\bpaths\s*\??\.\s*(?:notes?|share)\b|\bpaths\s*(?:\?\.)?\s*\[\s*(['"`])(?:notes?|share)\1|\{[^{}]*\b(?:notes?|share)\b[^{}]*\}\s*=\s*paths\b/;
 /**
  * The app's non-spec files that name a note's or a share's path
  * (review of #368): the service and its modules, and the share
@@ -116,21 +142,70 @@ const NAMES_NOTE_OR_SHARE_PATH = [
 ];
 
 /**
+ * The named parts of the context a module may take (review of #369):
+ * the exported type aliases in `contextText` (notes-context.ts) that are
+ * exactly `Pick<NotesContext, 'a' | 'b' | ...>`, string literals naming
+ * members of the `NotesContext` interface declared there. Not `any`,
+ * not a structural literal, not `Partial<...>`, `Pick<..., string>`,
+ * an intersection or an unexported alias.
+ */
+function contextParts(contextText: string): Set<string> {
+  const sf = ts.createSourceFile('notes-context.ts', contextText, ts.ScriptTarget.Latest, true);
+  const iface = sf.statements.find(
+    (st): st is ts.InterfaceDeclaration =>
+      ts.isInterfaceDeclaration(st) && st.name.text === 'NotesContext',
+  );
+  const members = new Set(
+    iface?.members.flatMap((m) => (m.name && ts.isIdentifier(m.name) ? [m.name.text] : [])),
+  );
+  const parts = new Set<string>();
+  for (const st of sf.statements) {
+    if (!ts.isTypeAliasDeclaration(st) || st.typeParameters) continue;
+    if (!st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    const t = st.type;
+    if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName) || t.typeName.text !== 'Pick') {
+      continue;
+    }
+    const [from, keys] = t.typeArguments ?? [];
+    if (
+      t.typeArguments?.length !== 2 ||
+      !ts.isTypeReferenceNode(from) ||
+      !ts.isIdentifier(from.typeName) ||
+      from.typeName.text !== 'NotesContext' ||
+      from.typeArguments
+    ) {
+      continue;
+    }
+    const literals = ts.isUnionTypeNode(keys) ? keys.types : [keys];
+    const named = literals.every(
+      (k) =>
+        ts.isLiteralTypeNode(k) && ts.isStringLiteral(k.literal) && members.has(k.literal.text),
+    );
+    if (named) parts.add(st.name.text);
+  }
+  return parts;
+}
+
+/**
  * What is wrong with each place `service` (notes.service.ts's text)
  * hands over its context, and how many calls hand it over well (review
- * of #368). Every `.ctx` in it must be `this.ctx` as the first argument
- * of a call of a function imported by name, not as a type, from a file
- * beside it under app/notes/ (not the service), and every declaration
- * of that function there must be an exported function declaration
- * whose first parameter is `ctx: NotesContext`, that file's
- * `NotesContext` being the one imported from './notes-context'. So a
- * module typed `ctx: any`, an arrow, a re-export from elsewhere or a
- * local stand-in for the type is not taken. `moduleText` reads a sibling
- * by its import specifier.
+ * of #368, tightened in the review of #369). Every `.ctx` in it must
+ * be `this.ctx` as the first argument of a call of a function imported
+ * by name, not as a type, from a file beside it under app/notes/ (not
+ * the service), and every declaration of that function there must be
+ * an exported function declaration whose first parameter is `ctx`,
+ * typed as one of `parts` (contextParts) imported under its own name
+ * from './notes-context', and declared nowhere else in that file. So a
+ * module typed `ctx: any`, the whole `NotesContext`, an inline `Pick`,
+ * an arrow, a re-export from elsewhere or a local stand-in for the type
+ * is not taken. Nor is `ctx` taken out by destructuring, nor
+ * `this.context()` called anywhere but in the `ctx` field's
+ * initialiser. `moduleText` reads a sibling by its import specifier.
  */
 function contextCalls(
   service: string,
   moduleText: (spec: string) => string | undefined,
+  parts: Set<string>,
 ): { calls: number; problems: string[] } {
   const parse = (name: string, text: string) =>
     ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
@@ -160,21 +235,8 @@ function contextCalls(
     const text = moduleText(spec);
     if (text === undefined) return `no file ${spec}`;
     const mod = parse(`${spec}.ts`, text);
-    const ctxType = imported(mod).get('NotesContext');
-    if (ctxType?.spec !== './notes-context' || ctxType.name !== 'NotesContext') {
-      return `${spec}: NotesContext not imported from ./notes-context`;
-    }
+    const modImports = imported(mod);
     let declared = 0;
-    let wrong: string | undefined;
-    const walk = (node: ts.Node) => {
-      const named = (node as { name?: ts.Node }).name;
-      if (named && ts.isIdentifier(named) && named.text === 'NotesContext' && node !== mod) {
-        if (!ts.isImportSpecifier(node)) wrong = `${spec}: declares its own NotesContext`;
-      }
-      ts.forEachChild(node, walk);
-    };
-    walk(mod);
-    if (wrong) return wrong;
     for (const st of mod.statements) {
       const n = (st as { name?: ts.Node }).name;
       if (!n || !ts.isIdentifier(n) || n.text !== name) continue;
@@ -182,6 +244,14 @@ function contextCalls(
       declared++;
       const exported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       const first = st.parameters[0];
+      const type = first?.type;
+      const part =
+        type &&
+        ts.isTypeReferenceNode(type) &&
+        ts.isIdentifier(type.typeName) &&
+        !type.typeArguments
+          ? type.typeName.text
+          : undefined;
       if (
         !exported ||
         !first ||
@@ -189,24 +259,62 @@ function contextCalls(
         first.name.text !== 'ctx' ||
         first.questionToken ||
         first.initializer ||
-        first.type?.getText(mod) !== 'NotesContext'
+        !part ||
+        !parts.has(part)
       ) {
-        return `${spec}: ${name} does not take ctx: NotesContext first`;
+        return `${spec}: ${name} does not take ctx as a named part of NotesContext first`;
       }
+      const from = modImports.get(part);
+      if (from?.spec !== './notes-context' || from.name !== part) {
+        return `${spec}: ${part} not imported from ./notes-context`;
+      }
+      let own: string | undefined;
+      const walk = (node: ts.Node) => {
+        const named = (node as { name?: ts.Node }).name;
+        if (named && ts.isIdentifier(named) && named.text === part && !ts.isImportSpecifier(node)) {
+          own = `${spec}: declares its own ${part}`;
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(mod);
+      if (own) return own;
     }
     return declared ? undefined : `${spec}: no function ${name}`;
   };
+  const keyOf = (node: ts.Node | undefined) =>
+    node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) ? node.text : undefined;
   const visit = (node: ts.Node) => {
-    const ctxUse =
-      (ts.isPropertyAccessExpression(node) && node.name.text === 'ctx') ||
-      (ts.isElementAccessExpression(node) &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        node.argumentExpression.text === 'ctx');
-    if (ctxUse) {
+    // `const { ctx } = this`, `const { context: c } = this` (review of #369).
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      const key = keyOf(node.propertyName ?? node.name);
+      if (key === 'ctx' || key === 'context') problems.push(`${node.getText(sf)} destructured`);
+    }
+    const access = ts.isPropertyAccessExpression(node)
+      ? node.name.text
+      : ts.isElementAccessExpression(node)
+        ? keyOf(node.argumentExpression)
+        : undefined;
+    // `this.context()` only as the `ctx` field's initialiser.
+    if (access === 'context' && ts.isPropertyAccessExpression(node)) {
+      const call = node.parent;
+      const field = call.parent;
+      const ok =
+        node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+        ts.isCallExpression(call) &&
+        call.expression === node &&
+        ts.isPropertyDeclaration(field) &&
+        field.initializer === call &&
+        keyOf(field.name) === 'ctx';
+      if (!ok) problems.push(`${node.getText(sf)} outside the ctx field's initialiser`);
+    } else if (access === 'context') {
+      problems.push(`${node.getText(sf)} outside the ctx field's initialiser`);
+    }
+    if (access === 'ctx') {
+      const target = node as ts.PropertyAccessExpression | ts.ElementAccessExpression;
       const call = node.parent;
       const at = node.getText(sf);
       if (
-        node.expression.kind !== ts.SyntaxKind.ThisKeyword ||
+        target.expression.kind !== ts.SyntaxKind.ThisKeyword ||
         !ts.isPropertyAccessExpression(node) ||
         !ts.isCallExpression(call) ||
         call.arguments[0] !== node
@@ -541,8 +649,12 @@ describe('the sealing boundary', () => {
   // of notes.service.ts (`import type`) are fine: they run nothing.
   it('lets the modules over NotesContext write only through it', () => {
     const text = (f: string) => code(join(FRONTEND, f)).join('\n');
+    // Named by the context's name, or importing from its file, as each
+    // module does for its own part since the review of #369.
     const modules = sources(FRONTEND).filter(
-      (f) => f !== 'app/notes/notes.service.ts' && /\bNotesContext\b/.test(text(f)),
+      (f) =>
+        f !== 'app/notes/notes.service.ts' &&
+        /\bNotesContext\b|['"]\.\/notes-context['"]/.test(text(f)),
     );
     // Not vacuous: the context and the first module over it are read.
     expect(modules).toContain('app/notes/notes-context.ts');
@@ -566,6 +678,19 @@ describe('the sealing boundary', () => {
       `writeBatch(db).commit();`,
       `this.api.set(db, path, data, true);`,
       `api\n  .set(db, path, data, true);`,
+      // Element access, optional calls, destructuring (review of #369).
+      `db['set'](path, data);`,
+      `ctx.api["commit"](writes);`,
+      `batch[\`delete\`](ref);`,
+      `db.set?.(path, data);`,
+      `db?.update(ref, data);`,
+      `setDoc?.(ref, data);`,
+      `const { set } = db;`,
+      `const { set: put, commit } = ctx.api;`,
+      `const { setDoc } = sdk;`,
+      `let { update }: Writer = tx;`,
+      `const write = ({ commit }) => commit(writes);`,
+      `function w({ set }: Api) {}`,
     ];
     for (const p of writing) expect(sdkWrites(p), p).not.toEqual([]);
     const through = [
@@ -577,6 +702,12 @@ describe('the sealing boundary', () => {
       `ctx.copyWrites.set(next);`,
       `delete out[id];`,
       `const rest = pending.filter((n) => conceptId(n) !== id);`,
+      `ctx.api?.set(path, data, true);`,
+      `const { [shareId]: _done, ...rest } = all;`,
+      `const { refused, written } = writeConcept(ctx, id, change);`,
+      `writes.push({ path: paths.note(uid, id), data: { shareId }, merge: true });`,
+      `if (a === b) return;`,
+      `const upd = { settled: true };`,
     ];
     for (const p of through) expect(sdkWrites(p), p).toEqual([]);
 
@@ -622,6 +753,15 @@ describe('the sealing boundary', () => {
       `this.db.listenDoc(paths.share(id), {}, next);`,
       `query(collection(db, paths.notes(uid)));`,
       `/** x */ paths.share(shareId)`,
+      // Element access, optional chaining, uncalled, destructured (review
+      // of #369).
+      `paths['note'](uid, id);`,
+      `paths["share"](id);`,
+      `paths?.note(uid, id);`,
+      `paths?.['notes'](uid);`,
+      `const at = paths.note;`,
+      `const { note } = paths;`,
+      `const { share: s, notes } = paths;`,
     ];
     for (const p of planted) expect(named(p), p).toBe(true);
     const fine = [
@@ -630,52 +770,103 @@ describe('the sealing boundary', () => {
       `paths.reminder(uid, id)`,
       `paths.noteVersions(uid, id)`,
       `mypaths.note(uid, id)`,
+      `paths.noteVersion(uid, id)`,
+      `paths['reminder'](uid, id)`,
+      `const { note } = other;`,
     ];
     for (const p of fine) expect(named(p), p).toBe(false);
   });
 
-  // The NotesContext test above finds the modules by the name, so it
-  // cannot tell a module typed `ctx: any` from one over the context
-  // (review of #368): this reads, by parsing, each call in
-  // notes.service.ts that hands `this.ctx` over.
-  it('hands its context only to functions over NotesContext beside it', () => {
+  // The NotesContext test above finds the modules by name, so it cannot
+  // tell a module typed `ctx: any` from one over the context (review of
+  // #368): this reads, by parsing, each call in notes.service.ts that
+  // hands `this.ctx` over, and since the review of #369 holds each
+  // module to a named Pick of NotesContext, and `ctx` to one field.
+  it('hands its context only to functions over a named part of it beside it', () => {
     const read = (spec: string) => {
       const path = join(FRONTEND, 'app/notes', `${spec}.ts`);
       return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     };
     const service = readFileSync(join(FRONTEND, 'app/notes/notes.service.ts'), 'utf8');
-    const real = contextCalls(service, read);
+    const parts = contextParts(read('./notes-context') ?? '');
+    // The parts the modules take today, each a Pick of NotesContext.
+    expect([...parts].sort()).toEqual(['ConceptsContext', 'SharesContext']);
+    const real = contextCalls(service, read, parts);
     expect(real.problems).toEqual([]);
     // Not vacuous: the public copy's and the concepts' calls are read.
     expect(real.calls).toBeGreaterThanOrEqual(15);
 
-    // What it is for.
-    const good = `import type { NotesContext } from './notes-context';\nexport function f(ctx: NotesContext, id: string): void {}`;
+    // What it is for: the parts. Only Good and One are Picks of named
+    // members; the rest are looser, or not exported.
+    const planted = contextParts(
+      [
+        `export interface NotesContext { uid: string; api: unknown; find(id: string): void; }`,
+        `export type Good = Pick<NotesContext, 'uid' | 'api'>;`,
+        `export type One = Pick<NotesContext, 'find'>;`,
+        `export type Loose = Partial<NotesContext>;`,
+        `export type Shape = { uid: string };`,
+        `export type Wide = Pick<NotesContext, string>;`,
+        `export type Every = Pick<NotesContext, keyof NotesContext>;`,
+        `export type Unknown = Pick<NotesContext, 'uid' | 'nope'>;`,
+        `export type AnyPick = Pick<any, 'uid'>;`,
+        `export type Joined = Pick<NotesContext, 'uid'> & { x: 1 };`,
+        `export type Generic<K extends keyof NotesContext> = Pick<NotesContext, K>;`,
+        `export type Whole = NotesContext;`,
+        `export type Anything = any;`,
+        `type Hidden = Pick<NotesContext, 'uid'>;`,
+      ].join('\n'),
+    );
+    expect([...planted].sort()).toEqual(['Good', 'One']);
+
+    // And the modules and calls.
+    const over = (type: string, more = '') =>
+      `import type { ${type} } from './notes-context';\n${more}export function f(ctx: ${type}, id: string): void {}`;
     const modules: Record<string, string> = {
-      './good': good,
-      './any': `import type { NotesContext } from './notes-context';\nexport function f(ctx: any, id: string): void {}`,
-      './second': `import type { NotesContext } from './notes-context';\nexport function f(id: string, ctx: NotesContext): void {}`,
-      './arrow': `import type { NotesContext } from './notes-context';\nexport const f = (ctx: NotesContext) => undefined;`,
-      './local': `type NotesContext = any;\nexport function f(ctx: NotesContext): void {}`,
-      './aliased': `import type { NotesApi as NotesContext } from './notes.service';\nexport function f(ctx: NotesContext): void {}`,
-      './shadow': `import type { NotesContext } from './notes-context';\nnamespace N { export interface NotesContext {} }\nexport function f(ctx: NotesContext): void {}`,
-      './overload': `import type { NotesContext } from './notes-context';\nexport function f(ctx: NotesContext): void;\nexport function f(ctx: unknown): void {}`,
-      './unexported': `import type { NotesContext } from './notes-context';\nfunction f(ctx: NotesContext): void {}\nexport { f };`,
-      './optional': `import type { NotesContext } from './notes-context';\nexport function f(ctx?: NotesContext): void {}`,
+      './good': over('Good'),
+      './one': over('One'),
+      './any': `import type { Good } from './notes-context';\nexport function f(ctx: any, id: string): void {}`,
+      './whole': over('NotesContext'),
+      './loose': over('Loose'),
+      './shape': over('Shape'),
+      './hidden': over('Hidden'),
+      './inline': `import type { NotesContext } from './notes-context';\nexport function f(ctx: Pick<NotesContext, 'uid'>): void {}`,
+      './partial': `import type { NotesContext } from './notes-context';\nexport function f(ctx: Partial<NotesContext>): void {}`,
+      './literal': `export function f(ctx: { uid: string }): void {}`,
+      './second': `import type { Good } from './notes-context';\nexport function f(id: string, ctx: Good): void {}`,
+      './arrow': `import type { Good } from './notes-context';\nexport const f = (ctx: Good) => undefined;`,
+      './local': `type Good = any;\nexport function f(ctx: Good): void {}`,
+      './aliased': `import type { Loose as Good } from './notes-context';\nexport function f(ctx: Good): void {}`,
+      './elsewhere': `import type { Good } from './notes.service';\nexport function f(ctx: Good): void {}`,
+      './shadow': `import type { Good } from './notes-context';\nnamespace N { export interface Good {} }\nexport function f(ctx: Good): void {}`,
+      './overload': `import type { Good } from './notes-context';\nexport function f(ctx: Good): void;\nexport function f(ctx: unknown): void {}`,
+      './unexported': `import type { Good } from './notes-context';\nfunction f(ctx: Good): void {}\nexport { f };`,
+      './optional': `import type { Good } from './notes-context';\nexport function f(ctx?: Good): void {}`,
     };
-    const run = (body: string, from = './good') =>
+    const run = (body: string, from = './good', field = '') =>
       contextCalls(
-        `import { f } from '${from}';\nimport * as ns from './good';\nclass S {\n  m() {\n    ${body}\n  }\n}`,
+        `import { f } from '${from}';\nimport * as ns from './good';\nclass S {\n${field}  m() {\n    ${body}\n  }\n}`,
         (spec) => modules[spec],
+        planted,
       );
     expect(run('f(this.ctx, id);')).toEqual({ calls: 1, problems: [] });
-    expect(run('return f(this.ctx);')).toEqual({ calls: 1, problems: [] });
-    const planted: [string, string?][] = [
+    expect(run('return f(this.ctx);', './one')).toEqual({ calls: 1, problems: [] });
+    expect(
+      run('f(this.ctx);', './good', '  private readonly ctx: NotesContext = this.context();\n'),
+    ).toEqual({ calls: 1, problems: [] });
+    const wrong: [string, string?, string?][] = [
       ['f(this.ctx, id);', './any'],
+      ['f(this.ctx);', './whole'],
+      ['f(this.ctx);', './loose'],
+      ['f(this.ctx);', './shape'],
+      ['f(this.ctx);', './hidden'],
+      ['f(this.ctx);', './inline'],
+      ['f(this.ctx);', './partial'],
+      ['f(this.ctx);', './literal'],
       ['f(this.ctx, id);', './second'],
       ['f(this.ctx);', './arrow'],
       ['f(this.ctx);', './local'],
       ['f(this.ctx);', './aliased'],
+      ['f(this.ctx);', './elsewhere'],
       ['f(this.ctx);', './shadow'],
       ['f(this.ctx);', './overload'],
       ['f(this.ctx);', './unexported'],
@@ -690,13 +881,24 @@ describe('the sealing boundary', () => {
       ["f(this['ctx']);"],
       ['f(self.ctx);'],
       ['((c) => f(c))(this.ctx);'],
+      // Destructured, and the builder called again (review of #369).
+      ['const { ctx } = this;\n    f(ctx);'],
+      ['const { ctx: c } = this;\n    f(c);'],
+      ["const { 'ctx': c } = this;"],
+      ['f(this.context());'],
+      ['const { context } = this;'],
+      ["f(this['context']());"],
+      ['f(this.ctx);', './good', '  private readonly other = this.context();\n'],
+      ['f(this.ctx);', './good', '  private readonly ctx = [this.context()][0];\n'],
+      ['f(this.ctx);', './good', '  private readonly ctx = this.context;\n'],
     ];
-    for (const [body, from] of planted) {
-      expect(run(body, from).problems, `${body} from ${from ?? './good'}`).not.toEqual([]);
+    for (const [body, from, field] of wrong) {
+      expect(run(body, from, field).problems, `${body} from ${from ?? './good'}`).not.toEqual([]);
     }
     const typeOnly = contextCalls(
       `import type { f } from './good';\nclass S { m() { f(this.ctx); } }`,
       (spec) => modules[spec],
+      planted,
     );
     expect(typeOnly.problems).not.toEqual([]);
   });

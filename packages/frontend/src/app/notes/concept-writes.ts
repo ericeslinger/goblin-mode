@@ -8,10 +8,11 @@
 // NotesService stays the public face: each public function here is a
 // one-line delegation there, and it keeps `making` (which names are being
 // made now), the calls that make them when the notes load or the device is
-// back online, and `rename`. Each function takes the NotesContext the
-// class builds (notes-context.ts); every write goes through its sealed
-// api, a concept's other names are sealed by its `inForm`, and none is
-// written through Firestore here. Imports run one way: notes.service.ts to
+// back online, and `rename`. Each function takes `ConceptsContext`, its
+// part of the NotesContext the class builds (notes-context.ts): every
+// write goes through its sealed api, a concept's other names are sealed
+// by its `inForm`, its storage is the three waiting keys alone
+// (`conceptStore`), and nothing is written through Firestore here. Imports run one way: notes.service.ts to
 // this file, never back at runtime (sealing-boundary.spec.ts checks).
 import { parseNote, wikiLinkTargets } from '@mossgoblin/editor/grammar';
 import {
@@ -23,7 +24,7 @@ import {
   normalizeName,
   paths,
 } from '@mossgoblin/schema';
-import type { NotesContext } from './notes-context';
+import type { ConceptsContext } from './notes-context';
 import type { NotesService } from './notes.service';
 
 /** Names linked before their concept could be made (needs the server). */
@@ -39,7 +40,7 @@ type PendingItems = Record<string, { parent: string; stage?: string }>;
  * (stub concepts, #29): kind 'concept', the name as written, no text.
  * A name linked on a Moods line is made a mood (#40).
  */
-export function plantConcepts(ctx: NotesContext, body: string): void {
+export function plantConcepts(ctx: ConceptsContext, body: string): void {
   const names = ctx.names();
   const moods = new Set(moodTargets(body).map(normalizeName));
   for (const target of wikiLinkTargets(parseNote(body))) {
@@ -59,7 +60,7 @@ export function plantConcepts(ctx: NotesContext, body: string): void {
  * #230): its text and filing as they were.
  */
 export function createConcept(
-  ctx: NotesContext,
+  ctx: ConceptsContext,
   name: string,
   type: 'other' | 'mood' = 'other',
 ): string {
@@ -69,12 +70,13 @@ export function createConcept(
     ctx.setDeleted(id, false);
     return id;
   }
-  const pending = ctx.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
+  const pending = ctx.conceptStore.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
   if (!pending.some((n) => conceptId(n) === id)) {
-    ctx.store.set(PENDING_CONCEPTS_KEY, [...pending, name.trim()]);
+    ctx.conceptStore.set(PENDING_CONCEPTS_KEY, [...pending, name.trim()]);
   }
-  const moods = ctx.store.get<string[]>(PENDING_MOODS_KEY) ?? [];
-  if (type === 'mood' && !moods.includes(id)) ctx.store.set(PENDING_MOODS_KEY, [...moods, id]);
+  const moods = ctx.conceptStore.get<string[]>(PENDING_MOODS_KEY) ?? [];
+  if (type === 'mood' && !moods.includes(id))
+    ctx.conceptStore.set(PENDING_MOODS_KEY, [...moods, id]);
   makePendingConcepts(ctx);
   return id;
 }
@@ -85,7 +87,7 @@ export function createConcept(
  * concept there instead. Made like any concept: once online.
  */
 export function createItem(
-  ctx: NotesContext,
+  ctx: ConceptsContext,
   parent: string,
   name: string,
   stage?: string,
@@ -106,16 +108,19 @@ export function createItem(
     return known;
   }
   const id = conceptId(trimmed);
-  const items = ctx.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
-  ctx.store.set(PENDING_ITEMS_KEY, { ...items, [id]: { parent, ...(stage ? { stage } : {}) } });
+  const items = ctx.conceptStore.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
+  ctx.conceptStore.set(PENDING_ITEMS_KEY, {
+    ...items,
+    [id]: { parent, ...(stage ? { stage } : {}) },
+  });
   return createConcept(ctx, trimmed);
 }
 
 /** Makes the concepts waiting on this device, where it can. */
-export function makePendingConcepts(ctx: NotesContext): void {
+export function makePendingConcepts(ctx: ConceptsContext): void {
   const uid = ctx.uid;
   if (!ctx.ready || !uid || !ctx.online()) return;
-  for (const name of ctx.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? []) {
+  for (const name of ctx.conceptStore.get<string[]>(PENDING_CONCEPTS_KEY) ?? []) {
     const id = conceptId(name);
     if (ctx.exists(id)) {
       donePending(ctx, id);
@@ -130,7 +135,7 @@ export function makePendingConcepts(ctx: NotesContext): void {
     if (ctx.making.has(id)) continue;
     ctx.making.add(id);
     const now = ctx.api.serverTime();
-    const item = (ctx.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {})[id];
+    const item = (ctx.conceptStore.get<PendingItems>(PENDING_ITEMS_KEY) ?? {})[id];
     const stub = {
       kind: 'concept',
       body: '',
@@ -139,7 +144,7 @@ export function makePendingConcepts(ctx: NotesContext): void {
       titleSource: 'user',
       conceptType: item
         ? 'project'
-        : (ctx.store.get<string[]>(PENDING_MOODS_KEY) ?? []).includes(id)
+        : (ctx.conceptStore.get<string[]>(PENDING_MOODS_KEY) ?? []).includes(id)
           ? 'mood'
           : 'other',
       ...(item ? { parent: item.parent, ...(item.stage ? { stage: item.stage } : {}) } : {}),
@@ -170,17 +175,17 @@ export function makePendingConcepts(ctx: NotesContext): void {
   }
 }
 
-function donePending(ctx: NotesContext, id: string): void {
-  const pending = ctx.store.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
+function donePending(ctx: ConceptsContext, id: string): void {
+  const pending = ctx.conceptStore.get<string[]>(PENDING_CONCEPTS_KEY) ?? [];
   const rest = pending.filter((n) => conceptId(n) !== id);
-  if (rest.length) ctx.store.set(PENDING_CONCEPTS_KEY, rest);
-  else ctx.store.remove(PENDING_CONCEPTS_KEY);
-  const moods = (ctx.store.get<string[]>(PENDING_MOODS_KEY) ?? []).filter((m) => m !== id);
-  if (moods.length) ctx.store.set(PENDING_MOODS_KEY, moods);
-  else ctx.store.remove(PENDING_MOODS_KEY);
-  const { [id]: _made, ...items } = ctx.store.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
-  if (Object.keys(items).length) ctx.store.set(PENDING_ITEMS_KEY, items);
-  else ctx.store.remove(PENDING_ITEMS_KEY);
+  if (rest.length) ctx.conceptStore.set(PENDING_CONCEPTS_KEY, rest);
+  else ctx.conceptStore.remove(PENDING_CONCEPTS_KEY);
+  const moods = (ctx.conceptStore.get<string[]>(PENDING_MOODS_KEY) ?? []).filter((m) => m !== id);
+  if (moods.length) ctx.conceptStore.set(PENDING_MOODS_KEY, moods);
+  else ctx.conceptStore.remove(PENDING_MOODS_KEY);
+  const { [id]: _made, ...items } = ctx.conceptStore.get<PendingItems>(PENDING_ITEMS_KEY) ?? {};
+  if (Object.keys(items).length) ctx.conceptStore.set(PENDING_ITEMS_KEY, items);
+  else ctx.conceptStore.remove(PENDING_ITEMS_KEY);
 }
 
 /**
@@ -194,7 +199,7 @@ function donePending(ctx: NotesContext, id: string): void {
  * it is folded in, archived with `mergedInto`, never deleted.
  */
 export function updateConcept(
-  ctx: NotesContext,
+  ctx: ConceptsContext,
   id: string,
   change: {
     title?: string;
@@ -219,7 +224,7 @@ export function updateConcept(
 
 /** `updateConcept`'s write of the concept, absent when nothing was written. */
 export function writeConcept(
-  ctx: NotesContext,
+  ctx: ConceptsContext,
   id: string,
   change: Parameters<NotesService['updateConcept']>[1],
 ): { refused: string[]; written?: Promise<void> } {
