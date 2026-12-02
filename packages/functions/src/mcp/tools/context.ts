@@ -1,10 +1,11 @@
-// What a tools module under mcp/tools/ uses of NotesTools (#349 pass 4,
-// 2026-12-01; DESIGN.md, MCP server). NotesTools stays the public face:
-// each tool moved here is a one-line method there that hands this
-// context and its arguments to a free function in its module. The
-// context holds no state of its own: its methods are the class's, so
-// a note read through it is seen by the same request, and `agent` is
-// the one `as()` names. A later slice adds what its moved code needs.
+// What the tools modules under mcp/tools/ use of NotesTools (#349 pass
+// 4, 2026-12-01; DESIGN.md, MCP server): every member the moved code
+// needs, and no other. NotesTools stays the public face: each tool there
+// is a one-line method that hands this context and its arguments to a
+// free function in its module. The context holds no state of its own:
+// its methods are the class's, so a note read through it is seen by the
+// same request, and `agent` is the one `as()` names. A member is added
+// here only when module code needs it, as a deliberate change.
 import type { ModuleId, Takes, Touched } from '@mossgoblin/schema';
 import type {
   CollectionReference,

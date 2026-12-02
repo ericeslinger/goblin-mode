@@ -6270,10 +6270,14 @@ header there maps the rest. The modules:
 - `attachments.ts`: the four attachment tools, with `textLabel`,
   `attachmentView` and `ownText` (a text file only in its own folder).
   `reader.ts`: the four Reader tools, the feeds' index and the
-  listening queue's read; `feed-view.ts`: the pure views, the fromWeb
+  listening queue's read; a clipping it files is a note, written
+  through `writeNote`. `feed-view.ts`: the pure views, the fromWeb
   label on every article and episode included (`feedItemView`,
   `queueRanks`, `FeedIndex`, `QueueRanks`, still exported from
-  `tools.ts`).
+  `tools.ts`). With these three modules (the third change) the
+  collection helpers `attachments(ctx)`, `feeds(ctx)` and
+  `feedItems(ctx)` joined the guard's list (below), each named as its
+  `paths` function is.
 - `organize.ts`: `create_concept`, `list_concepts`, `get_backlinks`,
   `link_notes`, `split_note`, `merge_notes`, `refile`,
   `suggest_changes`, `archive_note`, with `checkParent`, `linkName`
@@ -6283,8 +6287,9 @@ header there maps the rest. The modules:
   (from `habits.ts`, which imports it); `lines.ts`: `add_lines`,
   `capture`, `check_item`, `uncheck_item` and the assistant's answer
   under an item (`answerItem`, agentRun's).
-- `shared.ts`: the free helpers several use (ids, Trash, labels for
-  activity entries and notes, `webLabel`, `takesView` and the like).
+- `shared.ts`: the free helpers several use (ids, Trash and
+  `trashError`, labels for activity entries and notes, `webLabel`,
+  `takesView` and the like).
 
 The context is what the moved code uses of the class: Firestore, uid,
 clock, codec, agent, the note text boundary (`readNote`, `readNotes`,
@@ -6293,8 +6298,11 @@ clock, codec, agent, the note text boundary (`readNote`, `readNotes`,
 `relink`, `by`, `stamp`, `editBody`, `requireModule`, `checkStage`,
 `activity`, `readText` and `fetchRecipe`. It is built from the class's
 own private members, so `keyof NotesTools`, and with it `ToolsApi`,
-still names only tools. Imports run one way, `tools.ts` to
-`tools/*.ts`, and a module takes only types from `context.ts`. Every
+still names only tools. No module imports `tools.ts`; modules import
+one another without a cycle (`habits.ts` from `templates.ts`,
+`templates.ts` from `reminders.ts`, `lines.ts` from `kitchen.ts` and
+`reminders.ts`, `reader.ts` from `feed-view.ts`, all from
+`shared.ts`), and take only types from `context.ts`. Every
 body moved verbatim but for `this.` becoming `ctx.` and a moved helper
 taking `ctx` first, with three kinds of named exception: where a
 module function shares its name with the pure rule it calls, the rule
@@ -8031,14 +8039,22 @@ boundary. A db taker passes only where it resolves to an import of
 its one defining module, under its own name, given the db where that
 function takes it. And `ctx` is handed only to a function of the same
 file whose first parameter is exactly `ctx: ToolsContext`, or to an
-export of a module in `mcp/tools/`, by import.
+export of a module in `mcp/tools/`, by import. Since the review of
+#363 (2026-12-02) that export is found in its module's own source and
+held to the same first parameter, so its body is read as a context's;
+a parameter named `ctx` is typed exactly `ToolsContext`; and nothing
+returns `ctx`, `ctx.db` or the notes collection, or a function that
+does.
 
-What the guard still cannot see: a cast or `any` on anything but
-`ctx` (`(snap as any)[key]` with a computed key, a ref hidden in an
-object of type `any`); what a db taker does with the db it is handed
-(`searchItems`, `storeSuggestions`; `sealing-boundary.spec.ts` covers
-note writes in all the functions' code); and the collection paths
-`tools.ts` builds itself, its own accessors, reviewed by hand.
+What the guard still cannot see (2026-12-02): a cast or `any` on
+anything but `ctx` (`(snap as any)[key]` with a computed key, a ref
+hidden in an object of type `any`); what a db taker does with the db
+it is handed (`searchItems`, `storeSuggestions`;
+`sealing-boundary.spec.ts` covers note writes in all the functions'
+code); and the collection paths `tools.ts` builds itself, its own
+accessors, reviewed by hand. `tools.ts` itself is not held to the
+`ctx` rules: it hands `this.ctx` to the modules and is reviewed as the
+class that builds it.
 
 *Preserve the form found.* A field a tool rewrites is sealed if and
 only if the value it replaces was, with one exception: a title

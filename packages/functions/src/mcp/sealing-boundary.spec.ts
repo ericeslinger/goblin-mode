@@ -33,6 +33,19 @@ const where = (root: string, test: (line: string) => boolean) =>
     .filter((f) => code(join(root, f)).some(test))
     .sort();
 
+/**
+ * How many times `text` asks for the raw notes seam: `inject(NOTES_API)`
+ * with a type argument, more arguments, a namespace, or an injector's
+ * `get`, over lines.
+ */
+const injectsNotesApi = (text: string) =>
+  text.match(/(?:\binject|\.get)\s*(?:<[^()]*?>\s*)?\(\s*(?:[\w$]+\.)*NOTES_API\b(?![\w$])/g)
+    ?.length ?? 0;
+/** The app's non-spec files that may name NOTES_API: where it is defined and held. */
+const NAMES_NOTES_API = ['app/notes/notes.service.ts'];
+/** Files under `app/testing/` that provide a fake NOTES_API; none yet. */
+const FAKES_OF_NOTES_API: string[] = [];
+
 /** Every top-level field that holds a sealed field: `source` holds `source.text`. */
 const SEALED_KEYS = [...new Set(SEALED_FIELDS.map((f) => f.split('.')[0]))].join('|');
 /** A sealed field written by name: `body: ...`, `'title': ...`, `update['body'] = ...`, shorthand `{ body }`. */
@@ -275,6 +288,47 @@ describe('the sealing boundary', () => {
     expect(body).toMatch(/isSealed\(v\) \? v : sealText\(key, aad, v\)/);
     expect(body).toMatch(/if \(!key\) \{[\s\S]*?throw new KeyWaitError/);
     expect(body).not.toMatch(/plain/);
+  });
+
+  // The raw notes seam, NOTES_API, writes note text as it is given:
+  // only NotesService may hold it, and only wrapped in the seal, so no
+  // module (a region moved out of the service, a new service) can write
+  // notes around `sealWrite` (#349, 2026-12-02). Naming the token at all
+  // is limited to the files listed above, so a new one is a deliberate
+  // edit of this spec.
+  it('injects the raw notes seam only in NotesService, wrapped in the seal', () => {
+    const text = (f: string) => code(join(FRONTEND, f)).join('\n');
+    const injecting = sources(FRONTEND).filter((f) => injectsNotesApi(text(f)) > 0);
+    expect(injecting).toEqual(['app/notes/notes.service.ts']);
+    const service = text('app/notes/notes.service.ts');
+    expect(injectsNotesApi(service)).toBe(1);
+    // That one is the sealed field's.
+    expect(
+      service.match(/private readonly api = refusingLocked\(\s*sealingNotes\(inject\(NOTES_API\)/g),
+    ).toHaveLength(1);
+    const naming = sources(FRONTEND).filter((f) => /\bNOTES_API\b/.test(text(f)));
+    expect(naming.sort()).toEqual([...NAMES_NOTES_API, ...FAKES_OF_NOTES_API].sort());
+    for (const f of FAKES_OF_NOTES_API) expect(f).toMatch(/^app\/testing\//);
+
+    // What it is for: every way the code could ask for the token.
+    const planted = [
+      `private readonly raw = inject(NOTES_API);`,
+      `private readonly raw = inject(NOTES_API, { optional: true });`,
+      `const raw = inject<NotesApi>(NOTES_API);`,
+      `const raw = inject<Readonly<NotesApi>>(\n    NOTES_API,\n  );`,
+      `const raw = inject (NOTES_API);`,
+      `const raw = this.injector.get(NOTES_API);`,
+      `const raw = injector.get<NotesApi>(NOTES_API, undefined);`,
+      `const raw = inject(notes.NOTES_API);`,
+    ];
+    for (const p of planted) expect(injectsNotesApi(p), p).toBe(1);
+    const fine = [
+      `private readonly notes = inject(NotesService);`,
+      `{ provide: NOTES_API, useValue: api }`,
+      `const raw = inject(NOTES_API_KEY);`,
+      `const raw = reinject(NOTES_API);`,
+    ];
+    for (const p of fine) expect(injectsNotesApi(p), p).toBe(0);
   });
 
   it('writes no note document in the app but through NotesService', () => {
