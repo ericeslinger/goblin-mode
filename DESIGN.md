@@ -221,19 +221,19 @@ moved out of `notes.service.ts`, unchanged, into
 `createItem`, `makePendingConcepts` (with `donePending` and the three
 waiting keys, `goblin.pendingConcepts`, `goblin.pendingMoods` and
 `goblin.pendingItems`), `updateConcept` and `writeConcept`, as free
-functions over the `NotesContext` the public copy's move set up
-(Sharing a public copy, Where the code is). NotesService keeps each
-public one as a one-line delegation, `updateConcept` with its
-signature as it was. It also keeps `making`, the set of names being
-made now: one per service, so it cannot be module state. And it
-keeps the calls that make the waiting names, from the first
-snapshot's listener and on `online`, in the same places and order;
-`rename`, which writes a concept through `writeConcept`; and
-`setDeleted`, through which a waiting name in Trash comes back
-(#230). A concept's other names are sealed by the class's `inForm`,
-reached through the context, and every write goes through the
-context's api, the class's sealed seam: `set` and `createIfAbsent`
-join it here.
+functions over `ConceptsContext`, the module's part of the service's
+context (The Notes service by file). NotesService keeps each public
+one as a one-line delegation, `updateConcept` with its signature as
+it was. It also keeps `making`, the set of names being made now: one
+per service, so it cannot be module state. And it keeps the calls
+that make the waiting names, from the first snapshot's listener and
+on `online`, in the same places and order; `rename`, which writes a
+concept through `writeConcept`; and `setDeleted`, through which a
+waiting name in Trash comes back (#230). A concept's other names are
+sealed by the class's `inForm`, reached through the context; every
+write goes through the context's `set` and `createIfAbsent`, the
+class's sealed seam; and the module reaches storage only for the
+three waiting keys.
 
 **Projects (#41, Eric, 2026-10-08).** A project is a concept with
 `conceptType: 'project'` and three real fields: `parent` (another
@@ -954,7 +954,9 @@ shelves and the queue, and `FakeDb.serve` takes a query, to answer one
 listener of several on a collection. A write echoes as it is made, so
 the specs of a late echo (2026-11-22) hold the writes out of the store
 and stage each shelf's answer with `emit`. Notes is the one service
-left off the seam; it moves with its split in pass 4.
+left off the seam; it moves with its split in pass 4. (Changed
+2026-12-02: the split left it off, with its own sealed seam; The
+Notes service by file, below.)
 
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
@@ -985,6 +987,99 @@ are specced on the real SDK, with a memory cache and the network off
 (`data/db.spec.ts`). `setIf`'s transaction is not run there: it
 ignores the network switch, so it is left to the journeys of the first
 services to use it.
+
+**The Notes service by file (#349 pass 4, 2026-12-02).** NotesService
+stays one injectable and the app's only writer of notes and shares,
+off the `DB` seam (the seal and the Trash refusal are its own seam,
+below), and its public members are as they were; pass 4 split its
+file, moving code unchanged (a comparison of each moved declaration
+with the file before the split; the public surface and the file's
+exports diffed before and after each move). In `app/notes/`:
+
+- `notes.service.ts` (1,871 lines): the class, and everything that
+  seals or decides a write. The raw `NOTES_API` token and its
+  factory, the only Firestore calls; the wrappers `refusingLocked`
+  and `sealingNotes` and the `api` field that holds them; `sealWrite`
+  and `inForm`, the only `sealText(` calls; `save` and the kept-write
+  replays (the only call of the keyed hash helpers); the words held
+  for the key (`heldIds`, `written`, `writeHeldNew`); creates, clips,
+  instructions, names and renames, the one-field setters, settle and
+  remove; the recipe and Kitchen writes; and one-line delegations
+  for each moved public method.
+- `note-record.ts`, `opened-texts.ts`: the decode point and the
+  opened-text cache (pure).
+- `note-shares.ts`: the public copy's writes (Sharing a public copy,
+  Where the code is).
+- `concept-writes.ts`: the concept writes (Data model, Note, after
+  Concept page).
+- `notes-context.ts`: `NotesContext` and each module's part of it.
+- `keyed-store.ts`: the storage a module gets.
+- Older, beside them: `pending-writes.ts` (the kept-write record),
+  `note-key.service.ts` and `key-wait-notice.ts`.
+
+The class builds one `NotesContext` in a private `context()`, called
+only in the `ctx` field's initialiser, which sits before every field
+the context's members reach at construction (`copyWrites`' initialiser
+reads storage through it). Every member reads the class when used:
+`uid` and `ready` follow sign-in, signals and sets are the class's
+own. `api` is the class's sealed seam narrowed to the calls the
+modules make, with the Firestore bound in, so a module holds no
+database handle. Each module takes only its part, a named
+`Pick<NotesContext, ...>` (review of #369): `SharesContext` (ten
+members) and `ConceptsContext` (fifteen). Its storage is a
+`keyedStore` of its own keys (`shareStore`: `goblin.publicCopyWrites`;
+`conceptStore`: the three waiting keys): the keys are its type, and a
+key reached for by a cast throws before storage is touched, so no
+module can read or drop the held saves or another module's record.
+State that must be one per service (`copyWrites`, `making`) stays a
+class field, reached through the context. A module imports
+`notes.service.ts` only for types.
+
+*The guards* (`packages/functions/src/mcp/sealing-boundary.spec.ts`
+and `hash-boundary.spec.ts`) are why the rest stays: `sealText(` in
+no other app file; `inject(NOTES_API)` once, as the `api` field's
+exact shape, and `NOTES_API` named nowhere else; `sealWrite` a private
+method of this file; the hash helpers only here and in
+`run-changes.ts`; and a file holding both a note path and an SDK
+write is this one alone. For the modules, since the moves: a file
+that names `NotesContext` or imports `notes-context` imports no
+Firestore, not even its types, and `notes.service.ts` only as types;
+it calls none of the SDK's writes (`setDoc`, `updateDoc`,
+`deleteDoc`, `addDoc`, `writeBatch`, `runTransaction`), and calls
+`.set`, `.update`, `.delete` or `.commit` only on a member of `ctx`,
+with none of those names reached by element access, an optional call
+or destructuring; a note or share path (`paths.note`, `paths.notes`,
+`paths.share`, however reached) is named only in the four listed
+files; and, read by parsing, every `this.ctx` in `notes.service.ts`
+is the first argument of a function imported by name from a file
+beside it, every declaration of which is an exported function whose
+first parameter is `ctx` typed as one of the named Picks in
+`notes-context.ts`, imported under its own name. `ctx` is never
+destructured from `this`. Out of the guards' sight, and left to
+review: a call made by `bind`, `call` or `Reflect.apply`; a path built
+as a template string, or `paths` imported under another name; casts
+(`ctx as any` inside a module, a key cast past a keyed store's type,
+which throws at run time); a write through another app file a module
+imports (`DB` itself refuses notes and shares); and anything in a
+string, since the line rules do not parse strings.
+
+*The Kitchen writes stay (2026-12-02).* The last planned move,
+recipes and Kitchen into `kitchen-writes.ts`, was weighed and not
+made. Counted by the members each function reaches: `makeContext`,
+`dropSharedRecipe` and `retryImport` need nothing new;
+`createRecipe` needs `newId`; `makeRecipe`, `ensurePlan` and
+`ensurePantry` add to `written`; `sharedRecipe` needs `sharedWrites`;
+`importFailed` and `dismissImport` need `writeFields`; `writeRecipe`
+needs `storedDoc`; and `addRecipeNote` calls `save`. That is five new
+members, and two of them reach the keystroke path: `save` itself, and
+`written`, the ids this device wrote this session, which `sealWrite`
+takes an id out of when a whole write waits for the key and which
+`heldNew` and `exists` read. A narrow `markWritten(id)` would compile,
+but it would let a module change what the held-for-key path decides,
+so the region stays in the class, beside the code that owns that set.
+The condition for moving it (the review of #369) was at most about
+three new members and nothing from `save`, the replays, `sealWrite` or
+the held-for-key state.
 
 **Note URLs (#27, 2026-10-07).** Every note lives at `/n/<id>`, with
 no slug (Eric, 2026-10-06); `/` is the capture note, the one the
@@ -7422,33 +7517,14 @@ sheet's store does.
 `updateShare`, `stopShare`, the one batch each act makes
 (`shareWrite`, which Trash and remove call too), the record's key,
 type and reads and writes (`storedCopyWrites`, `changeCopyWrites`),
-and `settlePendingShares`. Each is a free function over a
-`NotesContext` (`notes/notes-context.ts`, types only), the pattern
-the MCP tools' split set (`mcp/tools/context.ts`): NotesService keeps
-its public face, each of the three acts a one-line delegation, and
-builds the context privately from its own members, every one read
-when used (`uid` follows sign-in), with `api` its sealed seam
-narrowed to the calls the modules make (here `commit`, `synced`,
-`serverTime`, `removeField`). Since the concept move the same day
-(review of #368), the class binds the Firestore into `api` itself,
-so a module holds no database handle: `ctx.api.commit(writes)`, not
-`ctx.api.commit(ctx.fb.db, writes)`. The class keeps the record's signal
-(`copyWrites`, built after the context, since its initialiser reads
-storage through it), what is shown from it (`sharesWaiting`,
-`shared`, `shareRefusal`) and the `storage` listener. What seals and
-writes a note stays in `notes.service.ts`, where the guards pin it:
-the raw `NOTES_API` and its one injection, the `api` field,
-`sealWrite`, and `save` (sealing-boundary.spec.ts,
-hash-boundary.spec.ts). The module names neither `NOTES_API` nor
-`sealText(`, imports `notes.service.ts` only for types, and imports
-no Firestore; a sealing-boundary test holds every module over the
-context to that, and further: no SDK write call by name and no
-write method on anything but the context; note and share paths named
-only in listed files; and every call in `notes.service.ts` that hands
-over `this.ctx` reaches an exported function, beside it, whose first
-parameter is `ctx: NotesContext` (review of #368, read by parsing).
-The concept writes moved the same way the same day (Data model,
-Note, after Concept page); the Kitchen writes are to follow.
+and `settlePendingShares`, as free functions over `SharesContext`,
+the module's part of the service's context (The Notes service by
+file). NotesService keeps its public face, each of the three acts a
+one-line delegation, and keeps the record's signal (`copyWrites`),
+what is shown from it (`sharesWaiting`, `shared`, `shareRefusal`) and
+the `storage` listener. The module reaches storage only for
+`goblin.publicCopyWrites`, and writes only through the context's
+`commit`, the class's sealed seam.
 
 *The server's side.* `noteHistory` stops a share first, on every note
 write that puts the note in Trash, deletes it, or drops or changes its
