@@ -2,6 +2,7 @@ import {
   NOT_FOUND_PAGE,
   SHARE_HEADERS,
   UNAVAILABLE_PAGE,
+  sharePhotoHeaders,
 } from '../../../packages/schema/src/share-shell';
 import { describe, expect, it, vi } from 'vitest';
 import worker, { functionFor } from './index';
@@ -112,11 +113,130 @@ describe('the /s route', () => {
       expect(res.status).toBe(200);
       expect(assets.fetch).not.toHaveBeenCalled();
       expect(String(real.mock.calls[0][0])).toBe(`https://fns.example/publicShare/s/${ID}`);
+      // Never from or into Cloudflare's cache.
+      expect((real.mock.calls[0][1] as RequestInit).cache).toBe('no-store');
       const bad = await worker.fetch(get('/s/bad'), env);
       expect(bad.status).toBe(404);
       expect(real).toHaveBeenCalledTimes(1);
     } finally {
       real.mockRestore();
     }
+  });
+});
+
+describe('a shared photo, /s/<id>/f/<n> (#374, step 3)', () => {
+  const PHOTO = `/s/${ID}/f/1`;
+  const BYTES = '\xff\xd8\xff\xe0 jpeg bytes';
+  const jpeg = (headers: Record<string, string> = {}) =>
+    fn(200, BYTES, { 'content-type': 'image/jpeg', ...headers });
+
+  it('forwards only the checked path: no query, nothing of the reader’s', async () => {
+    const forward = jpeg();
+    const res = await serveShare(
+      get(`${PHOTO}?v=1764700000000001&x=../../users`, {
+        headers: { cookie: 'a=b', authorization: 'Bearer x', range: 'bytes=0-1' },
+      }),
+      forward,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(BYTES);
+    const sent = forward.mock.calls[0][0];
+    expect(sent.url).toBe(`https://notes.example${PHOTO}`);
+    expect(sent.method).toBe('GET');
+    for (const h of ['cookie', 'authorization', 'range']) expect(sent.headers.get(h)).toBeNull();
+  });
+
+  it('passes the body with only the photo headers for the type the function said', async () => {
+    for (const type of ['image/jpeg', 'image/webp', 'image/gif']) {
+      const res = await serveShare(
+        get(PHOTO),
+        fn(200, BYTES, {
+          'content-type': type,
+          'content-security-policy': 'default-src *',
+          'access-control-allow-origin': '*',
+          'cache-control': 'public, max-age=31536000',
+          'set-cookie': 'x=y',
+          'content-disposition': 'attachment; filename="x.html"',
+          'x-powered-by': 'Express',
+          etag: '"abc"',
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(Object.fromEntries(res.headers)).toEqual(sharePhotoHeaders(type));
+      expect(res.headers.get('cache-control')).toBe('private, max-age=3600');
+    }
+  });
+
+  it('refuses a 200 of any other type as unavailable, never passing it on', async () => {
+    for (const type of ['text/html', 'image/svg+xml', 'application/pdf', 'image/png', '']) {
+      const res = await serveShare(
+        get(PHOTO),
+        fn(200, '<script>x</script>', { 'content-type': type }),
+      );
+      expect(res.status).toBe(503);
+      expect(await res.text()).toBe(UNAVAILABLE_PAGE);
+      expectPageHeaders(res, { 'retry-after': '60' });
+    }
+  });
+
+  it('answers the function’s 404 with the page’s one 404, the same bytes', async () => {
+    const res = await serveShare(get(PHOTO), fn(404, 'Cloud Run says not found'));
+    const page = await serveShare(get(`/s/${ID}`), fn(404, 'other words'));
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe(NOT_FOUND_PAGE);
+    expect(Object.fromEntries(res.headers)).toEqual(Object.fromEntries(page.headers));
+    expectPageHeaders(res);
+  });
+
+  it('refuses a malformed photo path itself, with the one 404, before forwarding', async () => {
+    const forward = jpeg();
+    for (const p of [
+      `/s/${ID}/f/0`,
+      `/s/${ID}/f/21`,
+      `/s/${ID}/f/01`,
+      `/s/${ID}/f/${'9'.repeat(40)}`,
+      `/s/${ID}/f/1/`,
+      `/s/${ID}/f/1/..`,
+      `/s/${ID}/f/%31`,
+      `/s/${ID}%2Ff%2F1`,
+      `/s/${ID}/f%2F1`,
+      `/s/${ID}//f/1`,
+      `/s/${ID}/f/1%2F..%2F..`,
+      `/s/${ID}/f/`,
+      `/s/${ID}/F/1`,
+      `/s/${ID}x/f/1`,
+    ]) {
+      const res = await serveShare(get(p), forward);
+      expect(res.status, p).toBe(404);
+      expect(await res.text()).toBe(NOT_FOUND_PAGE);
+      expectPageHeaders(res);
+    }
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('forwards a path whose dot segments the URL resolves to a photo’s, as that photo’s', async () => {
+    const forward = jpeg();
+    await serveShare(get(`/s/${ID}/f/7/../1`), forward);
+    expect(forward.mock.calls[0][0].url).toBe(`https://notes.example${PHOTO}`);
+  });
+
+  it('takes HEAD with the headers and no body, and refuses anything but GET and HEAD', async () => {
+    const head = await serveShare(get(PHOTO, { method: 'HEAD' }), jpeg());
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(Object.fromEntries(head.headers)).toEqual(sharePhotoHeaders('image/jpeg'));
+    const forward = jpeg();
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const res = await serveShare(get(PHOTO, { method }), forward);
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe('GET, HEAD');
+    }
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('says unavailable when the function cannot be reached', async () => {
+    const down = await serveShare(get(PHOTO), async () => Promise.reject(new Error('x')));
+    expect(down.status).toBe(503);
+    expect((await serveShare(get(PHOTO), undefined)).status).toBe(503);
   });
 });

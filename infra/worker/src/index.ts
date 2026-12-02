@@ -138,8 +138,13 @@ function reorder(q: URLSearchParams): string {
   return out.toString();
 }
 
-/** `request` sent on to Cloud Function `fn`, at the same path, as the app's own domain. */
-function forward(request: Request, origin: string, fn: string): Promise<Response> {
+/**
+ * `request` sent on to Cloud Function `fn`, at the same path, as the
+ * app's own domain. `noStore` keeps the answer out of Cloudflare's
+ * cache whatever its headers say (a public copy and its photos,
+ * 2026-12-02: Stop sharing must take them down at once).
+ */
+function forward(request: Request, origin: string, fn: string, noStore = false): Promise<Response> {
   const url = new URL(request.url);
   const target = new URL(`${origin}/${fn}${url.pathname}${url.search}`);
   const headers = new Headers(request.headers);
@@ -150,6 +155,7 @@ function forward(request: Request, origin: string, fn: string): Promise<Response
     headers,
     body: request.body,
     redirect: 'manual',
+    ...(noStore ? { cache: 'no-store' as const } : {}),
   });
 }
 
@@ -164,7 +170,9 @@ export default {
     if (isSharePath(url.pathname)) {
       return serveShare(
         request,
-        env.FUNCTIONS_ORIGIN ? (r) => forward(r, env.FUNCTIONS_ORIGIN, 'publicShare') : undefined,
+        env.FUNCTIONS_ORIGIN
+          ? (r) => forward(r, env.FUNCTIONS_ORIGIN, 'publicShare', true)
+          : undefined,
       );
     }
     if (url.pathname === '/api/episode') return proxyEpisode(request, env);

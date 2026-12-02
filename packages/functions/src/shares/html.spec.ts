@@ -67,6 +67,28 @@ function expectOnlyAllowed(html: string): void {
   }
 }
 
+/** The share's own photo addresses a spec gives, by n. */
+const PHOTOS: Record<number, string> = {
+  1: '/s/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/1?v=17',
+  2: '/s/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/2?v=18',
+};
+const photos = (n: number) => PHOTOS[n];
+
+/**
+ * As expectOnlyAllowed, with an `<img>` too, whose only attributes are
+ * src, alt and loading, and whose src is one of the share's own.
+ */
+function expectOnlyAllowedWithPhotos(html: string): void {
+  const own = new Set(Object.values(PHOTOS));
+  for (const [whole, src] of html.matchAll(/<img src="([^"]*)" alt="[^"<>]*" loading="lazy">/g)) {
+    expect(own, whole).toContain(src.replace(/&amp;/g, '&'));
+  }
+  expect(html.match(/<img\b/g)?.length ?? 0).toBe(
+    [...html.matchAll(/<img src="[^"]*" alt="[^"<>]*" loading="lazy">/g)].length,
+  );
+  expectOnlyAllowed(html.replace(/<img src="[^"]*" alt="[^"<>]*" loading="lazy">/g, ''));
+}
+
 describe('shareBodyHtml', () => {
   it('writes the app’s dialect: *bold*, _italic_, headings under the title', () => {
     const html = shareBodyHtml('# Glaze\n\nTwo parts *feldspar*, _one_ part ~~silica~~.');
@@ -176,10 +198,73 @@ describe('shareBodyHtml', () => {
     expectOnlyAllowed(html);
   });
 
-  it('shows a shared file, `f:<n>`, as its words until the page serves files (#374)', () => {
+  it('shows a shared file, `f:<n>`, as its words when the page serves no copy of it (#374)', () => {
     const html = shareBodyHtml('![a kiln](f:1) and [Kiln log.pdf](f:2) ![](f:3)');
     expect(html).toBe('<p>a kiln and Kiln log.pdf image</p>\n');
     expectOnlyAllowed(html);
+    // Nor when the caller has no address for it.
+    expect(shareBodyHtml('![a kiln](f:1)', () => undefined)).toBe('<p>a kiln</p>\n');
+  });
+
+  it('draws the share’s own photo, `![caption](f:<n>)`, from the address it is given (#374)', () => {
+    // The caption as the copy writes it, its marks escaped (publicCopy).
+    const html = shareBodyHtml('Before\n\n![The \\*big\\* jar \\<3](f:1)\n\n![](f:2)', photos);
+    expect(html).toBe(
+      '<p>Before</p>\n' +
+        `<p><img src="${PHOTOS[1]}" alt="The *big* jar &lt;3" loading="lazy"></p>\n` +
+        `<p><img src="${PHOTOS[2]}" alt="" loading="lazy"></p>\n`,
+    );
+    expectOnlyAllowedWithPhotos(html);
+  });
+
+  it('draws only the copy’s own address as the grammar writes it; anything else is words', () => {
+    // Each would read as f:1 once decoded, or is near it: none is a file.
+    const near = [
+      '![entity](f&#58;1)',
+      '![hex](f&#x3A;1)',
+      '![escaped](f\\:1)',
+      '![percent](f%3A1)',
+      '![angle](<f:1>)',
+      '![titled](f:1 "t")',
+      '![upper](F:1)',
+      '![zero](f:01)',
+      '![nought](f:0)',
+      '![spaced]( f:1)',
+      '![path](f:1/x)',
+      '![query](f:1?v=2)',
+      '![other](g:1)',
+    ];
+    for (const md of near) {
+      const html = shareBodyHtml(md, photos);
+      expect(html, md).not.toContain('<img');
+      expectOnlyAllowed(html);
+    }
+    // A link to file n (a PDF's, step 5) is its words, never an image.
+    expect(shareBodyHtml('[Kiln log](f:1)', photos)).toBe('<p>Kiln log</p>\n');
+    // A reference image is its words.
+    expect(shareBodyHtml('![jar][j]\n\n[j]: f:1', photos)).not.toContain('<img');
+    // A number the caller has no address for is its caption.
+    expect(shareBodyHtml('![third](f:3)', photos)).toBe('<p>third</p>\n');
+  });
+
+  it('never lets an address the caller gives break out of its attribute', () => {
+    const html = shareBodyHtml('![x](f:1)', () => '/s/x/f/1?v=1"><script>alert(1)</script>');
+    expect(html).not.toContain('<script');
+    expect(html).toContain('src="/s/x/f/1?v=1&quot;&gt;&lt;script&gt;');
+  });
+
+  it('draws a photo inside a list, a quote and a long body’s later stretches', () => {
+    const tail = '![late](f:2)';
+    const body = [
+      '- ![listed](f:1)',
+      '> ![quoted](f:1)',
+      ...Array.from({ length: 3 * STRETCH_LINES }, (_, i) => `line ${i}\n`),
+      tail,
+    ].join('\n');
+    const html = shareBodyHtml(body, photos);
+    expect(html.match(/<img /g)).toHaveLength(3);
+    expect(html).toContain(`<img src="${PHOTOS[2]}" alt="late" loading="lazy">`);
+    expectOnlyAllowedWithPhotos(html);
   });
 
   it('keeps a note’s lines as lines', () => {

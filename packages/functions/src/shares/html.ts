@@ -10,11 +10,20 @@
 // Tags: h1 to h6 (a body's headings start at h2: the title is the
 // page's h1), p, ul, ol, li, label and input (a disabled checkbox,
 // named by its item), blockquote,
-// pre, code, em, strong, del, br, hr, a, table, thead, tbody, tr, th,
-// td. Attributes: an `a`'s href (http, https or mailto only) and rel,
-// an `ol`'s start, a checkbox's type, checked and disabled, a cell's
-// align. Raw HTML is shown as its text; an image is its alt text, a
-// link to it when it is on the web, since the page loads no images.
+// pre, code, em, strong, del, br, hr, a, img, table, thead, tbody, tr,
+// th, td. Attributes: an `a`'s href (http, https or mailto only) and
+// rel, an `img`'s src, alt and loading, an `ol`'s start, a checkbox's
+// type, checked and disabled, a cell's align. Raw HTML is shown as its
+// text.
+//
+// Images (2026-12-02, #374, part 2 step 3): the page loads only the
+// share's own photos. An image is an `<img>` only when it is file n of
+// the copy, written exactly as the copy's grammar writes it,
+// `![caption](f:<n>)` (its address `f:<n>` in the source, not one that
+// only reads as that once an entity or escape is decoded), and the
+// caller gives an address for n, which it does only for a copy it
+// would serve. Any other image is its alt text, a link to it when it
+// is on the web; an `f:` link (a PDF's, step 5) is its words.
 import type { Nodes, Root } from 'mdast';
 import { type WikiLink, parseNote } from '@mossgoblin/editor/grammar';
 import { escapeHtml } from '@mossgoblin/schema';
@@ -41,6 +50,35 @@ export function safeHref(url: string): string | undefined {
 const REL = 'noopener noreferrer nofollow';
 
 type Node = Nodes | WikiLink;
+
+/**
+ * The address the page loads file n of the share from, or undefined
+ * when the share has no copy of it to serve.
+ */
+export type SharePhotos = (n: number) => string | undefined;
+
+/** What rendering a stretch needs besides its tree: its text, and the share's photos. */
+interface Context {
+  source: string;
+  photos: SharePhotos;
+}
+
+/** A copy's own file address, as its grammar writes it: `f:<n>`, n from 1. */
+const FILE_ADDRESS = /^f:([1-9][0-9]?)$/;
+
+/**
+ * The n of an image that is file n of the copy, or undefined. Its
+ * parsed address must be `f:<n>` and its source must end in exactly
+ * `(f:<n>)`: an address the grammar decoded into that (`f&#58;1`,
+ * `f\:1`) or one with a title or in angle brackets is no file.
+ */
+function fileNumber(node: { url: string; position?: Nodes['position'] }, source: string) {
+  const m = FILE_ADDRESS.exec(node.url);
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (!m || start === undefined || end === undefined) return undefined;
+  return source.slice(start, end).endsWith(`](${node.url})`) ? Number(m[1]) : undefined;
+}
 
 /** The words of a node and everything under it, as text. */
 /** The words of a node and everything under it, as text; a loop, so no depth is too deep. */
@@ -73,14 +111,14 @@ function words(root: Node): string {
   return out;
 }
 
-function children(node: { children: Node[] }, depth: number): string {
-  return node.children.map((c) => render(c, depth + 1)).join('');
+function children(node: { children: Node[] }, depth: number, ctx: Context): string {
+  return node.children.map((c) => render(c, depth + 1, ctx)).join('');
 }
 
 /** A block container's children: raw HTML among them is a paragraph of its text. */
-function blocks(node: { children: Node[] }, depth: number): string {
+function blocks(node: { children: Node[] }, depth: number, ctx: Context): string {
   return node.children
-    .map((c) => (c.type === 'html' ? `<p>${escapeHtml(c.value)}</p>\n` : render(c, depth + 1)))
+    .map((c) => (c.type === 'html' ? `<p>${escapeHtml(c.value)}</p>\n` : render(c, depth + 1, ctx)))
     .join('');
 }
 
@@ -88,22 +126,22 @@ function link(href: string | undefined, inner: string): string {
   return href ? `<a href="${escapeHtml(href)}" rel="${REL}">${inner}</a>` : inner;
 }
 
-function render(node: Node, depth: number): string {
+function render(node: Node, depth: number, ctx: Context): string {
   if (depth > MAX_DEPTH) return escapeHtml(words(node));
   switch (node.type) {
     case 'root':
-      return blocks(node, depth);
+      return blocks(node, depth, ctx);
     case 'paragraph':
-      return `<p>${children(node, depth)}</p>\n`;
+      return `<p>${children(node, depth, ctx)}</p>\n`;
     case 'heading': {
       // The title is the page's h1: a body's own headings sit under it.
       const level = Math.min(6, node.depth + 1);
-      return `<h${level}>${children(node, depth)}</h${level}>\n`;
+      return `<h${level}>${children(node, depth, ctx)}</h${level}>\n`;
     }
     case 'thematicBreak':
       return '<hr>\n';
     case 'blockquote':
-      return `<blockquote>\n${blocks(node, depth)}</blockquote>\n`;
+      return `<blockquote>\n${blocks(node, depth, ctx)}</blockquote>\n`;
     case 'list': {
       const tag = node.ordered ? 'ol' : 'ul';
       const start =
@@ -111,17 +149,17 @@ function render(node: Node, depth: number): string {
           ? ` start="${Math.max(0, Math.min(1e9, Math.trunc(node.start)))}"`
           : '';
       const tasks = node.children.some((i) => typeof i.checked === 'boolean');
-      return `<${tag}${start}${tasks ? ' class="tasks"' : ''}>\n${children(node, depth)}</${tag}>\n`;
+      return `<${tag}${start}${tasks ? ' class="tasks"' : ''}>\n${children(node, depth, ctx)}</${tag}>\n`;
     }
     case 'listItem': {
       // A tight item's paragraph is its line, with no <p> of its own.
       const inner = node.children
         .map((c) =>
           !node.spread && c.type === 'paragraph'
-            ? children(c, depth + 1)
+            ? children(c, depth + 1, ctx)
             : c.type === 'html'
               ? `<p>${escapeHtml(c.value)}</p>`
-              : render(c as Node, depth + 1),
+              : render(c as Node, depth + 1, ctx),
         )
         .join('');
       if (typeof node.checked === 'boolean') {
@@ -141,19 +179,25 @@ function render(node: Node, depth: number): string {
       // kept as one, as the editor shows it.
       return escapeHtml(node.value).replace(/\n/g, '<br>\n');
     case 'emphasis':
-      return `<em>${children(node, depth)}</em>`;
+      return `<em>${children(node, depth, ctx)}</em>`;
     case 'strong':
-      return `<strong>${children(node, depth)}</strong>`;
+      return `<strong>${children(node, depth, ctx)}</strong>`;
     case 'delete':
-      return `<del>${children(node, depth)}</del>`;
+      return `<del>${children(node, depth, ctx)}</del>`;
     case 'inlineCode':
       return `<code>${escapeHtml(node.value)}</code>`;
     case 'break':
       return '<br>\n';
     case 'link':
-      return link(safeHref(node.url), children(node, depth));
+      return link(safeHref(node.url), children(node, depth, ctx));
     case 'image': {
-      // No images load on the page; a web image is a link with its alt text.
+      // The share's own photo, when it is one the caller serves.
+      const n = fileNumber(node, ctx.source);
+      const src = n === undefined ? undefined : ctx.photos(n);
+      if (src) {
+        return `<img src="${escapeHtml(src)}" alt="${escapeHtml(node.alt ?? '')}" loading="lazy">`;
+      }
+      // Any other image is not loaded; a web image is a link with its alt text.
       const alt = escapeHtml(node.alt || 'image');
       return link(safeHref(node.url), alt);
     }
@@ -167,7 +211,7 @@ function render(node: Node, depth: number): string {
           .map((cell, i) => {
             const a = align[i];
             const attr = a === 'left' || a === 'right' || a === 'center' ? ` align="${a}"` : '';
-            return `<${tag}${attr}>${children(cell, depth + 2)}</${tag}>`;
+            return `<${tag}${attr}>${children(cell, depth + 2, ctx)}</${tag}>`;
           })
           .join('');
       const body = rows.map((r) => `<tr>${cells(r, 'td')}</tr>\n`).join('');
@@ -183,7 +227,7 @@ function render(node: Node, depth: number): string {
       return '';
     default:
       return 'children' in node
-        ? children(node as { children: Node[] }, depth)
+        ? children(node as { children: Node[] }, depth, ctx)
         : escapeHtml(words(node));
   }
 }
@@ -412,19 +456,24 @@ function byBlock(lines: readonly string[]): Stretch[] {
   return out;
 }
 
+/** No photos: every image is its alt text. */
+const NO_PHOTOS: SharePhotos = () => undefined;
+
 /**
  * A note body as the public page's HTML: see the head of this file. A
  * stretch of a shape the grammar is slow on (`tooCostly`) is shown as
  * its plain text, escaped, in a preformatted block of its own; it is
  * never passed through unescaped, and the rest keeps its formatting.
+ * `photos` gives the address of each file of the share the page may
+ * load; without it, none is.
  */
-export function shareBodyHtml(markdown: string): string {
+export function shareBodyHtml(markdown: string, photos: SharePhotos = NO_PHOTOS): string {
   return stretches(markdown)
     .map((s) => {
       const text = s.lines.join('\n');
       if (s.plain) return `<pre class="plain">${escapeHtml(text)}</pre>\n`;
       const tree: Root = parseNote(text);
-      return blocks(tree as { children: Node[] }, 0);
+      return blocks(tree as { children: Node[] }, 0, { source: text, photos });
     })
     .join('');
 }

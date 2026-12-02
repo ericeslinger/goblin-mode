@@ -5,6 +5,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Bucket } from '@google-cloud/storage';
 import sharp from 'sharp';
 import {
+  COPY_METADATA,
   type Cleaner,
   type CopyInfo,
   type CopySweepStore,
@@ -16,9 +17,6 @@ import {
 /** Where share `id`'s objects are, and its copies. */
 const sharePrefix = (id: string) => `shares/${id}/`;
 const copyPrefix = (id: string) => `${sharePrefix(id)}f/`;
-
-/** Object metadata that marks a copy this function wrote. */
-export const COPY_METADATA = { mossgoblinShareCopy: 'true' };
 
 export function shareFilesStore(bucket: Bucket, db: Firestore): ShareFilesStore {
   return {
