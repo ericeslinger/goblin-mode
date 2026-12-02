@@ -1504,6 +1504,25 @@ describe('Noticed (step 8 of #324, 2026-12-02)', () => {
     expect(habits.notice()).toBeNull();
   });
 
+  it('keeps its line when another tab leaves the record unreadable (review of #379)', () => {
+    const { habits, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    const line = habits.notice()?.line;
+    expect(line).toBeTruthy();
+    // Corrupt JSON written over it: passed over.
+    localStorage.setItem(HABIT_NOTICES_KEY, '{not json');
+    window.dispatchEvent(new StorageEvent('storage', { key: HABIT_NOTICES_KEY }));
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe(line);
+    // The whole store cleared in another tab (its key is null): the same.
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe(line);
+  });
+
   it('keeps the line when the server refuses a clear of its day (review of #379)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { habits, db, push } = setup();

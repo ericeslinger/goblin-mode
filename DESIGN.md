@@ -6047,9 +6047,9 @@ leaves on a shelf; a Monday letter), the first was chosen, with a leaf
 on the strip and a kind ending, as the only one about what he just did,
 at the moment he did it, saying nothing on the other days. Keepsakes
 stay on the list for later; the letter is not built. Everything below
-is the build's own and Eric's to overrule. This change is the app; the
-`log_habit` result giving `noticed` follows in its own change, with its
-docs.
+is the build's own and Eric's to overrule. The app came first (#379);
+`log_habit`'s `noticed` followed in its own change (The assistant,
+below, 2026-12-02).
 
 - *The voice.* As the screens already speak: dry, specific, a little
   garden, no exclamation marks, no badges, nothing moving but a short
@@ -6161,6 +6161,39 @@ docs.
 - *Not established.* How a screen reader takes a line added inside a
   status region that already holds the Undo, and whether moving it out
   keeps it from being read again: to check with one.
+- *The assistant (2026-12-02).* `log_habit` gives `noticed`, `{ moment,
+  count, unit, line }`, when a done tick it made (a day that was not
+  done, now done; none for a skip, a clear, or a day already done)
+  lands on a moment, by the same `habitNotice` over the logs it read
+  for the streak, the tick laid over them (`noticeReadBack`,
+  `mcp/habits.ts`). The joined-run baseline, the strict run and every
+  rank are the schema's, not worked out again. Where they do not reach
+  far enough, it reads further back for that habit alone, never before
+  the month it began and to 24 months in all, counting those the
+  streak read (`HABIT_STREAK_MONTHS`); past that, nothing is said, as
+  in the app. Off with Notice runs, and with the module (every tool
+  refuses). The instructions say Claude may tell Eric the line once,
+  in its words or its own, and never make one up.
+  - *Said, and remembered, nowhere.* The server keeps no record of
+    what was said: nothing is stored, so no schema, rule or rules test
+    changed. So no line is avoided as a device avoids its last one
+    (the words may differ from the app's in that rare case), there is
+    no one-a-day budget on the server, and a tick cleared and made
+    again gives `noticed` again. The design left this open; this is
+    the simplest that stays true: `noticed` describes the moment, and
+    the assistant is told it may say it once.
+  - *The app is not touched by it.* The app's line comes only from a
+    tick made on that device (`noticeTick` in `HabitsService.logOn`);
+    the assistant's tick reaches the app as a log heard, which gets
+    the leaf on the strip and no line, and is not written to
+    `goblin.habitNotices`, so it neither spends a device's day nor
+    stops a line the device would show for its own tick.
+  - *Words.* The line is Mossgoblin's own, from `NOTICE_LINES`, with
+    the habit's name, which is Eric's: no page text, so no `fromWeb`.
+  - *Two tabs* (review of #379): a `storage` event whose value cannot
+    be read (corrupt, removed, or a `clear()`) is passed over, as the
+    fresh read before a line passes it over, so a tab keeps its
+    standing line and what it has said.
 
 **Build order (#324).**
 
@@ -6181,8 +6214,8 @@ docs.
 6. Answers. Done 2026-11-22 (Answers, above).
 7. The feelings journal's reminders become habits. Done 2026-11-22
    (The feelings journal's habits, above).
-8. Delight. Done 2026-12-02 in the app (Noticed, above); the
-   assistant's `noticed` follows.
+8. Delight. Done 2026-12-02 (Noticed, above): in the app, then the
+   assistant's `noticed` the same day.
 
 ## Themes (#23, 2026-10-06)
 
@@ -6733,7 +6766,7 @@ it, one backticked tool name per row.
 | `create_habit` | A habit: its name in Eric's words, daily, weekly or monthly (weekly with `timesAWeek`, 2 to 7 days a week on no set day, 2026-11-23, or with `weekday`, one day of the week it is due on, never with `timesAWeek` above 1, 2026-11-25), a time of day in the zone of the device he last used the app on (`timeZone` optional since 2026-11-22, needed only while the app has stored none), a nudge (one push at its time if not logged, never a second; a weekly or monthly habit's on the last day of its period, one with a `weekday` on that day (2026-11-25), one of several days a week on each late day not logged where the days left are no more than those still needed, never two a day; in the quiet hours a time before midnight goes as they begin, one after it as they end; Eric, 2026-11-22); answered with done, one of 2 to 12 choices, one line of text, or a note from a template by id or name (step 6, 2026-11-22); a name an unarchived habit has is refused; Habits only | Habits (#324), steps 3, 4 and 6 |
 | `list_habits` | Each habit (archived ones when asked) with its schedule (and `timesAWeek`, or `weekday` and `nextDue`, the next day it is due, 2026-11-25), time, nudge, kind with its choices or template, whether due today, today's and yesterday's state and what each holds (its answer opened, `answerSealed` when it cannot be, or the entry's `noteId`), a choice habit's `recentAnswers` over seven days, a weekly one's `thisWeek` (done days of its target, 2026-11-23), and its streak, in the zone of the device Eric last used the app on, given as `timeZone` (2026-11-22); Habits only | Habits (#324), steps 3 and 6 |
 | `update_habit` | Renames, reschedules (with `timesAWeek` for a weekly one, removed when made daily or monthly, 2026-11-23; with `weekday`, null clearing it, removed when made daily or monthly or given `timesAWeek` above 1, 2026-11-25), retimes, nudges (as `create_habit`), changes what it is answered with (its logs kept) or archives a habit, by id or name; never deletes; Habits only | Habits (#324), steps 3, 4 and 6 |
-| `log_habit` | Marks a habit done or skipped for today or yesterday in the zone of the device Eric last used the app on (the day the app shows, 2026-11-22), or clears the day, one merged day of its month log as the app writes it; never a day before it began, nor a yesterday in the same week or month (`habitDayLoggable`, 2026-11-21) unless it is for several days a week (2026-11-23); one with a `weekday` only for that day, on it or the day after, any other day refused naming its day (2026-11-25); gives back a weekly one's `thisWeek`, and `weekday` and `nextDue` for one with its own day; with done, a choice habit's choice or a text habit's one line (at most 500, a line break refused, spacing tidied to one line), sealed on the server as the app seals it, or a note habit's entry made with `use_template` (`noteId`); Habits only | Habits (#324), steps 3 and 6 |
+| `log_habit` | Marks a habit done or skipped for today or yesterday in the zone of the device Eric last used the app on (the day the app shows, 2026-11-22), or clears the day, one merged day of its month log as the app writes it; never a day before it began, nor a yesterday in the same week or month (`habitDayLoggable`, 2026-11-21) unless it is for several days a week (2026-11-23); one with a `weekday` only for that day, on it or the day after, any other day refused naming its day (2026-11-25); gives back a weekly one's `thisWeek`, and `weekday` and `nextDue` for one with its own day; with done, a choice habit's choice or a text habit's one line (at most 500, a line break refused, spacing tidied to one line), sealed on the server as the app seals it, or a note habit's entry made with `use_template` (`noteId`); gives `noticed` (moment, count, unit, line) when a done tick it made lands on a round moment, by the app's rule (`habitNotice`), none with Notice runs off, nothing kept of it (2026-12-02); Habits only | Habits (#324), steps 3, 6 and 8 |
 
 Search in the MVP is a scan of the owner's notes in the function
 (hundreds to low thousands of documents). A real index waits until it
@@ -8042,12 +8075,16 @@ until step 3, so no photo is copied or shown yet. In
   files before or after the write, which is every share today. 1 GiB,
   300 s, one share at a time an instance, in us-central1 with the
   other Firestore triggers; not measured.
-- Retried (review of #380, 2026-12-02): a Storage or Firestore error
-  fails the run and `shareWritten` has `retry`, the one trigger here
-  that does, since every step is idempotent and reads the share
-  afresh. An event more than two hours old is dropped, logged, so an
-  error that never clears is not retried for the platform's day. Only
-  a file that cannot be a copy (its bytes no photo, or one the
+- Tried again (2026-12-02): a Storage or Firestore error fails the
+  try, and the sync is tried three times inside the one run, 2 and 8
+  seconds apart, since every step is idempotent and reads the share
+  afresh. A failure that outlasts them fails the run, logged, and the
+  next Update or upload repairs it. For a few hours that day
+  `shareWritten` had the platform's `retry` instead (review of #380):
+  a non-interactive deploy refuses a function with a failure policy
+  unless given `--force`, which this deploy does not pass
+  (scripts/deploy-functions.sh), and that merge's deploy failed.
+  Only a file that cannot be a copy (its bytes no photo, or one the
   library cannot re-encode) is left out without failing.
 - It acts only for a share whose `owner` is `OWNER_UID`, and copies
   only from that owner's own attachments: the record at

@@ -1,6 +1,7 @@
 import {
   HABIT_NAME_MAX,
   addDays,
+  habitNotice,
   isSealed,
   openHabitAnswer,
   sealHabitAnswer,
@@ -738,6 +739,110 @@ describe('log_habit', () => {
     expect(listed.yesterday).toEqual({ date: '2026-11-20', state: 'done', answerSealed: true });
     // A tick with no answer needs no key.
     expect(await t.logHabit({ habit: 'Mood', state: 'done' })).toMatchObject({ changed: true });
+  });
+});
+
+describe('log_habit: noticed (step 8, 2026-12-02)', () => {
+  /** Every document but the activity entries, to see what a call wrote. */
+  const stored = () => [...store.keys()].filter((p) => !p.includes('/activity/')).sort();
+
+  it('gives the app’s line for a seventh day, and none for a sixth', async () => {
+    habitsOn();
+    appHabit('floss', 'Floss');
+    appTicks('floss', '2026-11-15', '2026-11-20');
+    appHabit('walk', 'Walk');
+    appTicks('walk', '2026-11-16', '2026-11-20');
+    const keys = stored();
+    const done = await tools().logHabit({ habit: 'Floss', state: 'done' });
+    const days = new Map<string, { state: 'done' }>();
+    for (let d = '2026-11-15'; d <= '2026-11-21'; d = addDays(d, 1)) days.set(d, { state: 'done' });
+    // The same words the app picks, by the schema's own rule.
+    const want = habitNotice({
+      habitId: 'floss',
+      name: 'Floss',
+      habit: { schedule: 'daily' },
+      after: days,
+      day: '2026-11-21',
+      today: '2026-11-21',
+    });
+    expect(done).toMatchObject({
+      streak: { count: 7 },
+      noticed: {
+        moment: 'milestone',
+        count: 7,
+        unit: 'days',
+        line: (want as { line: string }).line,
+      },
+    });
+    expect(Object.keys((done as { noticed: object }).noticed).sort()).toEqual([
+      'count',
+      'line',
+      'moment',
+      'unit',
+    ]);
+    // Nothing kept of what was said: only the day's log was written.
+    expect(stored()).toEqual(keys);
+    expect(await tools().logHabit({ habit: 'Walk', state: 'done' })).not.toHaveProperty('noticed');
+  });
+
+  it('says it again on a tick made again, and never for a skip, a clear or a day done', async () => {
+    habitsOn();
+    appHabit('floss', 'Floss');
+    appTicks('floss', '2026-11-15', '2026-11-20');
+    const t = tools();
+    expect(await t.logHabit({ habit: 'floss', state: 'skipped' })).not.toHaveProperty('noticed');
+    // Done over the skip: a tick.
+    expect(await t.logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      noticed: { count: 7 },
+    });
+    // Done again, unchanged, or with nothing new: nothing.
+    expect(await t.logHabit({ habit: 'floss', state: 'done' })).not.toHaveProperty('noticed');
+    expect(await t.logHabit({ habit: 'floss', state: 'none' })).not.toHaveProperty('noticed');
+    // Cleared and done again: the server keeps no record, so it says it.
+    expect(await t.logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      noticed: { count: 7 },
+    });
+  });
+
+  it('says nothing with Notice runs off', async () => {
+    habitsOn({ notice: false });
+    appHabit('floss', 'Floss');
+    appTicks('floss', '2026-11-15', '2026-11-20');
+    const done = await tools().logHabit({ habit: 'floss', state: 'done' });
+    expect(done).toMatchObject({ streak: { count: 7 } });
+    expect(done).not.toHaveProperty('noticed');
+  });
+
+  it('reads back for a long run, and says the past count for a yesterday that joins two', async () => {
+    habitsOn();
+    // A hundredth day: Aug 14 to Nov 20 done, the habit begun in June.
+    appHabit('floss', 'Floss', { createdAt: at(Date.parse('2026-06-01T12:00:00Z')) });
+    appTicks('floss', '2026-08-14', '2026-11-20');
+    expect(await tools().logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      streak: { count: 100 },
+      noticed: { moment: 'milestone', count: 100, unit: 'days' },
+    });
+    // Three days, a gap yesterday, then today: filling yesterday makes
+    // eight, past the seven, said plainly.
+    appHabit('walk', 'Walk');
+    appTicks('walk', '2026-11-14', '2026-11-19');
+    appTick('walk', '2026-11-21', 'done');
+    expect(
+      await tools().logHabit({ habit: 'walk', state: 'done', date: '2026-11-20' }),
+    ).toMatchObject({ noticed: { moment: 'past', count: 8 } });
+  });
+
+  it('gives a first-ever line for a new habit, and a fresh start after a long run', async () => {
+    habitsOn();
+    appHabit('tea', 'Tea', { createdAt: at(Date.parse('2026-11-10T20:00:00Z')) });
+    expect(await tools().logHabit({ habit: 'tea', state: 'done' })).toMatchObject({
+      noticed: { moment: 'first', count: 1, line: expect.stringMatching(/^Tea: /) },
+    });
+    appHabit('floss', 'Floss');
+    appTicks('floss', '2026-11-01', '2026-11-11');
+    expect(await tools().logHabit({ habit: 'floss', state: 'done' })).toMatchObject({
+      noticed: { moment: 'fresh', count: 1, line: expect.stringMatching(/11 days/) },
+    });
   });
 });
 

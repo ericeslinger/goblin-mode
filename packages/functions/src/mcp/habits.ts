@@ -1,7 +1,7 @@
 // The assistant's Habits tools (#324 step 3, 2026-11-21; DESIGN.md,
 // Habits): the pure parts, apart from Firestore. Reading a month log
 // leniently, finding a habit by id or name, and reading back as many
-// months as a streak needs, up to a cap. The rules of what is due, a
+// months as a streak or a noticed moment needs, up to a cap. The rules of what is due, a
 // period's state and the streak are the shared ones in
 // `packages/schema/src/habits.ts`; nothing here decides them again.
 import {
@@ -12,7 +12,9 @@ import {
   addDays,
   habitEntries,
   habitMonth,
+  habitNotice,
   habitStreak,
+  type NoticeMoment,
   normalizeName,
   zonedDay,
 } from '@mossgoblin/schema';
@@ -148,5 +150,72 @@ export async function streakReadBack(
     }
     if (!more.length) return { count: streak.count, capped: false };
     read = [...(await options.readMore(more)), ...read];
+  }
+}
+
+/** What log_habit says of a round moment its tick made (step 8). */
+export interface HabitNoticed {
+  moment: NoticeMoment;
+  count: number;
+  unit: string;
+  line: string;
+}
+
+/**
+ * What a done tick of `day` made, if anything (Noticed, step 8 of #324,
+ * 2026-12-02): `habitNotice`, the app's own rule and words, over the
+ * months read (`read`, oldest first) with the tick laid over them, read
+ * further back while it needs more (`needMore`), never before the month
+ * the habit began and to HABIT_STREAK_MONTHS months in all. Undefined
+ * when nothing holds, or when the logs that could be read do not reach
+ * far enough to know: never a guess. The server keeps no record of what
+ * was said, so no line is avoided as the app avoids its last one.
+ */
+export async function noticeReadBack(input: {
+  habitId: string;
+  habit: Pick<Habit, 'name' | 'schedule' | 'times' | 'weekday'>;
+  day: string;
+  before?: 'done' | 'skipped';
+  today: string;
+  weekStart: Weekday;
+  createdOn?: string;
+  read: readonly HabitMonthRead[];
+  readMore: (months: string[]) => Promise<HabitMonthRead[]>;
+  cap?: number;
+}): Promise<HabitNoticed | undefined> {
+  const cap = input.cap ?? HABIT_STREAK_MONTHS;
+  const began = input.createdOn ? habitMonth(input.createdOn) : undefined;
+  let read = [...input.read];
+  for (;;) {
+    const first = read[0]?.month ?? habitMonth(input.today);
+    const all = began !== undefined && began >= first;
+    const after = new Map<string, Pick<HabitEntry, 'state'>>(habitEntries(read));
+    after.set(input.day, { state: 'done' });
+    const notice = habitNotice({
+      habitId: input.habitId,
+      name: input.habit.name,
+      habit: input.habit,
+      after,
+      day: input.day,
+      ...(input.before ? { before: { state: input.before } } : {}),
+      today: input.today,
+      weekStart: input.weekStart,
+      ...(all ? {} : { loadedFrom: `${first}-01` }),
+      ...(input.createdOn !== undefined ? { createdOn: input.createdOn } : {}),
+    });
+    if (!notice) return undefined;
+    if (!('needMore' in notice)) {
+      const { moment, count, unit, line } = notice;
+      return { moment, count, unit, line };
+    }
+    if (read.length >= cap) return undefined;
+    const more: string[] = [];
+    for (let m = first; more.length < Math.min(STREAK_CHUNK, cap - read.length);) {
+      m = previousMonth(m);
+      if (began !== undefined && m < began) break;
+      more.unshift(m);
+    }
+    if (!more.length) return undefined;
+    read = [...(await input.readMore(more)), ...read];
   }
 }

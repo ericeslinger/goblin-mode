@@ -1,10 +1,11 @@
-import { addDays } from '@mossgoblin/schema';
+import { addDays, habitEntries, habitNotice } from '@mossgoblin/schema';
 import { describe, expect, it, vi } from 'vitest';
 import {
   HABIT_STREAK_MONTHS,
   type HabitMonthRead,
   findHabit,
   habitToday,
+  noticeReadBack,
   previousMonth,
   readHabitDays,
   streakReadBack,
@@ -128,5 +129,98 @@ describe('the Habits tools’ pure parts (#324 step 3)', () => {
     expect(streak.count).toBe(days);
     const asked = readMore.mock.calls.flatMap(([m]) => m);
     expect(asked.length + 1).toBe(HABIT_STREAK_MONTHS);
+  });
+
+  describe('noticeReadBack: what a tick of log_habit made (step 8)', () => {
+    const floss = { name: 'Floss', schedule: 'daily' as const };
+    const notice = (
+      logs: Map<string, HabitMonthRead>,
+      read: string[],
+      over: Partial<Parameters<typeof noticeReadBack>[0]> = {},
+    ) => {
+      const readMore = reader(logs);
+      const said = noticeReadBack({
+        habitId: 'floss',
+        habit: floss,
+        day: '2026-11-03',
+        today: '2026-11-03',
+        weekStart: 'Mon',
+        read: first(logs, read),
+        readMore,
+        ...over,
+      });
+      return { said, readMore };
+    };
+
+    it('gives the schema’s own line for a seventh day, and nothing for a sixth', async () => {
+      const logs = doneBetween('2026-10-28', '2026-11-03');
+      const { said, readMore } = notice(logs, ['2026-10', '2026-11']);
+      const want = habitNotice({
+        habitId: 'floss',
+        name: 'Floss',
+        habit: floss,
+        after: habitEntries(first(logs, ['2026-10', '2026-11'])),
+        day: '2026-11-03',
+        today: '2026-11-03',
+      });
+      expect(want).toMatchObject({ moment: 'milestone', count: 7 });
+      expect(await said).toEqual({
+        moment: 'milestone',
+        count: 7,
+        unit: 'days',
+        line: (want as { line: string }).line,
+      });
+      expect(readMore).not.toHaveBeenCalled();
+      const six = doneBetween('2026-10-29', '2026-11-03');
+      expect(await notice(six, ['2026-10', '2026-11']).said).toBeUndefined();
+    });
+
+    it('lays the tick over the months read, and says nothing of a day already done', async () => {
+      // The tick not yet in the logs read: laid over them all the same.
+      const logs = doneBetween('2026-10-28', '2026-11-02');
+      expect(await notice(logs, ['2026-10', '2026-11']).said).toMatchObject({ count: 7 });
+      expect(await notice(logs, ['2026-10', '2026-11'], { before: 'done' }).said).toBeUndefined();
+      // Done over a skip is a tick like any other.
+      expect(await notice(logs, ['2026-10', '2026-11'], { before: 'skipped' }).said).toMatchObject({
+        count: 7,
+      });
+    });
+
+    it('reads back for a run longer than the months read, bounded by the cap', async () => {
+      // A hundredth day, the run starting in July.
+      const logs = doneBetween('2026-07-27', '2026-11-03');
+      const { said, readMore } = notice(logs, ['2026-10', '2026-11']);
+      expect(await said).toMatchObject({ moment: 'milestone', count: 100 });
+      expect(readMore).toHaveBeenCalledTimes(1);
+      // With the cap reached before the run's start: nothing, not a guess.
+      const capped = notice(logs, ['2026-10', '2026-11'], { cap: 3 });
+      expect(await capped.said).toBeUndefined();
+      const asked = capped.readMore.mock.calls.flatMap(([m]) => m);
+      expect(asked).toEqual(['2026-09']);
+    });
+
+    it('never reads before the month the habit began', async () => {
+      // A first done day: said only once the month it began is read.
+      const none = new Map<string, HabitMonthRead>();
+      const { said, readMore } = notice(none, ['2026-10', '2026-11'], {
+        createdOn: '2026-10-12',
+      });
+      expect(await said).toMatchObject({ moment: 'first', count: 1 });
+      expect(readMore).not.toHaveBeenCalled();
+      // Begun before the months read, never logged: no first-ever line,
+      // as the app says none, and nothing read back for it.
+      const old = notice(none, ['2026-10', '2026-11'], { createdOn: '2025-01-05' });
+      expect(await old.said).toBeUndefined();
+      expect(old.readMore).not.toHaveBeenCalled();
+    });
+
+    it('names a long run that ended when a new one starts', async () => {
+      const logs = doneBetween('2026-10-01', '2026-10-11');
+      expect(await notice(logs, ['2026-10', '2026-11']).said).toMatchObject({
+        moment: 'fresh',
+        count: 1,
+        line: expect.stringMatching(/^Floss: .*11 days/),
+      });
+    });
   });
 });

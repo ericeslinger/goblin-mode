@@ -240,6 +240,12 @@ describe('the MCP server', () => {
     expect(tools.find((t) => t.name === 'log_habit')?.description).toMatch(
       /sealed before it is stored/,
     );
+    // Noticed (step 8, 2026-12-02): the line may be passed on, never made up.
+    expect(passage).toMatch(/When log_habit gives noticed/);
+    expect(passage).toMatch(/never make one up when there is none/);
+    expect(tools.find((t) => t.name === 'log_habit')?.description).toMatch(
+      /noticed \(moment, count, unit, line\)/,
+    );
     for (const name of ['create_habit', 'update_habit'])
       expect(tools.find((t) => t.name === name)?.description).not.toMatch(/not sent yet/);
     for (const name of ['create_habit', 'list_habits', 'update_habit', 'log_habit'])
