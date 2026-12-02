@@ -7684,7 +7684,9 @@ from the web:` stay as the note shows them, plain words already; an
 attached image (`attachment:`) is dropped until part 2, and since
 2026-12-02 (#374) an attached file's link is its words: before that a
 PDF's link kept its `attachment:<id>` in the copy, which the page
-showed only as words, so no attachment id reaches a share any more.
+showed only as words, so no image or link carries an attachment id
+into a share any more. (An id Eric typed out as text, in code or raw
+HTML, is his words and stays.)
 Reminders are their own documents, not text in a body, so none is in
 a copy.
 Everything else stays as written, raw HTML included, and the page
@@ -7883,9 +7885,9 @@ each; any other is left out, a photo dropped and a file's link its
 words, and an autolink or a definition naming one is dropped. An
 `f:` address Eric wrote himself is its words (a photo's, its
 caption), as the page already shows it, so it is never taken for a
-file. The app says nothing is shareable yet, so it writes no `files` and its copies
-are as before but for PDF links (above): a share naming a file that
-nothing copies or serves would be a broken link. The page draws an
+file. The app says nothing is shareable yet, so it writes no `files`
+and its copies are as before but for PDF links (above): a share
+naming a file that nothing copies or serves would be a broken link. The page draws an
 `f:<n>` image as its caption and an `f:<n>` link as its words, as it
 does any address it does not link to, until step 3.
 
