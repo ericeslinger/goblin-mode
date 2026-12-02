@@ -5,6 +5,21 @@
 // and its own deviceId, so noteHistory keeps the version it replaced.
 // Every write also records an activity entry in the same commit, shown
 // in the app as What assistants changed.
+//
+// A map (#349, 2026-12-01). This file holds NotesTools, the one public
+// face (server.ts calls its methods): the constructor and `context()`,
+// the note text boundary (readNote, readNotes, queryNotes, writeNote),
+// the infrastructure the context exposes, the notes core (search,
+// list, get, create and update a note; get_context; the modules) and a
+// one-line delegation for every other tool. The tools live by module
+// in mcp/tools/: habits.ts, reminders.ts, kitchen.ts, attachments.ts,
+// reader.ts (with feed-view.ts, its pure views), organize.ts, queue.ts,
+// templates.ts and lines.ts (lines, capture, the checklist). Each is a
+// free function taking a ToolsContext (tools/context.ts), which the
+// class builds from its own private members; helpers several share are
+// in tools/shared.ts. Imports run one way: tools.ts to tools/*.ts, never
+// back at runtime. mcp/note-boundary.spec.ts guards the boundary over
+// this file and every module (DESIGN.md, Note encryption, One boundary).
 import { driveFiles, parseNote } from '@mossgoblin/editor/grammar';
 import {
   Activity,
@@ -13,8 +28,6 @@ import {
   type Touched,
   CONTEXT_ID,
   CONTEXT_MAX,
-  planSlots,
-  type Slot,
   MODULES,
   type ModuleId,
   moduleOn,
@@ -25,18 +38,14 @@ import {
   normalizeName,
   paths,
   resolveLinks,
-  templateParts,
   cleanAgentName,
-  answerItem,
   effectiveMode,
-  modeBrief,
   takesInstructions,
   type Takes,
   formsFound,
   recordForm,
   SEALED_FORMS,
   isShareId,
-  millisOf as millis,
 } from '@mossgoblin/schema';
 import {
   type DocumentReference,
@@ -51,7 +60,6 @@ import { getStorage } from 'firebase-admin/storage';
 import { publicFetch } from '../attachments/import';
 import { type ImportedRecipe, readRecipe } from '../kitchen/recipe-import';
 import { dataKeyFor } from '../note-keys/client';
-import { addLines, setItem } from './lines';
 import {
   type KeyFor,
   NoteCodec,
@@ -81,7 +89,6 @@ import {
   planMeal,
   suggestRecipes,
   updatePantry,
-  useUp,
 } from './tools/kitchen';
 import {
   archiveNote,
@@ -95,8 +102,10 @@ import {
   suggestChanges,
 } from './tools/organize';
 import { finishQueued, listQueue } from './tools/queue';
+import { addLines, answerItem, capture, checkItem, uncheckItem } from './tools/lines';
+import { listTemplates, useTemplate } from './tools/templates';
 import { clipFeedItem, getFeedItem, listFeedItems, searchFeedItems } from './tools/reader';
-import { createReminder, listReminders, reminderView, updateReminder } from './tools/reminders';
+import { createReminder, listReminders, updateReminder } from './tools/reminders';
 import {
   type Data,
   MAX_NAME,
@@ -104,15 +113,13 @@ import {
   iso,
   newId,
   parseTime,
-  plural,
   targetsOf,
   skippedNote,
   titleIn,
   touched,
   touchedNew,
+  takesView,
   trashError,
-  linkable,
-  nameOf,
   named,
   webLabel,
   withSkipped,
@@ -237,22 +244,6 @@ function sealedSummary(doc: NoteSnap) {
   };
 }
 
-/**
- * How a note takes new material (#231), as get_note and use_template
- * show it under `takes`: the mode, set or inherited from its living
- * template, and the preset words with its instructions in `modeBrief`.
- */
-function takesView(takes: Takes | undefined, fromTemplate?: unknown) {
-  if (!takes) return {};
-  return {
-    takes: {
-      ...(takes.mode ? { mode: takes.mode } : {}),
-      modeBrief: modeBrief(takes.mode, takes.instructions),
-      ...(takes.inherited ? { inheritedFrom: String(fromTemplate) } : {}),
-    },
-  };
-}
-
 export class NotesTools {
   constructor(
     private readonly db: Firestore,
@@ -306,6 +297,7 @@ export class NotesTools {
       queryNotes: (q) => this.queryNotes(q),
       writeNote: (w, how, ref, data) => this.writeNote(w, how, ref, data),
       bodyHash: (note, text) => this.bodyHash(note, text),
+      takesOf: (id) => this.takesOf(id),
       names: () => this.names(),
       garden: () => this.garden(),
       touchedFieldsOf: (note, update) => this.touchedFieldsOf(note, update),
@@ -890,121 +882,6 @@ export class NotesTools {
     );
   }
 
-  /** The templates, each with its instructions, mode and schedule (#38). */
-  async listTemplates(_args: object = {}) {
-    const templates = await this.queryNotes(this.notes().where('kind', '==', 'template'));
-    const schedules = await this.reminders().where('template', '!=', '').get();
-    const scheduleOf = (id: string) =>
-      schedules.docs
-        .filter((r) => r.get('template') === id)
-        .map((r) => reminderView(r.id, r.data()));
-    return templates
-      .filter((d) => d.get('archived') !== true && !inTrash(d.known()))
-      .map((d) => {
-        // A sealed template that does not open: its name and text left out, and said.
-        if (d.locked) {
-          return {
-            id: d.id,
-            sealed: SEALED_LEFT_OUT,
-            mode: d.get('templateMode') === 'living' ? 'living' : 'entry',
-            schedule: scheduleOf(d.id),
-          };
-        }
-        const field = d.get('instructions') as string | undefined;
-        const { skeleton, instructions } = templateParts(String(d.get('body') ?? ''), field);
-        return {
-          id: d.id,
-          title: String(d.get('title') ?? ''),
-          mode: d.get('templateMode') === 'living' ? 'living' : 'entry',
-          instructions,
-          // How its living note takes new material (#231), when set.
-          ...(d.get('mode') ? takesView(effectiveMode({ id: d.id, ...d.data() })) : {}),
-          skeleton,
-          schedule: scheduleOf(d.id),
-        };
-      })
-      .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-  }
-
-  /**
-   * The note to work in for a template, with its instructions (#38): a
-   * living template's one note (made the first time), or a new entry
-   * from the skeleton. Notes made here record the template.
-   */
-  async useTemplate(args: { id: string }) {
-    const doc = await this.readNote(args.id);
-    if (
-      !doc.exists ||
-      doc.get('kind') !== 'template' ||
-      doc.get('archived') === true ||
-      inTrash(doc.known())
-    )
-      throw new ToolError(`no template ${args.id}`);
-    const template = doc.data()!;
-    const { skeleton, instructions } = templateParts(
-      String(template['body'] ?? ''),
-      template['instructions'] as string | undefined,
-    );
-    const mode = template['templateMode'] === 'living' ? 'living' : 'entry';
-    const about = { id: doc.id, title: String(template['title'] ?? ''), mode };
-    if (mode === 'living') {
-      const made = await this.queryNotes(this.notes().where('fromTemplate', '==', doc.id));
-      const living = made
-        .filter((d) => d.get('archived') !== true && !inTrash(d.known()))
-        .sort((a, b) => (millis(b.get('updatedAt')) ?? 0) - (millis(a.get('updatedAt')) ?? 0))[0];
-      if (living) {
-        return {
-          template: about,
-          instructions,
-          created: false,
-          note: { id: living.id, title: living.get('title'), body: living.get('body') },
-          ...takesView(
-            effectiveMode({ id: living.id, ...living.data() }, { id: doc.id, ...template }),
-            doc.id,
-          ),
-        };
-      }
-    }
-    if (!skeleton.trim()) throw new ToolError('the template has no text to start a note from');
-    const now = Timestamp.fromMillis(this.now());
-    const data = Note.parse({
-      kind: 'text',
-      body: skeleton,
-      title: firstWordsTitle(skeleton),
-      titleSource: 'words',
-      links: resolveLinks(targetsOf(skeleton), await this.names()),
-      tags: [],
-      // A living note takes new material as its template does (#231),
-      // read through fromTemplate, so a template changed later is followed.
-      fromTemplate: doc.id,
-      archived: false,
-      createdAt: now,
-      updatedAt: now,
-      ...this.by(),
-    });
-    const id = newId();
-    const batch = this.db.batch();
-    // The template's text, opened under its id, sealed again under the
-    // new note's when the template was sealed.
-    const forms = SEALED_FORMS;
-    await this.writeNote(batch, 'set', this.notes().doc(id), data);
-    batch.set(
-      ...this.activity(
-        'use_template',
-        `Started a note from ${titleIn(about.title, doc.forms) || 'a template'}`,
-        [touchedNew(id, data, forms)],
-      ),
-    );
-    await batch.commit();
-    return {
-      template: about,
-      instructions,
-      created: true,
-      note: { id, title: data.title, body: skeleton },
-      ...takesView(effectiveMode({ id, ...data }, { id: doc.id, ...template }), doc.id),
-    };
-  }
-
   /**
    * Changes a note's text in a transaction against its current text, so
    * a write made meanwhile (Eric ticking items) is never replaced (#37).
@@ -1065,211 +942,37 @@ export class NotesTools {
     });
   }
 
-  /**
-   * add_lines as Claude calls it: on a Log note (#231, its own mode or
-   * its living template's) the lines go under a heading for today's
-   * date in `timeZone`, made if missing, newest last, whatever heading
-   * was asked for.
-   */
-  async addLines(args: { id: string; lines: string[]; heading?: string; timeZone?: string }) {
-    const log = (await this.takesOf(args.id))?.mode === 'log';
-    const heading = log ? this.today(args.timeZone) : args.heading;
-    const result = await this.linesUnder(args.id, args.lines, heading);
-    return log ? { ...result, heading } : result;
+  // Templates (#38, #231) and lines, capture and the checklist (#37,
+  // #42, #119, #144): their tools are in tools/templates.ts and
+  // tools/lines.ts (#349 pass 4, fifth slice, 2026-12-01).
+
+  listTemplates(_args: object = {}) {
+    return listTemplates(this.ctx, _args);
   }
 
-  /** Adds lines under `heading`, or at the end, whatever the note's mode. */
-  private async linesUnder(id: string, add: string[], heading?: string) {
-    const lines = add.flatMap((l) => l.split('\n'));
-    if (!lines.some((l) => l.trim())) throw new ToolError('lines must have some text');
-    return this.editBody(id, 'add_lines', (body, title) => ({
-      body: addLines(body, lines, heading),
-      summary: `Added ${plural(lines.length, 'line')} to ${title || 'a note'}${
-        heading ? `, under ${heading.replace(/^#+\s*/, '')}` : ''
-      }`,
-    }));
+  useTemplate(args: Parameters<typeof useTemplate>[1]) {
+    return useTemplate(this.ctx, args);
   }
 
-  /**
-   * The assistant's answer under an item assigned to it (#144 step 4):
-   * the server's, not a tool Claude has. Writes `lines` indented under
-   * the item named by `key` and ticks it when `tick`; the item gone or
-   * ticked meanwhile, nothing changes. Eric's lines stay as written.
-   */
-  async answerItem(args: { id: string; key: string; lines: string[]; tick: boolean }) {
-    return this.editBody(args.id, 'answer_item', (body, title) => {
-      const next = answerItem(body, args.key, args.lines, args.tick);
-      if (!next.changed) return undefined;
-      return {
-        body: next.body,
-        summary: `${args.tick ? 'Answered' : 'Could not answer'} an item in ${title || 'a note'}`,
-      };
-    });
+  addLines(args: Parameters<typeof addLines>[1]) {
+    return addLines(this.ctx, args);
   }
 
-  /**
-   * Files something said in a chat under a project (#42), keeping the
-   * words verbatim. An idea or a question becomes its own note, a
-   * summary line marked as Claude's above the words and the source
-   * below, listed under the project's Ideas or Open questions (#119),
-   * so Eric can reply to it; a decision is a dated line under
-   * Decisions. `remind` adds a reminder linked to the project.
-   */
-  async capture(args: {
-    project: string;
-    kind: 'idea' | 'decision' | 'question';
-    text: string;
-    summary?: string;
-    source?: string;
-    timeZone?: string;
-    remind?: { text: string; dueAt?: string };
-  }) {
-    const text = args.text.trim();
-    if (!text) throw new ToolError('text must not be empty');
-    const index = await this.names();
-    await this.requireModule('projects', 'filing under a project');
-    const projectId = index.get(normalizeName(args.project)) ?? args.project;
-    const snap = await this.readNote(projectId);
-    const known = snap.known();
-    if (
-      !snap.exists ||
-      known?.['conceptType'] !== 'project' ||
-      known['archived'] === true ||
-      inTrash(known)
-    )
-      throw new ToolError(`no project ${args.project}; list_concepts with type project names them`);
-    const project = snap.data()!;
-    const projectTitle = String(project['title'] ?? '');
-    const done: Data = { project: { id: projectId, title: projectTitle } };
-    if (args.kind === 'idea' || args.kind === 'question') {
-      const heading = args.kind === 'idea' ? 'Ideas' : 'Open questions';
-      // Brackets, bars and line breaks would break the [[link]] to it.
-      const summary = args.summary
-        ?.replace(/\[\[|\]\]|[[\]|]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const base =
-        summary ||
-        firstWordsTitle(text)
-          .replace(/[[\]|]/g, '')
-          .trim() ||
-        (args.kind === 'idea' ? 'Idea' : 'Question');
-      let title = base;
-      for (let n = 1; index.has(normalizeName(title)); n++) {
-        title = `${base} (${this.today(args.timeZone)}${n > 1 ? ` ${n}` : ''})`;
-      }
-      const body = [
-        ...(summary ? [`✳ ${this.agent}: ${summary}`, ''] : []),
-        text,
-        '',
-        ...(args.source ? [`From: ${args.source.trim()}`, ''] : []),
-        ...(linkable(projectTitle) ? [`Part of [[${projectTitle}]].`] : []),
-      ].join('\n');
-      const now = Timestamp.fromMillis(this.now());
-      const id = newId();
-      const data = Note.parse({
-        kind: 'text',
-        body,
-        title,
-        titleSource: 'llm',
-        links: resolveLinks(targetsOf(body), index),
-        tags: [],
-        archived: false,
-        createdAt: now,
-        updatedAt: now,
-        ...this.by(),
-      });
-      // The note and its line under the heading land together, or neither
-      // does, so a retry never makes a second copy (review on #97). It
-      // names the project, so it takes a sealed project's form.
-      const names = new Map(index).set(normalizeName(title), id);
-      const forms = SEALED_FORMS;
-      await this.editBody(
-        projectId,
-        'capture',
-        (current, shown) => ({
-          body: addLines(current, [`- [[${title}]]`], heading),
-          summary: `Gardened ${args.kind === 'idea' ? 'an idea' : 'a question'} under ${shown}: ${titleIn(title, forms)}`,
-        }),
-        {
-          names,
-          also: async (tx) => {
-            await this.writeNote(tx, 'set', this.notes().doc(id), data);
-            tx.set(...this.activity('capture', 'Wrote a new note', [touchedNew(id, data, forms)]));
-          },
-        },
-      );
-      done['note'] = { id, title };
-    } else {
-      const [first, ...rest] = text.split('\n');
-      const dated = [`- ${this.today(args.timeZone)}: ${first}`, ...rest.map((l) => `  ${l}`)];
-      // Decisions go under Decisions, whatever the page's mode (#231).
-      await this.linesUnder(projectId, dated, 'Decisions');
-    }
-    if (args.remind) {
-      // Filed already: a reminder that fails is said, not thrown, so a
-      // retry does not file the words twice.
-      try {
-        done['reminder'] = await this.createReminder({
-          text: args.remind.text,
-          dueAt: args.remind.dueAt,
-          timeZone: args.timeZone,
-          noteId: projectId,
-        });
-      } catch (err) {
-        if (!(err instanceof ToolError)) throw err;
-        done['reminderFailed'] = `filed, but the reminder was not made: ${err.message}`;
-      }
-    }
-    return done;
+  /** The assistant's answer under an item assigned to it (agentRun's). */
+  answerItem(args: Parameters<typeof answerItem>[1]) {
+    return answerItem(this.ctx, args);
   }
 
-  /** Today's date, YYYY-MM-DD, in `timeZone` (UTC if none). */
-  private today(timeZone?: string): string {
-    try {
-      return new Intl.DateTimeFormat('en-CA', { timeZone: timeZone ?? 'UTC' }).format(this.now());
-    } catch {
-      throw new ToolError(`unknown time zone ${timeZone}`);
-    }
+  capture(args: Parameters<typeof capture>[1]) {
+    return capture(this.ctx, args);
   }
 
-  async checkItem(args: { id: string; item: string }) {
-    let before = '';
-    const result = await this.setItem(args, true, (body) => (before = body));
-    // A dinner ticked made on a meal plan uses up what is on hand (#131).
-    if (result.changed && result.body !== undefined) {
-      const plan = await this.readNote(args.id);
-      const start = plan.get('periodStart');
-      if (plan.get('kind') === 'mealplan' && typeof start === 'string') {
-        const was = new Set(
-          planSlots(before, start)
-            .filter((s) => s.made)
-            .map((s) => s.line),
-        );
-        const made = planSlots(result.body, start).filter((s) => s.made && !was.has(s.line));
-        const used = await this.useUp(made);
-        return { ...result, ...(used.length ? { usedUp: used } : {}) };
-      }
-    }
-    return result;
+  checkItem(args: Parameters<typeof checkItem>[1]) {
+    return checkItem(this.ctx, args);
   }
 
-  async uncheckItem(args: { id: string; item: string }) {
-    return this.setItem(args, false);
-  }
-
-  private setItem(
-    args: { id: string; item: string },
-    done: boolean,
-    saw: (body: string) => void = () => undefined,
-  ) {
-    return this.editBody(args.id, done ? 'check_item' : 'uncheck_item', (body) => {
-      saw(body);
-      const result = setItem(body, args.item, done);
-      if (typeof result === 'string') throw new ToolError(result);
-      if (!result.changed) return undefined;
-      return { body: result.body, summary: `${done ? 'Ticked' : 'Unticked'} ${result.text}` };
-    });
+  uncheckItem(args: Parameters<typeof uncheckItem>[1]) {
+    return uncheckItem(this.ctx, args);
   }
 
   // Organizing (#34, #35, #41, stages and items) and the send queue
@@ -1399,11 +1102,6 @@ export class NotesTools {
 
   updatePantry(args: Parameters<typeof updatePantry>[1]) {
     return updatePantry(this.ctx, args);
-  }
-
-  /** What dinners just made used, for check_item (#131). */
-  private useUp(made: readonly Slot[]) {
-    return useUp(this.ctx, made);
   }
 
   // Habits (#324; DESIGN.md, Habits) and reminders: their tools are in

@@ -54,6 +54,7 @@ import { SealedAnswerError } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
 import { type Data, inTrash, newId } from './shared';
+import { findTemplate } from './templates';
 
 /** A stored habit that parses (#324), with its id and when it was made. */
 interface StoredHabit {
@@ -439,32 +440,6 @@ async function answerView(
   }
   if (entry?.noteId !== undefined) return { noteId: entry.noteId };
   return {};
-}
-
-/**
- * A template by id or name (#324 step 6), as the tools name things:
- * the id first, else its title, case and spacing aside; one that is
- * archived, in Trash or sealed and not opened is not one to use.
- */
-async function findTemplate(
-  ctx: ToolsContext,
-  ref: string,
-): Promise<{ id: string; title: string }> {
-  const live = (await ctx.queryNotes(ctx.notes().where('kind', '==', 'template'))).filter(
-    (d) => d.get('archived') !== true && !inTrash(d.known()),
-  );
-  const byId = live.find((d) => d.id === ref);
-  if (byId) return { id: byId.id, title: byId.locked ? '' : String(byId.get('title') ?? '') };
-  const key = normalizeName(ref);
-  const named = live.filter(
-    (d) => !d.locked && normalizeName(String(d.get('title') ?? '')) === key,
-  );
-  if (named.length === 1) return { id: named[0].id, title: String(named[0].get('title') ?? '') };
-  if (named.length > 1)
-    throw new ToolError(
-      `${named.length} templates are named ${ref}; give one's id (list_templates)`,
-    );
-  throw new ToolError(`no template ${ref}; list_templates names them`);
 }
 
 /**
