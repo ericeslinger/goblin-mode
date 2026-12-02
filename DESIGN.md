@@ -7450,8 +7450,10 @@ them to `scripts/deploy.sh`:
   exports. The first are the sealing switch's three key checks and
   the migration's callable. (Removed 2026-12-02, #349 pass 2: the
   first deploy that ran it, 2026-11-15, found none of the four left,
-  and every deploy since has passed; a function retired later is
-  deleted by hand, or the deploy stops and names it. Cleanup pass 2,
+  and every deploy since has passed. To retire a function now:
+  delete it by hand (the Firebase console, or
+  `firebase functions:delete <name>`) before the deploy that drops it
+  from the source, or that deploy stops and names it. Cleanup pass 2,
   under Note encryption.)
 
 The deploy fails before building when a required variable is missing
@@ -9557,26 +9559,30 @@ concept since step 3d.
 left to age out on their own schedule, not rewritten (Eric,
 2026-11-12).
 
-**Cleanup pass 2 (#349, 2026-12-02).** What sealing made obsolete.
-The large plain-era code (the runner, the switch and its checks) went
-on 2026-11-15 with the switch. This pass removed only what is dead
-whatever is stored: the deploy's deletion of the four retired
-functions, the clearing of `goblin.sealNotes.<uid>`, `PLAIN_FORMS`,
-and `noteTextHash`'s plain form. Kept on purpose: the server's seal
-of a plain write (Kept from the migration, above), with the plain
-reads and plain hash matching it needs, and `sealNotes` in the
-settings. Nothing forces an app update: there is no handler for a
-ready new version, a tab left open keeps its build, and the
-persistent cache can send a plain write queued offline long after,
-whatever build sends it. Waiting on a production count of what is
-stored plain: put back's lookup of a replaced text under a plain id,
-itemAssigned's of a run under a plain item id (`itemHash`'s plain
-form with it), and the plain reads of suggestions and runs. The rules
-deliberately do not refuse plain note text: the format needed no
-rules change (Format, 2026-11-12), and the rules check no sealed form
-anywhere (Habits, What the rules check, 2026-11-21); refusing it
-would leave an old build's words stuck on its device instead of
-sealed seconds later.
+**Cleanup pass 2 (#349, 2026-12-02).** What sealing made obsolete. The
+large plain-era code (the runner, the switch and its checks) went on
+2026-11-15 with the switch. This pass removed only what is dead whatever
+is stored: the deploy's deletion of the four retired functions, the
+clearing of `goblin.sealNotes.<uid>`, `PLAIN_FORMS`, and
+`noteTextHash`'s plain form. Kept on purpose: the server's seal of a
+plain write (Kept from the migration, above), with the plain reads and
+plain hash matching it needs, and `sealNotes` in the settings. Nothing
+forces an app update: nothing acts on a ready new version by itself
+(only Settings' check for updates and the unknown-route page check,
+activate and reload; review of #372), a tab left open keeps its build,
+and the persistent cache can send a plain write queued offline long
+after, whatever build sends it. The old flag was cleared on every load
+of a build from 2026-11-15 on, once it knew who was signed in or that
+nobody was (review of #373), so only a device that has not opened the
+app since then can still hold it; nothing reads it. Waiting on a
+production count of what is stored plain: put back's lookup of a
+replaced text under a plain id, itemAssigned's of a run under a plain
+item id (`itemHash`'s plain form with it), and the plain reads of
+suggestions and runs. The rules deliberately do not refuse plain note
+text: the format needed no rules change (Format, 2026-11-12), and the
+rules check no sealed form anywhere (Habits, What the rules check,
+2026-11-21); refusing it would leave an old build's words stuck on its
+device instead of sealed seconds later.
 
 ## Delivery
 
