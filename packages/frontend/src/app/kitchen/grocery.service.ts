@@ -122,10 +122,14 @@ export class GroceryService {
     return planStartFor(localDate(this.now()), this.modules.kitchenConfig().weekStart, plans);
   }
 
-  /** The week's list's id, or a fresh one when a note already has it. */
+  /**
+   * The week's list's id, or a fresh one when a note already has it, in
+   * Trash too: the list is a whole write, which would replace the one in
+   * Trash, its words and its stamp with it (2026-12-02, #364).
+   */
   private freshId(start: string): string {
     const id = shoppingListId(start);
-    return this.notes.exists(id) ? this.notes.newId() : id;
+    return this.notes.exists(id) || this.notes.trashed(id) ? this.notes.newId() : id;
   }
 
   /**

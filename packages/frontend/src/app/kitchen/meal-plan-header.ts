@@ -528,10 +528,13 @@ export class MealPlanHeader {
     this.refused.set(changed ? groceryNote(changed) : '');
   }
 
-  /** What is on hand (#131), made the first time. */
+  /**
+   * What is on hand (#131), made the first time. Not made while it is in
+   * Trash (#364): On hand's tab says so then, with Restore.
+   */
   protected openPantry(): void {
     const id = this.notes.ensurePantry();
-    if (id) void this.router.navigate(['/n', id]);
+    void this.router.navigate(id ? ['/n', id] : ['/kitchen/pantry']);
   }
 
   protected makeList(): void {

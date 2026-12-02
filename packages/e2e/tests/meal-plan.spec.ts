@@ -1,6 +1,19 @@
 import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { DEV_NOTE_KEYS_MASTER } from '../../functions/src/note-keys/dev-master.emulator';
+import { deriveNoteKey, masterFromBase64 } from '../../schema/src/note-key';
+import { aadFor, importDataKey, openText } from '../../schema/src/sealed';
 import { connectClaude } from '../src/claude';
-import { editAsText, expect, letItSave, openSettings, signInAs, test } from '../src/fixtures';
+import {
+  FIRESTORE_EMULATOR,
+  editAsText,
+  expect,
+  letItSave,
+  openSettings,
+  signInAs,
+  switchModulesOn,
+  test,
+} from '../src/fixtures';
 import { OWNER } from '../src/personas';
 
 // The meal plan (#129): a week opens as a note with its slots drawn
@@ -353,4 +366,157 @@ test('a note is archived from its back, and restored', async ({ page }) => {
     .toBe(false);
   await page.goto('/browse/archived');
   await expect(page.getByRole('main')).not.toContainText('Glaze notes');
+});
+
+// Kitchen never makes its plan or the pantry again over one in Trash
+// (2026-12-02, #364): it says so where the note would open, with
+// Restore, and the note opens with Eric's words once it is back. The
+// app offers no Delete for these two (#217), so another writer puts
+// them in Trash here, as an older version of the app could have.
+
+/** Puts note `id` in Trash from outside the app, as the server sees any writer. */
+async function trashFromOutside(id: string): Promise<void> {
+  const base = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents`;
+  const res = await fetch(
+    `${base}/users/${OWNER.uid}/notes/${id}?updateMask.fieldPaths=deletedAt`,
+    {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ fields: { deletedAt: { timestampValue: new Date().toISOString() } } }),
+    },
+  );
+  if (!res.ok) throw new Error(`PATCH ${id}: ${res.status} ${await res.text()}`);
+}
+
+/**
+ * Note `id` as the emulator stores it, read as admin: whether it is in
+ * Trash, and its text, opened with the owner's development key.
+ */
+async function stored(id: string): Promise<{ inTrash: boolean; body: string }> {
+  const base = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents`;
+  const res = await fetch(`${base}/users/${OWNER.uid}/notes/${id}`, {
+    headers: { authorization: 'Bearer owner' },
+  });
+  if (!res.ok) throw new Error(`GET ${id}: ${res.status} ${await res.text()}`);
+  const { fields = {} } = (await res.json()) as {
+    fields?: Record<string, { stringValue?: string; timestampValue?: string }>;
+  };
+  const master = masterFromBase64(DEV_NOTE_KEYS_MASTER);
+  if (!master) throw new Error('no development master');
+  const key = importDataKey(await deriveNoteKey(master, OWNER.uid, 1));
+  return {
+    inTrash: fields['deletedAt']?.timestampValue !== undefined,
+    body: openText(key, aadFor(OWNER.uid, id, 'body'), fields['body']?.stringValue ?? ''),
+  };
+}
+
+/** Browse, Trash, holding a row named `title`. */
+async function inTrash(page: Page, title: string): Promise<void> {
+  await page.goto('/browse/trash');
+  await expect(page.getByRole('list', { name: 'Notes' })).toContainText(title, {
+    timeout: 15_000,
+  });
+}
+
+async function noSeriousViolations(page: Page): Promise<void> {
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  const serious = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+}
+
+test('the pantry and a week’s plan in Trash are restored, never made again over', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signInAs(page, OWNER);
+  const call = await connectClaude(page);
+  await switchModulesOn(page, 'Kitchen');
+
+  // The pantry, with a line of Eric's.
+  await page.goto('/kitchen/pantry');
+  await expect(page).toHaveURL(/\/n\/pantry$/, { timeout: 15_000 });
+  const onHand = page.getByRole('region', { name: 'On hand' });
+  await expect(onHand).toContainText('Nothing on hand yet');
+  await onHand.getByRole('textbox', { name: 'New item' }).fill('saffron');
+  await onHand.getByRole('combobox', { name: 'Add to' }).selectOption('Dry goods');
+  await onHand.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(onHand.getByRole('status')).toHaveText('Added saffron to Dry goods.');
+  await letItSave(page);
+  await expect
+    .poll(async () => ((await call('get_pantry', {})) as { items: { item: string }[] }).items, {
+      timeout: 15_000,
+    })
+    .toContainEqual(expect.objectContaining({ item: 'saffron' }));
+
+  await page.goto('/browse');
+  await trashFromOutside('pantry');
+  await inTrash(page, 'On hand');
+
+  // On hand says so, and writes nothing over it.
+  await page.goto('/kitchen/pantry');
+  const said = page.getByRole('status').filter({ hasText: 'in Trash' });
+  await expect(said).toHaveText('The pantry is in Trash.', { timeout: 15_000 });
+  await expect(page).toHaveURL(/\/kitchen\/pantry$/);
+  await noSeriousViolations(page);
+  await letItSave(page);
+  // Still in Trash, his words with it.
+  await inTrash(page, 'On hand');
+  expect(await stored('pantry')).toMatchObject({
+    inTrash: true,
+    body: expect.stringContaining('saffron'),
+  });
+  await expect
+    .poll(
+      () =>
+        call('get_note', { id: 'pantry' }).then(
+          () => 'there',
+          (err: Error) => err.message,
+        ),
+      { timeout: 15_000 },
+    )
+    .toMatch(/in Trash/);
+
+  // Restore, there: it opens with his line.
+  await page.goto('/kitchen/pantry');
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(page).toHaveURL(/\/n\/pantry$/, { timeout: 15_000 });
+  await expect(onHand.getByRole('list', { name: 'Dry goods' })).toContainText('saffron');
+  await letItSave(page);
+  await page.goto('/browse/trash');
+  await expect(page.getByRole('main')).toContainText('Nothing in Trash.', { timeout: 15_000 });
+
+  // The same for a week's plan, a dinner of his in it.
+  await page.goto('/kitchen/2026-10-21');
+  await expect(page).toHaveURL(/\/n\/meals-2026-10-19$/, { timeout: 15_000 });
+  const plan = page.getByRole('region', { name: 'Meal plan' });
+  await plan.getByRole('button', { name: 'Change Mon dinner, Oct 19: nothing planned' }).click();
+  await plan.getByRole('button', { name: 'Delivery' }).click();
+  await expect(
+    plan.getByRole('button', { name: 'Change Mon dinner, Oct 19: delivery' }),
+  ).toBeVisible();
+  await letItSave(page);
+
+  await page.goto('/browse');
+  await trashFromOutside('meals-2026-10-19');
+  await inTrash(page, 'Meals, week of Oct 19');
+  await page.goto('/kitchen/2026-10-21');
+  await expect(said).toHaveText('The plan for the week of Oct 19 is in Trash.', {
+    timeout: 15_000,
+  });
+  await expect(page).toHaveURL(/\/kitchen\/2026-10-21$/);
+  await letItSave(page);
+  await inTrash(page, 'Meals, week of Oct 19');
+  expect(await stored('meals-2026-10-19')).toMatchObject({
+    inTrash: true,
+    body: expect.stringContaining('Mon dinner: delivery'),
+  });
+
+  await page.goto('/kitchen/2026-10-21');
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(page).toHaveURL(/\/n\/meals-2026-10-19$/, { timeout: 15_000 });
+  await expect(
+    plan.getByRole('button', { name: 'Change Mon dinner, Oct 19: delivery' }),
+  ).toBeVisible();
 });

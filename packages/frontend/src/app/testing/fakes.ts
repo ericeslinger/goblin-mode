@@ -110,9 +110,13 @@ export class FakeNotes {
   readonly made = computed(() =>
     madeHistory(this.notes().filter((n) => n.kind === 'mealplan' && !n.archived)),
   );
-  ensurePlan = vi.fn((start: string, _config: KitchenConfig) => planId(start));
+  /** Never made over one in Trash (#364), as NotesService. */
+  ensurePlan = vi.fn((start: string, _config: KitchenConfig) =>
+    this.trashed(planId(start)) ? undefined : planId(start),
+  );
   addRecipeNote = vi.fn((_id: string, _line: string) => undefined);
   ensurePantry = vi.fn(() => {
+    if (this.trashed('pantry')) return undefined;
     this.written.add('pantry');
     return 'pantry';
   });

@@ -1037,6 +1037,32 @@ notes out leaves these out too, a note in Trash answers to no name,
 names one as gone, as for a note not there. The sweep is under
 Server routes.
 
+*Kitchen's own notes in Trash (2026-12-02, #364).* Kitchen made the
+week's plan and the pantry "if this device has not seen it", by a
+whole write to their derived ids (`NotesService.ensurePlan`,
+`ensurePantry`), and a note in Trash counted as not seen. So opening
+Kitchen with either in Trash wrote the empty template over it: Eric's
+words and the Trash stamp were replaced. The same held for the
+"Fish of the week" stub (`recipe-fish-of-the-week`), which, unlike the
+other two, can be deleted from its back. The app offers no Delete for
+the plan or the pantry, but another writer, or an older version of the
+app, can put them there. Now none of the three is written while its id
+is in Trash: `ensurePlan` and `ensurePantry` return nothing, as before
+the notes load, and a plan made while the fish stub is in Trash links
+the name as any name with no note. Meals and On hand say so where the
+note would open ("This week's plan is in Trash.", "The plan for the
+week of Oct 19 is in Trash.", "The pantry is in Trash.") with Restore,
+Trash's own `setDeleted(id, false)` through the cache, so it works
+offline, and the note opens once the snapshot has it back. On hand
+from the week goes to that tab then; a dinner ticked made or Done
+shopping leaves a pantry in Trash as it is. An archived plan or pantry
+is live and opens as it is. A week's grocery list, also a whole write
+to a derived id (`shopping-<week start>`), takes a fresh id while one
+by that id is in Trash, as it already did for one in the list; an old
+week's list can be deleted from its back. Whether Kitchen should also
+offer to start a new plan or pantry over the one in Trash is Eric's
+call, not built.
+
 **Neighborhood map (#32, 2026-10-07).** Map, beside History on a note,
 opens `/map/n/<id>` (a lazy chunk, so capture never pays for it): the
 note in the middle, the notes it links or that link it on an inner

@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
 import { RemindersService } from '../reminders/reminders.service';
@@ -113,6 +113,19 @@ describe('MealPlanHeader (#129)', () => {
     expect(buttonNamed(el, 'On hand')).toBeDefined();
     // Nothing the week cannot draw: no Also in this plan.
     expect(el.querySelector('section.extras')).toBeNull();
+  });
+
+  it('opens On hand, or its tab when the pantry is in Trash (#364)', async () => {
+    const { el, notes } = await render(body);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    buttonNamed(el, 'On hand').click();
+    expect(navigate).toHaveBeenLastCalledWith(['/n', 'pantry']);
+    // In Trash: not made over it; the tab says so, with Restore.
+    notes.written.delete('pantry');
+    notes.trash.set([{ ...noteRecord('pantry', '- 3 lemons'), kind: 'pantry', deletedAt: T }]);
+    buttonNamed(el, 'On hand').click();
+    expect(navigate).toHaveBeenLastCalledWith(['/kitchen/pantry']);
+    expect(notes.written.has('pantry')).toBe(false);
   });
 
   it('shows what the week cannot draw as plain words, with the way to the text', async () => {

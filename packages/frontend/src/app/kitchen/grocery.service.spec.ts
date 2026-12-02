@@ -114,6 +114,26 @@ describe('GroceryService (#130)', () => {
     expect(notes.save.mock.calls.at(-1)![1]).toBe('## Produce\n\n- salt: always\n');
   });
 
+  it('makes the week’s list under a fresh id while one by its id is in Trash (#364)', () => {
+    const { grocery, notes } = setup([template, recipe]);
+    const old = noteRecord('shopping-2026-10-19', 'Shopping list\n\n- [ ] saffron\n');
+    notes.trash.set([{ ...old, fromTemplate: 't1', periodStart: W, deletedAt: 1 }]);
+    const id = grocery.makeList();
+    expect(id).not.toBe('shopping-2026-10-19');
+    expect(notes.create.mock.calls.map(([made]) => made)).toEqual([id]);
+    expect(notes.trashed('shopping-2026-10-19')?.body).toContain('saffron');
+  });
+
+  it('leaves the pantry alone while it is in Trash (#364)', () => {
+    const { grocery, notes } = setup([list, template, recipe]);
+    notes.trash.set([
+      { ...noteRecord('pantry', '## Produce\n\n- salt: always\n'), kind: 'pantry', deletedAt: 1 },
+    ]);
+    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] limes\n')).toEqual([]);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual([]);
+    expect(notes.save).not.toHaveBeenCalled();
+  });
+
   it('starts a new week’s list on the first dinner planned into a newer week (#207)', () => {
     const old: NoteRecord = {
       ...list,
