@@ -173,9 +173,10 @@ test('a share’s recipe deleted while the share waits comes back when imported 
     'Method',
     'Bake until golden.',
   ].join('\n');
-  // The call that hands over the words, cut off this once.
+  // The call that hands over the words, cut off this once. Routed on
+  // the context, which also sees the service worker's requests.
   const callable = /\/importPastedRecipe(\?|$)/;
-  await page.route(callable, (route) => route.abort());
+  await page.context().route(callable, (route) => route.abort());
   await page.goto(
     shareUrl({ text: `${words}\nhttps://refused.invalid/hasselback-potato-gratin` }, 9),
   );
@@ -184,7 +185,7 @@ test('a share’s recipe deleted while the share waits comes back when imported 
   await expect(page.getByText(/Could not reach Mossgoblin to import it/)).toBeVisible({
     timeout: 30_000,
   });
-  await page.unroute(callable);
+  await page.context().unroute(callable);
 
   // The recipe it made, written in, then deleted from its back.
   await page.goto('/browse/recipes');
