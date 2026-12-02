@@ -257,8 +257,8 @@ npm run unused     # files no entry point reaches, exports nothing imports
 ```
 
 `npm run coverage` runs the same unit suites as the gate (vitest's
-schema, editor, functions and worker projects, then `ng test`) with
-v8 coverage, and writes `coverage/summary.txt` and
+schema, editor, functions, worker and scripts projects, then `ng
+test`) with v8 coverage, and writes `coverage/summary.txt` and
 `coverage/summary.json` (git-ignored). It does not count the rules
 tests, the functions' emulator specs or the journeys, which run only
 in `npm run e2e`, so a Firestore adapter, a trigger or an emulator
@@ -270,6 +270,139 @@ lists exports that only specs or their own file use, and `--json`
 prints the lists for a script. An export counts as used when any
 non-test file imports it, even one nothing reaches, so a chain of dead
 files lists only its head: run it again after each deletion.
+
+### What is stored plain
+
+A third report, run against a deployment rather than the code
+(2026-12-02, #349 pass 2): `npm run count:plain` counts what in a
+garden's Firestore is still stored plain, where every writer now seals
+(DESIGN.md, Note encryption, Cleanup pass 2). It prints counts, and
+with `--ids` document paths and field names, never text and never a
+hash. It reads every note (archived and in Trash too), its History
+versions and replaced texts, and the suggestions, runs, activity
+entries and habit logs of every user. No index is needed. It takes one
+read per document: a garden of a few hundred notes is a few thousand
+reads, a minute or two.
+
+The script makes no write call. Every handle it holds is also behind a
+tripwire that throws when a write is called by name (`set`, `update`,
+`delete`, `batch`, `runTransaction`, `settings`, `terminate` and the
+rest); that is a tripwire, not a sandbox. What actually stops a write
+is an account that can only read. Run it as yourself if you like; to
+be sure, run it as a service account that holds only
+`roles/datastore.viewer`. This is optional, and these commands have not
+been tried here:
+
+```sh
+gcloud iam service-accounts create goblin-census --project=<project>
+gcloud projects add-iam-policy-binding <project> \
+  --member=serviceAccount:goblin-census@<project>.iam.gserviceaccount.com \
+  --role=roles/datastore.viewer
+gcloud iam service-accounts add-iam-policy-binding \
+  goblin-census@<project>.iam.gserviceaccount.com --project=<project> \
+  --member=user:<your Google account> --role=roles/iam.serviceAccountTokenCreator
+gcloud auth application-default login \
+  --impersonate-service-account=goblin-census@<project>.iam.gserviceaccount.com
+```
+
+It needs this repository with `npm ci` (Node 22, as Run it locally),
+and `gcloud`, which Run your own already uses. Cloud Shell has both
+Node and `gcloud`. Then:
+
+```sh
+gcloud auth application-default login   # or the read-only login above
+gcloud auth application-default set-quota-project <project>
+npm run count:plain -- --project <project>
+# only if something is plain or not understood: which documents, which fields
+npm run count:plain -- --project <project> --ids
+```
+
+`--uid <uid>` reads one user. `--emulator` reads the local emulator
+(`FIRESTORE_EMULATOR_HOST`, or `127.0.0.1:8080`), with `--project` the
+emulator's project; with `FIRESTORE_EMULATOR_HOST` set and no
+`--emulator` it refuses to run, so a variable left in the shell never
+stands in for the project.
+
+The output is a table, one row per kind of document: how many it
+read; how many hold sealed text (or keyed hashes, or name notes only
+as "Sealed note") and nothing plain; how many hold anything plain; how
+many hold a value of a type it does not expect where text goes and
+nothing plain (not understood); and how many hold no text at all (a
+run with no outcome yet, a habit log of ticks). Under it, for each kind, the fields and
+how many documents hold each plain (`''` counted apart) or not
+understood; for runs, those still under a plain item id, by status.
+Then `Read N documents for M users.`: check that it is about the size
+of the garden before believing the last line. It ends:
+
+- `Nothing stored plain.`, exit 0;
+- `Stored plain: N documents in K kinds.` and/or `Not understood: ...`,
+  exit 1;
+- `Read nothing: ...`, exit 2, when no user or no document was found
+  (a wrong project, a mistyped `--uid`, an empty emulator), or on an
+  error.
+
+What it does not establish. "Sealed" means the stored value has the
+sealed shape (`isSealed`): the census holds no key and opens nothing,
+so it does not show that a sealed value opens, or that it is the
+note's own. A suggestion's outcome counts as labelled only when it is
+exactly one of the wordings its writers use, and an activity entry's
+summary is taken by the notes the entry names (labelled when it names
+them only as "Sealed note", which since the 2026-11-15 migration means
+its summary was written or rewritten with labels; plain when it names
+one in the clear). The summary of an entry that names no note (about
+reminders) is not read, and is counted under "Not checked".
+
+Not read, plain on purpose or holding no note text (DESIGN.md, Note
+encryption, What stays plain and Left plain on purpose; Habits,
+Sealing): reminders and their text; attachments and their extracted
+text; a note's `source.url`; shares (`shares/`, the public copies);
+the Reader's and Podcasts' feeds and items; habits' names, choices,
+schedule and time; tags, kinds, links, dates, archived, project fields
+and every id, a concept's id (`c-<slug>`, made from its name) among
+them; a run's `error` and steps; a suggestion's kind and status;
+devices (a push token), usage counts and the masked provider keys; and
+settings. Settings include Kitchen's configuration, whose `wrote`
+holds the grocery lines a planned dinner put on the list, copied from
+its recipe, and `sections` the ingredient names it learned: plain, as
+settings are, though the recipe they came from is sealed.
+
+To report back, send the whole output of the first command: counts are
+safe to share. The `--ids` output names notes by id, and a concept's
+id spells its name (as an item run's path carries its note's id), so
+it is for your eyes, or this chat, only; the script says so on its
+second line.
+
+Two read-only checks go with it. The server seals a note an
+out-of-date app wrote plain, and logs each seal, and each note it had
+to leave as stored, by note id and reason (`notes/seal-plain.ts`). The
+functions log structured JSON, so the message is in
+`jsonPayload.message`; logs are kept 30 days unless the log bucket
+says otherwise, so this reaches back to 2026-11-15 only until
+mid-December:
+
+```sh
+gcloud logging read \
+  'timestamp>="2026-11-15T00:00:00Z" AND
+   (jsonPayload.message="noteHistory sealed a note written plain" OR
+    jsonPayload.message:"noteHistory left a note written plain as stored")' \
+  --project=<project> --freshness=60d \
+  --format='table(timestamp,jsonPayload.message,jsonPayload.noteId,jsonPayload.reason)'
+```
+
+Nothing listed means no out-of-date app has written a note plain since
+the migration, as far back as the logs reach. A reason of
+`TooLargeToSeal` names a note too large to seal, which stays plain
+until it is split. If the same command finds nothing even for a
+message the functions log often (`jsonPayload.message="feedsRefresh"`,
+the Reader's scheduled refresh), try it with `textPayload` in place of
+`jsonPayload.message`. And the backups, to see whether one made before
+the migration (2026-11-15), which holds plain text, could still be
+restored:
+
+```sh
+gcloud firestore backups list --project=<project> \
+  --format='table(name,snapshotTime,expireTime)'
+```
 
 ## Layout
 

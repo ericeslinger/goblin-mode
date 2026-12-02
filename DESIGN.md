@@ -9584,6 +9584,30 @@ rules check no sealed form anywhere (Habits, What the rules check,
 2026-11-21); refusing it would leave an old build's words stuck on its
 device instead of sealed seconds later.
 
+*The census (2026-12-02, #349 pass 2).* That count is
+`scripts/count-plain.mjs` (README, Checks, What is stored plain). It
+reads every user's notes (archived and in Trash too), their History
+versions and replaced texts, suggestions, runs, activity entries and
+habit logs, and asks one pure classifier,
+`packages/schema/src/plain-census.ts`, how each field holding note
+text, or a hash or label of it, is stored, by the schema's own tests
+(`SEALED_FIELDS`, `SEALED_RECORD_FIELDS`, `isSealed`, `isKeyedHash`);
+"sealed" is that shape, since it holds no key. Unknown is never taken
+as fine (review of #376): any other stored string counts as plain, a
+value of an unexpected type as not understood, and a run that read
+nothing exits 2 rather than saying nothing is plain. It makes no write
+call: it lists documents and pages through one collection at a time in
+document id order, needing no index, and a write called by name on any
+handle it holds throws (a tripwire, not a sandbox; an account that can
+only read is what stops a write). It prints counts, and with `--ids`
+paths and field names, never text or a hash. Eric decided on
+2026-12-02 to remove the server's seal of a plain write (Kept from the
+migration, above), in his words "no, no open tabs", asked whether a
+tab left open could still run a build from before #276. The removal
+waits on this count in production and on the functions logs showing
+no such seal since 2026-11-15 (README, Checks), as the plain-id
+lookups and plain record reads above do.
+
 ## Delivery
 
 Per the playbook: `npm run gate` before each commit, `npm run e2e`
