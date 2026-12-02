@@ -1,6 +1,12 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { type HabitAnswer, type HabitSchedule, type Weekday } from '@mossgoblin/schema';
+import {
+  type HabitAnswer,
+  type HabitSchedule,
+  type Weekday,
+  habitRunUnit,
+} from '@mossgoblin/schema';
+import { Icon } from '../home/icon';
 import { ModulesService } from '../modules/modules.service';
 import { PushService } from '../push/push.service';
 import { HabitAnswerFields } from './habit-answer-fields';
@@ -15,6 +21,7 @@ import {
   dayState,
   habitWhen,
   latelyLine,
+  leafWords,
   nudgeHint,
   periodLine,
   streakLine,
@@ -48,10 +55,16 @@ import {
  * entry from its template, and its row links to the entry. A choice
  * habit has a line of its last seven days' answers ("Lately: today
  * calm · Sat tired"), and every strip day's words carry its answer.
+ *
+ * Noticed (step 8 of #324, 2026-12-02): a done day whose run was exactly
+ * a milestone has a small leaf at its ring's corner, still, hidden from a
+ * reader, its words joined to the day's ("Wed 2 Dec: done, 7 days
+ * running"); and with no streak running, the line names the run that
+ * ended last ("Last run: 11 days, to Fri 27 Nov").
  */
 @Component({
   selector: 'app-habit-card',
-  imports: [HabitAnswerFields, HabitAsk, RouterLink],
+  imports: [HabitAnswerFields, HabitAsk, Icon, RouterLink],
   template: `
     @let h = habit();
     <div class="head">
@@ -84,6 +97,9 @@ import {
         <li [class]="d.state" [title]="d.label">
           <span class="initial" aria-hidden="true">{{ d.initial }}</span>
           <span class="mark" aria-hidden="true">{{ d.mark }}</span>
+          @if (d.milestone) {
+            <app-icon class="milestone" name="leaf" [size]="12" />
+          }
           <span class="visually-hidden">{{ d.label }}</span>
         </li>
       }
@@ -246,10 +262,28 @@ import {
       list-style: none;
     }
     .strip li {
+      position: relative;
       display: grid;
       justify-items: center;
       gap: 2px;
       width: 30px;
+    }
+    /* Noticed's leaf (step 8 of #324): at the ring's lower right, on the
+       page's own ground so it reads over the ring; still, and faded in
+       over var(--motion), which is 0 under reduced motion. */
+    .milestone {
+      position: absolute;
+      right: -4px;
+      bottom: -3px;
+      padding: 1px;
+      border-radius: 50%;
+      background: var(--bg);
+      transition: opacity var(--motion);
+    }
+    @starting-style {
+      .milestone {
+        opacity: 0;
+      }
     }
     .initial {
       font-size: 12px;
@@ -479,7 +513,16 @@ export class HabitCard {
     const h = this.habit();
     return [
       habitWhen(h, this.modules.habitsConfig(), 'screen'),
-      ...(h.streak ? [streakLine(h.schedule, h.streak.count, h.streak.complete)] : []),
+      ...(h.streak
+        ? [
+            streakLine(
+              h.schedule,
+              h.streak.count,
+              h.streak.complete,
+              h.lastRun && { ...h.lastRun, unit: habitRunUnit(h, h.lastRun.count) },
+            ),
+          ]
+        : []),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -490,7 +533,8 @@ export class HabitCard {
     return h.strip.map((d) => {
       const { mark, words } = dayState(d.state, h.schedule);
       const answer = answerWords(d.answer);
-      const said = answer ? `${words}, ${answer}` : words;
+      const leaf = d.milestone ? leafWords(d.milestone, habitRunUnit(h, d.milestone)) : '';
+      const said = [words, leaf, answer].filter(Boolean).join(', ');
       return { ...d, mark, initial: dayInitial(d.day), label: `${dayName(d.day)}: ${said}` };
     });
   });

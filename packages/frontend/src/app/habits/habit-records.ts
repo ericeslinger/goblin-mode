@@ -146,14 +146,56 @@ export interface PlacedHabit extends HabitRecord {
    * week neither met nor skipped.
    */
   yesterdayOpen: boolean;
-  /** The seven days ending today, each with its answer, if any. */
-  strip: { day: string; state: HabitDayState; answer?: HabitShownAnswer }[];
+  /**
+   * The seven days ending today, each with its answer, if any; and, on a
+   * done day whose run was exactly a milestone (Noticed, step 8 of #324,
+   * 2026-12-02), that run, for the strip's leaf.
+   */
+  strip: { day: string; state: HabitDayState; answer?: HabitShownAnswer; milestone?: number }[];
   /** Today's answer, if any (step 6 of #324). */
   todayAnswer?: HabitShownAnswer;
   /** Yesterday's answer, if any. */
   yesterdayAnswer?: HabitShownAnswer;
   /** The streak, once the months it needs are read; undefined until then. */
   streak?: HabitStreak;
+  /**
+   * While the streak is 0, the run that ended last, when it is wholly in
+   * the logs read (step 8 of #324): its length and the day it ended.
+   */
+  lastRun?: { count: number; end: string };
+}
+
+/** Noticed's line as a screen shows it (step 8 of #324, 2026-12-02). */
+export interface HabitNoticeShown {
+  habit: string;
+  /** The day the tick was for. */
+  day: string;
+  name: string;
+  /** "Metamucil: seven days running." */
+  line: string;
+}
+
+/**
+ * What Noticed said on this device for one gardener (HABIT_NOTICES_KEY):
+ * the day the record is for; the moments said that day, by key; the last
+ * line shown per habit, by line id, kept across days so a habit never
+ * gets the same line twice in a row here; and the line shown that day,
+ * if one was, standing until put away (`away`). Undo takes it back and
+ * restores `prevLast`.
+ */
+export interface NoticeRecord {
+  day: string;
+  said: string[];
+  last: Record<string, string>;
+  shown?: {
+    habit: string;
+    day: string;
+    on: string;
+    key: string;
+    line: string;
+    prevLast?: string;
+    away?: boolean;
+  };
 }
 
 /** What was just logged, offered back as Undo. */
@@ -165,6 +207,11 @@ export interface HabitUndoable {
   before?: RawEntry;
   /** Its answer, if it was held on this device for the key then. */
   heldBefore?: HeldAnswer;
+  /**
+   * A tick that made the day done (Noticed, step 8 of #324): its Undo
+   * takes back the line it made. Not on a clear's or a skip's Undo.
+   */
+  ticked?: true;
 }
 
 /**

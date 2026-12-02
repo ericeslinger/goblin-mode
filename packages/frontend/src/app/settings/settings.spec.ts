@@ -351,6 +351,24 @@ describe('Settings', () => {
     expect(select.value).toBe('Sun');
   });
 
+  it('switches Notice runs, on unless switched off (step 8 of #324, 2026-12-02)', async () => {
+    const auth = new FakeAuthService();
+    auth.signInAs('eric@example.com');
+    const modules = new FakeModules();
+    modules.set('habits', true);
+    const el = await render(auth, 'modules', fakePush(), new FakeNotes(), modules);
+    const section = el.querySelector('#habits')!.nextElementSibling!;
+    const notice = [...section.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find(
+      (i) => i.closest('label')?.textContent?.trim() === 'Notice runs',
+    )!;
+    expect(notice.checked).toBe(true);
+    notice.checked = false;
+    notice.dispatchEvent(new Event('change'));
+    expect(modules.configureHabits).toHaveBeenCalledWith({ notice: false });
+    TestBed.tick();
+    expect(notice.checked).toBe(false);
+  });
+
   it('holds Add a feelings journal until the stored modules are read (2026-11-22)', async () => {
     const auth = new FakeAuthService();
     auth.signInAs('eric@example.com');

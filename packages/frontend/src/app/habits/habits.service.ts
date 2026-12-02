@@ -29,9 +29,13 @@ import {
   habitDue,
   habitEntries,
   habitLogId,
+  habitLastRun,
   habitLogMonths,
+  habitMilestoneOn,
   habitMonth,
   habitNextDueDay,
+  habitNotice,
+  habitNoticeOn,
   habitPeriodCount,
   habitPeriodState,
   habitSettledOn,
@@ -61,9 +65,11 @@ import {
   type HabitRecord,
   type HabitRefusal,
   type HabitShownAnswer,
+  type HabitNoticeShown,
   type HabitUndoable,
   type HeldAnswer,
   type NewHabit,
+  type NoticeRecord,
   type PlacedHabit,
   type RawEntry,
   type Waiting,
@@ -79,6 +85,7 @@ import {
 export {
   type HabitAnswerGiven,
   type HabitLostAnswer,
+  type HabitNoticeShown,
   type HabitRecord,
   type HabitRefusal,
   type HabitShownAnswer,
@@ -94,6 +101,19 @@ export {
 export const HELD_ANSWERS_KEY = 'goblin.heldHabitAnswers';
 /** Where a line of text being typed for a habit is kept, until it is saved. */
 export const ANSWER_DRAFTS_KEY = 'goblin.habitAnswerDrafts';
+/**
+ * What Noticed (step 8 of #324, 2026-12-02) said on this device, by uid:
+ * the day, the moments said that day, the last line shown per habit, and
+ * the line standing. A convenience: cleared, a moment can be said once
+ * more here, and nothing of it is stored in Firestore.
+ */
+export const HABIT_NOTICES_KEY = 'goblin.habitNotices';
+/**
+ * How many months further back Noticed reads for one habit while its
+ * Undo stands, for a run longer than the strip's months: two years, as
+ * the assistant's tools read a streak back.
+ */
+const NOTICE_READ_BACK_MONTHS = 24;
 
 /**
  * What is kept under `key` that has a uid, each entry without one
@@ -184,6 +204,20 @@ export class HabitsService {
   private readonly opened = new Map<string, string | null>();
   private openedWith?: DataKey;
 
+  /** What Noticed said on this device, by uid, as kept in HABIT_NOTICES_KEY. */
+  private readonly noticeRecords = signal<Record<string, NoticeRecord>>(readNotices(this.store));
+  /**
+   * A tick made here whose line waits for its habit's months to be
+   * heard, or read further back (step 8 of #324): only while its Undo
+   * stands.
+   */
+  private readonly pendingNotice = signal<{
+    uid: string;
+    habit: string;
+    day: string;
+    before?: 'done' | 'skipped';
+  } | null>(null);
+
   /** Every habit, archived ones too, by name. */
   readonly habits = signal<HabitRecord[]>([]);
   /** Whether the habits have been heard from the cache or the server. */
@@ -210,6 +244,26 @@ export class HabitsService {
   private undoTimer?: ReturnType<typeof setTimeout>;
 
   private readonly weekStart = computed(() => this.modules.habitsConfig().weekStart);
+  /** Noticed is on (step 8 of #324, 2026-12-02): the module and its switch. */
+  private readonly noticing = computed(
+    () => this.modules.habits() && habitNoticeOn(this.modules.habitsConfig()),
+  );
+
+  /**
+   * The line a tick on this device made today (step 8 of #324,
+   * 2026-12-02), while it stands: not put away, its day's entry still
+   * done, its habit not archived. Right Now shows it until the day ends.
+   */
+  readonly notice = computed<HabitNoticeShown | null>(() => {
+    const uid = this.auth.user()?.uid;
+    if (!uid || !this.noticing()) return null;
+    const shown = this.noticeRecords()[uid]?.shown;
+    if (!shown || shown.away || shown.on !== this.today()) return null;
+    if (this.entry(shown.habit, shown.day)?.state !== 'done') return null;
+    const h = this.habits().find((x) => x.id === shown.habit);
+    if (!h || h.archived) return null;
+    return { habit: h.id, day: shown.day, name: h.name, line: shown.line };
+  });
 
   /**
    * Of the months each habit needs, the newest run of them heard, oldest
@@ -285,32 +339,12 @@ export class HabitsService {
     const logs = this.logs();
     const months = this.months();
     const heard = this.heard();
+    const noticing = this.noticing();
     return this.habits()
       .map((h) => {
-        const ids = (months.get(h.id) ?? []).map((m) => habitLogId(h.id, m));
-        const entries = habitEntries(
-          ids
-            .filter((id) => id in logs)
-            .map((id) => ({
-              month: id.slice(-7),
-              days: logs[id] as unknown as Record<string, HabitEntry>,
-            })),
-        );
-        // The streak is counted on the newest months heard, so while a
-        // further month is read back it stays as it was, `complete:
-        // false` ("at least"); unknown only while the months the strip
-        // needs are not all heard (review of #328, 2026-11-21).
-        const run = heard.get(h.id)?.months ?? [];
-        const base = habitLogMonths(h.schedule, today, weekStart).length;
-        const read = run.length >= base;
-        const createdOn = h.createdAt === undefined ? undefined : zonedDay(h.createdAt, this.tz);
+        const { entries, read, createdOn, loadedFrom } = this.history(h, months, logs, heard);
         // The one test of a loggable day, the assistant's too (review of #329).
         const yesterdayLoggable = habitDayLoggable(h, yesterday, today, { weekStart, createdOn });
-        const firstMonth = run[0];
-        const loadedFrom =
-          firstMonth && !(createdOn && habitMonth(createdOn) >= firstMonth)
-            ? `${firstMonth}-01`
-            : undefined;
         const settledOn = habitSettledOn(h, entries, today, weekStart);
         const answerOn = (day: string) => this.shownAnswer(h.id, day, entries.get(day));
         const todayAnswer = answerOn(today);
@@ -319,6 +353,14 @@ export class HabitsService {
         const state = habitPeriodState(h, entries, today, weekStart);
         const todayState = entries.get(today)?.state;
         const nextDue = habitNextDueDay(h, today);
+        const streak = read ? habitStreak(h, entries, today, { weekStart, loadedFrom }) : undefined;
+        // "Last run" in place of "No streak yet" (step 8 of #324), only
+        // when the run that ended is wholly in the logs read.
+        const ended =
+          noticing && streak?.count === 0
+            ? habitLastRun(h, entries, today, { weekStart, loadedFrom })
+            : undefined;
+        const lastRun = ended && 'count' in ended ? ended : undefined;
         return {
           ...h,
           due,
@@ -338,11 +380,24 @@ export class HabitsService {
             habitPeriodState(h, entries, yesterday, weekStart) === 'none',
           strip: habitStrip(h, entries, today, { weekStart, createdOn }).map((d) => {
             const answer = answerOn(d.day);
-            return answer ? { ...d, answer } : d;
+            // Noticed's leaf (step 8 of #324): the day a run was exactly
+            // a milestone, derived, so every device shows it.
+            const milestone =
+              noticing && d.state === 'done'
+                ? habitMilestoneOn(h, entries, d.day, { weekStart, loadedFrom })
+                : undefined;
+            return answer || milestone !== undefined
+              ? {
+                  ...d,
+                  ...(answer ? { answer } : {}),
+                  ...(milestone !== undefined ? { milestone } : {}),
+                }
+              : d;
           }),
           ...(todayAnswer ? { todayAnswer } : {}),
           ...(yesterdayAnswer ? { yesterdayAnswer } : {}),
-          ...(read ? { streak: habitStreak(h, entries, today, { weekStart, loadedFrom }) } : {}),
+          ...(streak ? { streak } : {}),
+          ...(lastRun ? { lastRun } : {}),
         };
       })
       .sort(
@@ -395,6 +450,15 @@ export class HabitsService {
         }),
       );
     });
+    // A tick's line waiting on its habit's months (step 8 of #324):
+    // tried again as they are heard, and let go with its Undo.
+    effect(() => {
+      if (!this.pendingNotice()) return;
+      this.logs();
+      this.undoable();
+      this.habits();
+      untracked(() => this.tryNotice());
+    });
     // Answers held for the note key, written sealed once it is here
     // and the entry they belong to has been heard (step 6 of #324).
     effect(() => {
@@ -428,13 +492,70 @@ export class HabitsService {
     };
     doc.addEventListener('visibilitychange', back);
     doc.defaultView?.addEventListener('pageshow', back);
+    // Another tab said a line or put one away (review of #379): this one
+    // shows the same.
+    const notices = (e: StorageEvent) => {
+      if (e.key === HABIT_NOTICES_KEY || e.key === null) {
+        this.noticeRecords.set(readNotices(this.store));
+      }
+    };
+    doc.defaultView?.addEventListener('storage', notices);
     inject(DestroyRef).onDestroy(() => {
       doc.removeEventListener('visibilitychange', back);
       doc.defaultView?.removeEventListener('pageshow', back);
+      doc.defaultView?.removeEventListener('storage', notices);
       this.follow(undefined);
       clearInterval(tick);
       clearTimeout(this.undoTimer);
     });
+  }
+
+  /**
+   * A habit's check-ins as heard, from the months it needs: whether the
+   * months the strip needs are all heard (`read`), whether every month
+   * asked for is (`all`), the day it began in the device's zone, and the
+   * first day the logs read cover, none when they reach its month.
+   */
+  private history(
+    h: HabitRecord,
+    months = this.months(),
+    logs = this.logs(),
+    heard = this.heard(),
+  ): {
+    entries: Map<string, HabitEntry>;
+    read: boolean;
+    all: boolean;
+    createdOn?: string;
+    loadedFrom?: string;
+  } {
+    const ids = (months.get(h.id) ?? []).map((m) => habitLogId(h.id, m));
+    const entries = habitEntries(
+      ids
+        .filter((id) => id in logs)
+        .map((id) => ({
+          month: id.slice(-7),
+          days: logs[id] as unknown as Record<string, HabitEntry>,
+        })),
+    );
+    // The streak is counted on the newest months heard, so while a
+    // further month is read back it stays as it was, `complete:
+    // false` ("at least"); unknown only while the months the strip
+    // needs are not all heard (review of #328, 2026-11-21).
+    const run = heard.get(h.id)?.months ?? [];
+    const base = habitLogMonths(h.schedule, this.today(), this.weekStart()).length;
+    const createdOn = h.createdAt === undefined ? undefined : zonedDay(h.createdAt, this.tz);
+    const firstMonth = run[0];
+    const loadedFrom =
+      firstMonth && !(createdOn && habitMonth(createdOn) >= firstMonth)
+        ? `${firstMonth}-01`
+        : undefined;
+    return {
+      entries,
+      read: run.length >= base,
+      all: !!heard.get(h.id)?.all,
+      ...(createdOn !== undefined ? { createdOn } : {}),
+      ...(loadedFrom !== undefined ? { loadedFrom } : {}),
+    };
   }
 
   /**
@@ -700,6 +821,162 @@ export class HabitsService {
       message: `${habit.name}: ${what}${when}${note ? ' · Undo keeps the entry' : ''}`,
       before,
       ...(heldBefore ? { heldBefore } : {}),
+      ...(state === 'done' && before?.state !== 'done' ? { ticked: true as const } : {}),
+    });
+    // After the write, never before it, and never waited on.
+    this.noticeTick(habit.id, day, state, before?.state);
+  }
+
+  /**
+   * Noticed (step 8 of #324, Eric 2026-12-02, "surprise me"): a done
+   * tick made on this device is looked at, from the entries already
+   * heard with the tick laid over them, right after its write was made
+   * (offline as online). A line is shown at most once a day on this
+   * device, and a moment once; a later tick that day that makes one gets
+   * its leaf only. Never for a skip, a clear, or a day logged elsewhere.
+   */
+  private noticeTick(
+    habit: string,
+    day: string,
+    state: 'done' | 'skipped',
+    before: 'done' | 'skipped' | undefined,
+  ): void {
+    this.endPending();
+    const uid = this.auth.user()?.uid;
+    if (state !== 'done' || before === 'done' || !uid || !this.noticing()) return;
+    this.pendingNotice.set({ uid, habit, day, ...(before ? { before } : {}) });
+    this.tryNotice();
+  }
+
+  /**
+   * The waiting tick's line, if it can be said now: once its habit's
+   * months are heard, and with a run longer than them, once the months
+   * before are (one more at a time, to NOTICE_READ_BACK_MONTHS, for that
+   * habit alone). Let go when its Undo goes, or it is said.
+   */
+  private tryNotice(): void {
+    const p = this.pendingNotice();
+    if (!p) return;
+    const u = this.undoable();
+    const h = this.habits().find((x) => x.id === p.habit);
+    if (this.auth.user()?.uid !== p.uid || u?.habit !== p.habit || u.day !== p.day || !h) {
+      return this.endPending();
+    }
+    const { entries, read, all, createdOn, loadedFrom } = this.history(h);
+    if (!read) return;
+    const after = new Map<string, { state: 'done' | 'skipped' }>(entries);
+    after.set(p.day, { state: 'done' });
+    const record = this.noticeRecord(p.uid);
+    const notice = habitNotice({
+      habitId: h.id,
+      name: h.name,
+      habit: h,
+      after,
+      day: p.day,
+      ...(p.before ? { before: { state: p.before } } : {}),
+      today: this.today(),
+      weekStart: this.weekStart(),
+      ...(loadedFrom !== undefined ? { loadedFrom } : {}),
+      ...(createdOn !== undefined ? { createdOn } : {}),
+      ...(record.last[h.id] ? { avoidLineId: record.last[h.id] } : {}),
+    });
+    if (notice && 'needMore' in notice) {
+      const more = this.extra()[h.id] ?? 0;
+      if (!all) return;
+      if (more >= NOTICE_READ_BACK_MONTHS) return this.endPending();
+      this.extra.update((e) => ({ ...e, [h.id]: more + 1 }));
+      return;
+    }
+    this.endPending();
+    if (!notice) return;
+    // Said already here, or a line already shown today: the leaf only.
+    if (record.said.includes(notice.key) || record.shown) return;
+    const prevLast = record.last[h.id];
+    this.setNoticeRecord(p.uid, {
+      day: record.day,
+      said: [...record.said, notice.key],
+      last: { ...record.last, [h.id]: notice.lineId },
+      shown: {
+        habit: h.id,
+        day: p.day,
+        on: record.day,
+        key: notice.key,
+        line: notice.line,
+        ...(prevLast ? { prevLast } : {}),
+      },
+    });
+  }
+
+  /** Lets the waiting tick go, and the months read back for it alone. */
+  private endPending(): void {
+    const p = this.pendingNotice();
+    if (!p) return;
+    this.pendingNotice.set(null);
+    if (this.streakViewers() === 0 && this.extra()[p.habit] !== undefined) {
+      this.extra.update(({ [p.habit]: _gone, ...rest }) => rest);
+    }
+  }
+
+  /**
+   * This device's record for `uid`, as of today: a new day starts a new
+   * budget and forgets what was said, keeping the last line per habit.
+   */
+  private noticeRecord(uid: string): NoticeRecord {
+    const today = this.today();
+    // Read afresh (review of #379): another tab may have said a line, or
+    // put one away, since this one last looked.
+    const kept = this.freshNotices()[uid];
+    if (kept?.day === today) return kept;
+    return { day: today, said: [], last: kept?.last ?? {} };
+  }
+
+  /**
+   * What is kept, read afresh from storage, so two tabs share one record
+   * and one line a day; what this tab holds when storage cannot be read.
+   */
+  private freshNotices(): Record<string, NoticeRecord> {
+    const stored =
+      this.store.get(HABIT_NOTICES_KEY) === undefined ? undefined : readNotices(this.store);
+    const all = stored ?? this.noticeRecords();
+    if (stored) this.noticeRecords.set(stored);
+    return all;
+  }
+
+  /** Writes `uid`'s record over a fresh read, leaving every other as stored. */
+  private setNoticeRecord(uid: string, record: NoticeRecord): void {
+    const all = { ...this.freshNotices(), [uid]: record };
+    this.noticeRecords.set(all);
+    this.store.set(HABIT_NOTICES_KEY, all);
+  }
+
+  /** Puts the standing line away for the day; it stays said (step 8 of #324). */
+  putNoticeAway(): void {
+    const uid = this.auth.user()?.uid;
+    if (!uid) return;
+    const record = this.noticeRecord(uid);
+    if (!record.shown) return;
+    this.setNoticeRecord(uid, { ...record, shown: { ...record.shown, away: true } });
+  }
+
+  /**
+   * A tick taken back (Undo, or refused by the server): its line goes,
+   * and is forgotten, so ticking again says it again.
+   */
+  private forgetNotice(habit: string, day: string): void {
+    const p = this.pendingNotice();
+    if (p?.habit === habit && p.day === day) this.endPending();
+    const uid = this.auth.user()?.uid;
+    if (!uid) return;
+    const record = this.noticeRecord(uid);
+    const shown = record.shown;
+    if (!shown || shown.habit !== habit || shown.day !== day) return;
+    const last = { ...record.last };
+    if (shown.prevLast) last[habit] = shown.prevLast;
+    else delete last[habit];
+    this.setNoticeRecord(uid, {
+      day: record.day,
+      said: record.said.filter((k) => k !== shown.key),
+      last,
     });
   }
 
@@ -915,6 +1192,9 @@ export class HabitsService {
     clearTimeout(this.undoTimer);
     this.noting.delete(`${last.habit}_${last.day}`);
     this.unhold(last.habit, last.day);
+    // Only a tick's Undo takes its line back (review of #379): the Undo
+    // of a clear or a skip puts the day back done, and its line with it.
+    if (last.ticked) this.forgetNotice(last.habit, last.day);
     // An answer that was waiting for the key waits again, on its tick.
     if (last.heldBefore) this.hold(last.heldBefore);
     if (!last.before) {
@@ -1037,6 +1317,11 @@ export class HabitsService {
           ...list.filter((r) => r.about.key !== key),
           { about: w.about, write: w },
         ]);
+        // A refused tick to done takes its line back; a refused clear or
+        // skip leaves the day done, and its line standing.
+        if (w.about.kind === 'log' && w.about.day !== undefined && wroteDone(w, w.about.day)) {
+          this.forgetNotice(w.about.habit, w.about.day);
+        }
         const last = this.undoable();
         if (w.about.kind === 'log' && last?.habit === w.about.habit && last.day === w.about.day) {
           this.undoable.set(null);
@@ -1061,6 +1346,7 @@ export class HabitsService {
     this.undoable.set(null);
     this.refused.set([]);
     this.lost.set([]);
+    this.pendingNotice.set(null);
     this.noting.clear();
     if (!uid) return;
     this.stopHabits = this.db.listenDocs(
@@ -1110,4 +1396,34 @@ export class HabitsService {
       );
     }
   }
+}
+
+/** What Noticed kept on this device, each uid's record checked in shape. */
+function readNotices(store: LocalStore): Record<string, NoticeRecord> {
+  const all = store.get<Record<string, unknown>>(HABIT_NOTICES_KEY);
+  if (!all || typeof all !== 'object') return {};
+  const out: Record<string, NoticeRecord> = {};
+  for (const [uid, r] of Object.entries(all)) {
+    const rec = r as Partial<NoticeRecord> | null;
+    if (!rec || typeof rec.day !== 'string' || !Array.isArray(rec.said)) continue;
+    const last = rec.last && typeof rec.last === 'object' ? rec.last : {};
+    const shown =
+      rec.shown && typeof rec.shown.line === 'string' && typeof rec.shown.habit === 'string'
+        ? rec.shown
+        : undefined;
+    out[uid] = {
+      day: rec.day,
+      said: rec.said.filter((k): k is string => typeof k === 'string'),
+      last,
+      ...(shown ? { shown } : {}),
+    };
+  }
+  return out;
+}
+
+/** Whether a day write `w` makes `day` done: a tick's, not a clear's or a skip's. */
+function wroteDone(w: Waiting, day: string): boolean {
+  const days = w.data['days'] as Record<string, unknown> | undefined;
+  const entry = days?.[habitDayKey(day)] as { state?: unknown } | undefined;
+  return entry?.state === 'done';
 }

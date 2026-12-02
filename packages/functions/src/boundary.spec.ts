@@ -60,5 +60,7 @@ describe('functions boundary', () => {
   it('exports exactly the registered functions', async () => {
     const mod = await import('./index');
     expect(Object.keys(mod).sort()).toEqual([...EXPORTS].sort());
-  });
+    // The whole index imported cold: about 3 s alone, and it passed the
+    // default 5 s beside the other projects in the gate (2026-12-02).
+  }, 30_000);
 });

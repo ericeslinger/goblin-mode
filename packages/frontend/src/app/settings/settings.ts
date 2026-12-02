@@ -250,6 +250,21 @@ export const PLAN_REMINDER = 'Plan next week’s meals';
                 A weekly habit is due once in each week from this day; past weeks, and their
                 streaks, are read from it too.
               </p>
+              <!-- Noticed (step 8 of #324, 2026-12-02): on unless switched off. -->
+              <label>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  [checked]="modules.habitsConfig().notice !== false"
+                  (change)="modules.configureHabits({ notice: $any($event.target).checked })"
+                />
+                Notice runs
+              </label>
+              <p class="muted">
+                A short line when a tick lands on a round moment, such as a seventh day running or a
+                third Wednesday, at most one a day; a leaf on that day of the strip; and the last
+                run named once one has ended.
+              </p>
               <a routerLink="/habits">Habits</a>
             </div>
           }

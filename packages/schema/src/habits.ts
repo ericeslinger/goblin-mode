@@ -30,6 +30,13 @@ export const HabitsConfig = z.object({
   quietFrom: z.string().regex(TIME_OF_DAY).catch('22:00').default('22:00'),
   quietTo: z.string().regex(TIME_OF_DAY).catch('06:00').default('06:00'),
   tz: z.string().min(1).max(64).optional().catch(undefined),
+  /**
+   * Noticed (step 8 of #324, 2026-12-02): a line when a tick lands on a
+   * round moment, a leaf on the strip and "Last run" on the Habits
+   * screen. Absent is on; only `false`, Eric's switch in Settings,
+   * Modules, Habits, turns it off (`habitNoticeOn`).
+   */
+  notice: z.boolean().optional().catch(undefined),
 });
 export type HabitsConfig = z.infer<typeof HabitsConfig>;
 
@@ -39,8 +46,15 @@ export function habitsConfig(raw: unknown): HabitsConfig {
   const config = parsed.success ? parsed.data : HabitsConfig.parse({});
   // A zone that did not parse is left out, never kept as undefined: the
   // app writes the parsed config back, and Firestore takes no undefined.
+  // So is the notice switch (2026-12-02) while it was never set.
   if (config.tz === undefined) delete config.tz;
+  if (config.notice === undefined) delete config.notice;
   return config;
+}
+
+/** Whether Noticed is on (step 8 of #324, 2026-12-02): unless switched off. */
+export function habitNoticeOn(config: Pick<HabitsConfig, 'notice'>): boolean {
+  return config.notice !== false;
 }
 
 /** The month a day is in, YYYY-MM. */
@@ -63,6 +77,13 @@ export function parseHabitLogId(id: string): { habit: string; month: string } | 
   const m = /^([A-Za-z0-9-]{1,64})_(\d{4}-(?:0[1-9]|1[0-2]))$/.exec(id);
   return m ? { habit: m[1], month: m[2] } : undefined;
 }
+
+/**
+ * Check-ins by day as the pure functions read them: the state alone, so
+ * a caller can hand over entries with no answer in them (step 8 of
+ * #324, 2026-12-02). A map of whole `HabitEntry`s is one too.
+ */
+export type HabitStates = ReadonlyMap<string, Pick<HabitEntry, 'state'>>;
 
 /** Every check-in in `logs`, by day (YYYY-MM-DD). */
 export function habitEntries(
@@ -188,7 +209,7 @@ function previousPeriod(
  * at, the whole period unless given.
  */
 function stateBetween(
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   from: string,
   until: string,
   target = 1,
@@ -204,11 +225,7 @@ function stateBetween(
 }
 
 /** How many days from `from` to `until` are done. */
-function doneBetween(
-  entries: ReadonlyMap<string, HabitEntry>,
-  from: string,
-  until: string,
-): number {
+function doneBetween(entries: HabitStates, from: string, until: string): number {
   let done = 0;
   for (let d = from; d <= until; d = addDays(d, 1)) {
     if (entries.get(d)?.state === 'done') done++;
@@ -224,7 +241,7 @@ function doneBetween(
  */
 export function habitPeriodState(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   day: string,
   weekStart: Weekday = 'Mon',
 ): 'done' | 'skipped' | 'none' {
@@ -239,7 +256,7 @@ export function habitPeriodState(
  */
 export function habitPeriodCount(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   day: string,
   weekStart: Weekday = 'Mon',
 ): { done: number; target: number } {
@@ -258,7 +275,7 @@ export function habitPeriodCount(
  */
 export function habitSettledOn(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   day: string,
   weekStart: Weekday = 'Mon',
 ): string | undefined {
@@ -286,7 +303,7 @@ export function habitSettledOn(
  */
 export function habitDue(
   habit: HabitTarget & Pick<Habit, 'archived'>,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   day: string,
   weekStart: Weekday = 'Mon',
 ): boolean {
@@ -383,13 +400,22 @@ export interface HabitStreak {
  * and last week is spared only when its day was yesterday. `loadedFrom` is
  * the first day the logs given cover (the first of the earliest month
  * read); none means they are all the history there is.
+ *
+ * `spareYesterday: false` (step 8 of #324, 2026-12-02) gives the strict
+ * run that Noticed counts: nothing is spared but the current period
+ * while it is empty (for a habit with its own weekday, while its day is
+ * today or still to come), so an empty yesterday ends the run even
+ * while it can still be logged. A line that says "seven days running"
+ * never counts a day that is still empty. Default true: the streak line
+ * as Eric decided it on 2026-11-21.
  */
 export function habitStreak(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   today: string,
-  options: { weekStart?: Weekday; loadedFrom?: string } = {},
+  options: { weekStart?: Weekday; loadedFrom?: string; spareYesterday?: boolean } = {},
 ): HabitStreak {
+  const spare = options.spareYesterday ?? true;
   const weekStart = options.weekStart ?? 'Mon';
   const target = habitTimes(habit);
   let period = habitPeriod(habit.schedule, today, weekStart);
@@ -409,7 +435,8 @@ export function habitStreak(
   // longer be logged.
   const current = stateOf(period);
   if (current === 'done') count++;
-  if (current === 'none' && pinned && countedDays(habit, period).start < yesterday) {
+  const lastLoggable = spare ? yesterday : today;
+  if (current === 'none' && pinned && countedDays(habit, period).start < lastLoggable) {
     return { count, complete: true };
   }
   // Bounded: a skip can only pass over a logged period, so the walk
@@ -421,9 +448,11 @@ export function habitStreak(
   let first = true;
   for (;;) {
     period = previousPeriod(habit.schedule, period, weekStart);
-    const spared = pinned
-      ? countedDays(habit, period).start >= yesterday
-      : first && canLogHabitDay(period.end, today);
+    const spared = !spare
+      ? false
+      : pinned
+        ? countedDays(habit, period).start >= yesterday
+        : first && canLogHabitDay(period.end, today);
     first = false;
     if (unread(period)) return { count, complete: false };
     if (!spared && (earliest === undefined || period.end < earliest)) {
@@ -461,7 +490,7 @@ export type HabitDayState = 'done' | 'skipped' | 'covered' | 'missed' | 'open' |
  */
 export function habitStrip(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   today: string,
   options: { weekStart?: Weekday; createdOn?: string } = {},
 ): { day: string; state: HabitDayState }[] {
@@ -476,7 +505,7 @@ export function habitStrip(
 
 function dayState(
   habit: HabitTarget,
-  entries: ReadonlyMap<string, HabitEntry>,
+  entries: HabitStates,
   day: string,
   today: string,
   weekStart: Weekday,

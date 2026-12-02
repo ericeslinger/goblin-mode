@@ -38,6 +38,14 @@ import { JournalHabitsService } from './journal-habits.service';
  * The row ticked goes, so the focus goes to its Undo; when Undo is
  * pressed or lapses with the focus on it, to the section's heading
  * (review of #328, 2026-11-21), never to the page.
+ *
+ * Noticed (step 8 of #324, 2026-12-02): a tick here or on the Habits
+ * screen that lands on a round moment puts one line under the rest,
+ * "Metamucil: seven days running.", in the quiet ink. While the tick's
+ * Undo stands the line is inside the status region, so it is said once
+ * after "Metamucil: done"; then it rests in a plain paragraph, so a
+ * later Undo does not read it again, until put away (Put away, the
+ * focus to the heading as Undo's), undone, or the day ends.
  */
 @Component({
   selector: 'app-right-now-habits',
@@ -107,8 +115,36 @@ import { JournalHabitsService } from './journal-habits.service';
           @if (habits.undoable(); as last) {
             <span>{{ last.message }}</span>
             <button #undoButton type="button" class="link" (click)="undo()">Undo</button>
+            @if (liveNotice(); as n) {
+              <span class="notice">
+                <span>{{ n.line }}</span>
+                <button
+                  #livePutAway
+                  type="button"
+                  class="link"
+                  [attr.aria-label]="'Put away the line about ' + n.name"
+                  (click)="putAway()"
+                >
+                  Put away
+                </button>
+              </span>
+            }
           }
         </div>
+        @if (restingNotice(); as n) {
+          <p class="notice resting">
+            <span>{{ n.line }}</span>
+            <button
+              #restingPutAway
+              type="button"
+              class="link"
+              [attr.aria-label]="'Put away the line about ' + n.name"
+              (click)="putAway()"
+            >
+              Put away
+            </button>
+          </p>
+        }
         <app-habit-refusals />
       </section>
     }
@@ -196,6 +232,28 @@ import { JournalHabitsService } from './journal-habits.service';
       font-size: 14px;
       color: var(--quiet);
     }
+    /* Noticed (step 8 of #324): a line of its own, in the quiet ink,
+       faded in over var(--motion), which is 0 under reduced motion. */
+    .notice {
+      display: flex;
+      flex-basis: 100%;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: baseline;
+      font-size: 14px;
+      color: var(--quiet);
+      overflow-wrap: anywhere;
+      transition: opacity var(--motion);
+    }
+    @starting-style {
+      .notice {
+        opacity: 0;
+      }
+    }
+    .resting {
+      margin: 0;
+      padding: 6px 0;
+    }
   `,
 })
 export class RightNowHabits {
@@ -205,6 +263,8 @@ export class RightNowHabits {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly undoButton = viewChild<ElementRef<HTMLButtonElement>>('undoButton');
   private readonly heading = viewChild<ElementRef<HTMLAnchorElement>>('heading');
+  private readonly livePutAway = viewChild<ElementRef<HTMLButtonElement>>('livePutAway');
+  private readonly restingPutAway = viewChild<ElementRef<HTMLButtonElement>>('restingPutAway');
   /** The Undo offered when last looked, to see it go. */
   private offered: HabitUndoable | null = null;
 
@@ -224,6 +284,20 @@ export class RightNowHabits {
         }
       });
     });
+    // The line's Put away has the focus as it moves out of the status
+    // (its Undo gone, review of #379): the focus follows it to the
+    // resting line's Put away, or to the heading if none rests.
+    let wasLive = false;
+    effect(() => {
+      const live = !!this.liveNotice();
+      untracked(() => {
+        const had = wasLive;
+        wasLive = live;
+        if (had && !live && this.livePutAway()?.nativeElement === document.activeElement) {
+          this.focus(() => this.restingPutAway() ?? this.heading());
+        }
+      });
+    });
   }
 
   /** Something due today, logged or not, an Undo still offered, or a refusal. */
@@ -233,8 +307,21 @@ export class RightNowHabits {
       (this.habits.toDo().length > 0 ||
         this.habits.settled().length > 0 ||
         !!this.habits.undoable() ||
+        !!this.habits.notice() ||
         this.habits.refusals().length > 0 ||
         this.habits.lostAnswers().length > 0),
+  );
+
+  /** Noticed's line while its tick's Undo stands: inside the status region. */
+  protected readonly liveNotice = computed(() => {
+    const n = this.habits.notice();
+    const u = this.habits.undoable();
+    return n && u?.habit === n.habit && u.day === n.day ? n : null;
+  });
+
+  /** Noticed's line once its Undo has gone: a plain paragraph, said no more. */
+  protected readonly restingNotice = computed(() =>
+    this.liveNotice() ? null : this.habits.notice(),
   );
 
   /** "Done today: Floss, Stretch · Skipped today: Run". */
@@ -319,6 +406,12 @@ export class RightNowHabits {
       (x) => x.getAttribute('aria-label') === label,
     );
     return b ? new ElementRef(b) : undefined;
+  }
+
+  /** Puts Noticed's line away for the day; the focus to the heading. */
+  protected putAway(): void {
+    this.habits.putNoticeAway();
+    this.focus(() => this.heading());
   }
 
   protected undo(): void {

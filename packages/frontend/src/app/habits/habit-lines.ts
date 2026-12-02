@@ -150,10 +150,20 @@ const THIS_PERIOD: Record<HabitSchedule, string> = {
  * "Streak: 5 days", "Streak: 1 week"; none yet says so. One still
  * running where the months read begin (`complete` false, a further month
  * not read yet) is "Streak: at least 30 days" (review of #328,
- * 2026-11-21).
+ * 2026-11-21). With none running and the run that ended last known
+ * (Noticed, step 8 of #324, 2026-12-02), that run in its own unit:
+ * "Last run: 11 days, to Fri 27 Nov", "Last run: 4 Wednesdays, to Wed
+ * 11 Nov". A habit that never had a run still says "No streak yet".
  */
-export function streakLine(schedule: HabitSchedule, count: number, complete = true): string {
-  if (count <= 0) return 'No streak yet';
+export function streakLine(
+  schedule: HabitSchedule,
+  count: number,
+  complete = true,
+  last?: { count: number; end: string; unit: string },
+): string {
+  if (count <= 0) {
+    return last ? `Last run: ${last.count} ${last.unit}, to ${dayName(last.end)}` : 'No streak yet';
+  }
   const [one, many] = UNIT[schedule];
   return `Streak: ${complete ? '' : 'at least '}${count} ${count === 1 ? one : many}`;
 }
@@ -314,6 +324,14 @@ function weekday(day: string): string {
 /** The weekday's first letter, over a day of the strip. */
 export function dayInitial(day: string): string {
   return dayName(day).charAt(0);
+}
+
+/**
+ * A strip day's leaf in words (Noticed, step 8 of #324, 2026-12-02),
+ * joined to the day's: "7 days running", "3 Wednesdays running".
+ */
+export function leafWords(count: number, unit: string): string {
+  return `${count} ${unit} running`;
 }
 
 /**

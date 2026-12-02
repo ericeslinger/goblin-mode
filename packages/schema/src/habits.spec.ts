@@ -11,6 +11,7 @@ import {
   habitLogMonths,
   habitMonth,
   habitNextDueDay,
+  habitNoticeOn,
   habitPeriod,
   habitPeriodCount,
   habitPeriodState,
@@ -179,6 +180,15 @@ describe('periods and weeks (#324)', () => {
     expect(habitsConfig(undefined)).toEqual({ weekStart: 'Mon', ...quiet });
     expect(habitsConfig({ weekStart: 'Sun' })).toEqual({ weekStart: 'Sun', ...quiet });
     expect(habitsConfig({ weekStart: 'Someday' })).toEqual({ weekStart: 'Mon', ...quiet });
+  });
+
+  it('keeps Noticed on unless switched off (step 8 of #324, 2026-12-02)', () => {
+    const quiet = { quietFrom: '22:00', quietTo: '06:00' };
+    expect(habitsConfig({ notice: false })).toEqual({ weekStart: 'Mon', ...quiet, notice: false });
+    expect(habitsConfig({ notice: 'no' })).toEqual({ weekStart: 'Mon', ...quiet });
+    expect(habitNoticeOn(habitsConfig({}))).toBe(true);
+    expect(habitNoticeOn(habitsConfig({ notice: true }))).toBe(true);
+    expect(habitNoticeOn(habitsConfig({ notice: false }))).toBe(false);
   });
 
   it('finds the day, the week and the month', () => {

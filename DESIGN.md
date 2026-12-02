@@ -4695,7 +4695,7 @@ small proposals there. What is decided:
 - **Sealing:** answers are sealed like note text; a habit's name stays
   readable, so a push can name it.
 - **Streaks** exist, computed, never stored; a delight layer comes
-  later.
+  later. *Built 2026-12-02 in the app (step 8, Noticed, below).*
 - The feelings journal keeps its template and entries; its three daily
   reminders become habits of the "opens a note" kind (step 7).
 - A Habits module switched on in Settings like Kitchen; today's habits
@@ -6040,6 +6040,128 @@ the month is not part of it.
   not listed the day after its day); it is logged on the Habits screen's
   Yesterday row, or by the assistant.
 
+**Noticed (step 8, with #157, 2026-12-02).** Eric, asked what
+encouragement he wants: "not sure, use your imagination and surprise
+me". Of three concepts (a line for a round moment; keepsakes the goblin
+leaves on a shelf; a Monday letter), the first was chosen, with a leaf
+on the strip and a kind ending, as the only one about what he just did,
+at the moment he did it, saying nothing on the other days. Keepsakes
+stay on the list for later; the letter is not built. Everything below
+is the build's own and Eric's to overrule. This change is the app; the
+`log_habit` result giving `noticed` follows in its own change, with its
+docs.
+
+- *The voice.* As the screens already speak: dry, specific, a little
+  garden, no exclamation marks, no badges, nothing moving but a short
+  fade. A line starts with the habit's name as a label ("Metamucil:
+  seven days running."), then one or two short sentences. Never an
+  answer's text, and nothing about how he should feel or what to do
+  next. The lines are in `packages/schema/src/habit-notice.ts`
+  (`NOTICE_LINES`), each with an id ("daily-7-c").
+- *The run* (`habitRun`, `habitStreak` with `spareYesterday: false`):
+  the streak counted strictly. Skips are passed over and the current
+  period while empty, but an empty yesterday ends a run even while it
+  can still be logged, so "seven days running" never counts a day that
+  is still empty. The streak line keeps its spare (Eric, 2026-11-21).
+- *Moments*, in rank, the first that holds: *first*, the habit's first
+  done day ever, said only when the logs read reach the month it
+  began; a *milestone* crossed by a tick that settles its period done,
+  daily 7, 30, 100, 365 then each 100 and each 365, weekly (once, N a
+  week, or on its own weekday, counted in "Wednesdays") 3, 10, 26, 52
+  then each 52, monthly 3, 6, 12 then each 12; exactly on it, its own
+  lines, past it (a yesterday filled in that joins two runs) the plain
+  "that makes 8 days in a row". Crossed means the run after the tick
+  reaches it while both what the tick joined (the run that ended just
+  before its period) and the run as it stood are under it (review of
+  #379, 2026-12-02): a yesterday filled in after a 35-day run says
+  nothing, its 30 having been said on its own day. *Fresh*, a tick
+  that starts a run of 1 after one of at least the first milestone (7
+  days, 3 weeks, 3 months) ended, naming the old run as kept ("The 11
+  days before it still count."); *overflow*, a habit of N a week (N under 7) reaching seven
+  done days in its week, said of "last week" when the seventh is a
+  yesterday logged after its week ended.
+- *Lines changed from the design (review of #379, 2026-12-02).* Line
+  22 read "a third {weekday} in a row", which fills as "a third
+  Wednesdays"; it is "a third {weekdayOne} in a row" (the singular
+  slot). Two lines are added for an overflow of last week, lines 26
+  and 27 with "this week" made "last week". A spec fills every line
+  for every kind of habit it is said of and checks the number of each
+  unit.
+- *Choosing a line.* `set[fnv1a(key) % set.length]`, the key
+  `{habitId}|{moment}|{count}|{periodStart}`, so every device picks the
+  same words; the next in the set when that one is the last this device
+  showed for the habit. A 365-day run uses either year line; a later
+  year only the one that names its count.
+- *How often.* Only a done tick made on this device (Right Now's tick
+  and Yesterday?, an answer given, a note habit's tick, the Habits
+  screen's Done), never a skip, a clear, a day logged elsewhere, or
+  opening a screen. One line a day per device across all habits, and
+  one per moment; a later moment that day gets its leaf only. A line
+  once said spends the day, put away or not, and also while a clear or
+  a skip of its day hides it: done again (that clear's or skip's Undo,
+  or a new tick), the same line shows again. Two tabs share the one
+  record: each reads it afresh before saying a line, and hears the
+  other's changes (`storage`), a put away included.
+- *Where.* Right Now: under the settled line, in the quiet ink, inside
+  the section's status region while the tick's Undo stands (said once,
+  after "Metamucil: done"), then in a plain paragraph so a later Undo
+  does not read it again; it stays until Put away ("Put away the line
+  about Metamucil", the focus to the heading), the tick's Undo, the
+  day's end, or while the day's entry is not done. A Put away that has
+  the focus as the line leaves the status hands it to the resting
+  line's Put away. The Habits screen: the same line in
+  its status, with the Undo of a Done there. Not on Home, never a push.
+- *The leaf* (`habitMilestoneOn`): on a done strip day that settled its
+  period with a run of exactly a milestone, derived, so every device
+  shows it, the assistant's ticks too: the existing leaf mark, 12 px,
+  at the ring's lower right on the page's own ground, hidden from a
+  reader; its words join the day's ("Wed 2 Dec: done, 7 days running").
+- *Last run* (`habitLastRun`): with no streak running, the habit's
+  line says "Last run: 11 days, to Fri 27 Nov" ("4 Wednesdays, to Wed
+  11 Nov") in place of "No streak yet", only when that run is wholly in
+  the logs read; nothing is said at the moment a run ends.
+- *Undo* of the tick that made the line (or the server refusing that
+  tick) takes the line with it and forgets it was said, so ticking
+  again says it again. The Undo of a clear or a skip, or a refused
+  clear or skip, leaves it as it was.
+- *Offline, and nothing waits.* The tick's write is made first and
+  never awaited; the line is worked out after it from the entries the
+  service holds, the tick laid over them. A run longer than the months
+  read is read back a month at a time for that habit alone, while the
+  Undo stands (to 24 months), and let go after; heard too late, nothing
+  is said (the leaf comes anyway).
+- *Stored.* What was said is per device, in local storage
+  (`goblin.habitNotices`, by uid: the day, the moments said, the last
+  line per habit, the line standing). The one stored addition is the
+  switch, `HabitsConfig.notice` in `settings/modules` (Settings,
+  Modules, Habits, "Notice runs"): absent is on, so a config written
+  before carries none and nothing is written until he switches it;
+  off, no line, no leaf and no "Last run". The rules take the habits
+  config as a map, so no rule and no generated validator changed.
+- *Differs from the design, by the code.* The first-ever line is said
+  for any done tick (a habit of several days a week settles nothing on
+  its first day, and would never have had one), and only when the logs
+  read reach the month the habit began: one begun before them gets no
+  first-ever line, even when it never had a done day, as nothing reads
+  back for it. A fresh start looks for the ended run only within the
+  logs read, never further back to find one; once found, if that run
+  reaches past them, the months before are read, as for a milestone,
+  to learn its whole length. "Last run" on the screen never reads back:
+  only a run wholly within the logs read is named. The switch is an
+  optional field, not a stored default, as `tz` is.
+- *Tests.* Schema specs for the milestones, every moment, the strict
+  run against the spared one over generated logs, `needMore`, the line
+  choice, FNV-1a's reference values, every line filled for five names
+  with no "!" or em-dash, and the input typed as states alone; the
+  service's for once a day, Undo, a reload, Put away, a day logged
+  elsewhere, a read-back while the Undo stands and after it lapses,
+  offline, the switch and the module off, a refusal, and "Last run";
+  Right Now's and the screen's for where the line is and where the
+  focus goes; a journey (`habits.spec.ts`, "a run noticed").
+- *Not established.* How a screen reader takes a line added inside a
+  status region that already holds the Undo, and whether moving it out
+  keeps it from being read again: to check with one.
+
 **Build order (#324).**
 
 1. Design: this section, the stored schemas with generated rules and
@@ -6059,7 +6181,8 @@ the month is not part of it.
 6. Answers. Done 2026-11-22 (Answers, above).
 7. The feelings journal's reminders become habits. Done 2026-11-22
    (The feelings journal's habits, above).
-8. Delight.
+8. Delight. Done 2026-12-02 in the app (Noticed, above); the
+   assistant's `noticed` follows.
 
 ## Themes (#23, 2026-10-06)
 

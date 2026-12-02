@@ -1111,3 +1111,56 @@ describe('habit lines', () => {
     });
   });
 });
+
+describe('Noticed on the Habits screen (step 8 of #324, 2026-12-02)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const done = { state: 'done' as const };
+
+  it('says the line with Done’s Undo, and leaves a leaf read with its day', async () => {
+    const r = await render();
+    await r.habits([habitDoc('floss', { name: 'Floss' })], {
+      'floss_2026-09': { '30': done },
+      'floss_2026-10': { '01': done, '02': done, '03': done, '04': done, '05': done },
+    });
+    buttonNamed(r.el, 'Done today: Floss')!.click();
+    await r.fixture.whenStable();
+    const status = r.el.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain('Floss: done');
+    expect(status.textContent).toContain('Floss: seven in a row. The moss has noticed.');
+    const days = [...card(r.el, 'Floss').querySelectorAll('.strip li')];
+    expect(days[6].querySelector('.visually-hidden')?.textContent).toBe(
+      'Tue 6 Oct: done, 7 days running',
+    );
+    expect(days[6].querySelector('app-icon.milestone')).not.toBeNull();
+    expect(days[5].querySelector('app-icon.milestone')).toBeNull();
+    expect(card(r.el, 'Floss').querySelector('.meta')?.textContent).toBe('Streak: 7 days');
+  });
+
+  it('names the last run in place of no streak, and only once one ended', async () => {
+    const r = await render();
+    await r.habits([habitDoc('meds', { name: 'Evening meds' }), habitDoc('new', { name: 'New' })], {
+      'meds_2026-09': Object.fromEntries(
+        ['23', '24', '25', '26', '27', '28', '29', '30'].map((d) => [d, done]),
+      ),
+      'meds_2026-10': { '01': done, '02': done, '03': done },
+    });
+    expect(card(r.el, 'Evening meds').querySelector('.meta')?.textContent).toBe(
+      'Last run: 11 days, to Sat 3 Oct',
+    );
+    expect(card(r.el, 'New').querySelector('.meta')?.textContent).toBe('No streak yet');
+    r.modules.configureHabits({ notice: false });
+    await r.fixture.whenStable();
+    expect(card(r.el, 'Evening meds').querySelector('.meta')?.textContent).toBe('No streak yet');
+  });
+
+  it('words the last run in a weekday habit’s own unit', () => {
+    expect(streakLine('weekly', 0, true, { count: 4, end: '2026-11-11', unit: 'Wednesdays' })).toBe(
+      'Last run: 4 Wednesdays, to Wed 11 Nov',
+    );
+    expect(streakLine('daily', 0, true, { count: 1, end: '2026-11-27', unit: 'day' })).toBe(
+      'Last run: 1 day, to Fri 27 Nov',
+    );
+  });
+});
