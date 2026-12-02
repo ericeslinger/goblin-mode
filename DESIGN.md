@@ -7931,14 +7931,20 @@ device runs this version or later. No server, schema or rules change;
 with only plain notes the app behaves as before.
 
 *One decode point.* Every note the app reads comes through `toRecord`
-(`packages/frontend/src/app/notes/notes.service.ts`). NotesService
-keeps the snapshot's raw documents and derives the records from them
-and the gardener's key (`NoteKeyService`), so a key that arrives after
-the first snapshot, or changes at sign-in or sign-out, opens or locks
-the notes then, with no new snapshot. A sealed `body` or `title` opens
-with `aadFor(uid, id, field)`; plain text passes through untouched.
-The key is read only once a sealed value turns up, so with only plain
-notes its arrival recomputes nothing.
+(`packages/frontend/src/app/notes/note-record.ts`, beside `NoteRecord`;
+in `notes.service.ts` until 2026-12-02, when #349 moved it out
+unchanged). NotesService keeps the snapshot's raw documents and
+derives the records from them and the gardener's key
+(`NoteKeyService`), so a key that arrives after the first snapshot, or
+changes at sign-in or sign-out, opens or locks the notes then, with no
+new snapshot. A sealed `body` or `title` opens with
+`aadFor(uid, id, field)`; plain text passes through untouched. The key
+is read only once a sealed value turns up, so with only plain notes
+its arrival recomputes nothing. Sealed values are opened by
+`OpenedTexts` (the cache below) through `openField`, and a
+suggestion's or a run's by `openRecordField`, all three in
+`notes/opened-texts.ts` (moved out of `notes.service.ts` with
+`toRecord`, 2026-12-02, #349).
 
 *The cache.* Opened text is kept by note, field and the sealed value
 itself, so an unchanged note costs nothing on a new snapshot and a

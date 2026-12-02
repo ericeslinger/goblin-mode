@@ -13,7 +13,8 @@ import { AuthService } from '../auth.service';
 import { CaptureService } from '../capture/capture.service';
 import { DB, type DocData, type Query } from '../data/db';
 import { NoteKeyService } from '../notes/note-key.service';
-import { NotesService, openField } from '../notes/notes.service';
+import { NotesService } from '../notes/notes.service';
+import { openField } from '../notes/opened-texts';
 import { PageHeader } from '../home/page-header';
 
 /** A kept version as History lists it; times in milliseconds. */

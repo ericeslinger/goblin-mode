@@ -10,7 +10,7 @@ import {
 import { AuthService } from '../auth.service';
 import { DB, type DocData, type Query } from '../data/db';
 import { NoteKeyService } from '../notes/note-key.service';
-import { openRecordField } from '../notes/notes.service';
+import { openRecordField } from '../notes/opened-texts';
 import { NOW } from '../platform/platform';
 
 /** A nightly suggestion as the app shows it; times in milliseconds. */
