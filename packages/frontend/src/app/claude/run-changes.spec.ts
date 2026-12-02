@@ -286,7 +286,7 @@ describe('RunChanges', () => {
 
 describe('runSides, a sealed note’s keyed hashes (2026-11-14)', () => {
   const K = newDataKey();
-  const keyed = (text: string, id = 'k') => noteTextHash(id, text, 'sealed', () => K)!;
+  const keyed = (text: string, id = 'k') => noteTextHash(id, text, () => K)!;
   const versions = [
     version('v2', 'newer', { updatedAt: AT - 9000 }),
     version('v1', 'old', { updatedAt: AT - 600_000 }),

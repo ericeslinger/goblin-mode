@@ -14,8 +14,6 @@ export type NoteForms = Record<SealedField, NoteForm>;
 
 const every = (form: NoteForm) =>
   Object.freeze(Object.fromEntries(SEALED_FIELDS.map((f) => [f, form]))) as NoteForms;
-/** Every field plain: a new note, or one with nothing sealed. */
-export const PLAIN_FORMS: NoteForms = every('plain');
 /** Every field sealed: the form every write takes since 2026-11-15 (DESIGN.md, Always sealed). */
 export const SEALED_FORMS: NoteForms = every('sealed');
 

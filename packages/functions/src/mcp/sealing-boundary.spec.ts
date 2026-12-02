@@ -349,6 +349,12 @@ function contextCalls(
  * beside it (`moduleText` reads one by its specifier). A spread, a
  * variable in place of the array, a key not so resolved, or a
  * `keyedStore` call anywhere else in the service is a problem.
+ * `context()` holds one return, of one object literal, every property
+ * written out: no spread, and no shorthand of a value declared outside
+ * `context()` (review of #371, 2026-12-02). `keyedStore` is imported
+ * only from `./keyed-store`, and named nowhere else in the service but
+ * as the callee of a call read here, so an alias, a namespace or
+ * another path cannot hide a store.
  */
 function contextStores(
   service: string,
@@ -375,12 +381,23 @@ function contextStores(
   for (const st of sf.statements) {
     if (!ts.isImportDeclaration(st) || !st.importClause) continue;
     const named = st.importClause.namedBindings;
+    const from = (st.moduleSpecifier as ts.StringLiteral).text;
+    if (
+      /keyed-store/.test(from) &&
+      (st.importClause.name || (named && !ts.isNamedImports(named)))
+    ) {
+      problems.push(`keyed-store imported whole: ${st.getText(sf)}`);
+    }
     if (!named || !ts.isNamedImports(named)) continue;
     for (const el of named.elements) {
-      imports.set(el.name.text, {
+      const imp = {
         spec: (st.moduleSpecifier as ts.StringLiteral).text,
         name: (el.propertyName ?? el.name).text,
-      });
+      };
+      imports.set(el.name.text, imp);
+      if (imp.name === 'keyedStore' && imp.spec !== './keyed-store') {
+        problems.push(`keyedStore imported from ${imp.spec}`);
+      }
     }
   }
   const resolve = (id: ts.Identifier): string | undefined => {
@@ -396,13 +413,45 @@ function contextStores(
     imports.get(call.expression.text)?.name === 'keyedStore' &&
     imports.get(call.expression.text)?.spec === './keyed-store';
   const read = new Set<ts.Node>();
+  /** Every name declared anywhere inside `node`. */
+  const declaredIn = (node: ts.Node) => {
+    const names = new Set<string>();
+    const walk = (n: ts.Node) => {
+      if (
+        (ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n)) &&
+        n.name &&
+        ts.isIdentifier(n.name)
+      ) {
+        names.add(n.name.text);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(node);
+    return names;
+  };
   const visit = (node: ts.Node) => {
     if (ts.isMethodDeclaration(node) && node.name.getText(sf) === 'context' && node.body) {
-      const returned = node.body.statements.find(ts.isReturnStatement)?.expression;
+      // Its own returns, not those of a function inside it (a getter's).
+      const returns: ts.ReturnStatement[] = [];
+      const own = (n: ts.Node) => {
+        if (ts.isReturnStatement(n)) returns.push(n);
+        if (!ts.isFunctionLike(n)) ts.forEachChild(n, own);
+      };
+      ts.forEachChild(node.body, own);
+      const returned = returns.length === 1 ? returns[0].expression : undefined;
       if (!returned || !ts.isObjectLiteralExpression(returned)) {
-        problems.push('context() returns no object literal');
+        problems.push('context() returns no single object literal');
       } else {
+        const local = declaredIn(node.body);
         for (const p of returned.properties) {
+          if (ts.isSpreadAssignment(p)) {
+            problems.push(`context() spreads ${p.expression.getText(sf)}`);
+            continue;
+          }
+          if (ts.isShorthandPropertyAssignment(p) && !local.has(p.name.text)) {
+            problems.push(`context() takes ${p.name.text} from outside it`);
+            continue;
+          }
           if (!ts.isPropertyAssignment(p) || !ts.isCallExpression(p.initializer)) continue;
           const call = p.initializer;
           if (!isKeyedStore(call)) continue;
@@ -426,10 +475,46 @@ function contextStores(
     if (ts.isCallExpression(node) && isKeyedStore(node) && !read.has(node)) {
       problems.push(`${node.getText(sf)} outside context()'s returned object`);
     }
+    if (
+      ts.isIdentifier(node) &&
+      node.text === 'keyedStore' &&
+      !ts.isImportSpecifier(node.parent) &&
+      !(ts.isCallExpression(node.parent) && read.has(node.parent))
+    ) {
+      problems.push(`keyedStore named outside a store read: ${node.parent.getText(sf)}`);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return { stores, problems };
+}
+
+/** Where the keyed store is made, and the only other file that may name it. */
+const KEYED_STORE_HOME = 'app/notes/keyed-store.ts';
+const KEYED_STORE_USER = 'app/notes/notes.service.ts';
+
+/**
+ * Why app file `file` (not a spec) may not hold `text` (review of #371,
+ * 2026-12-02): outside the store's own file and NotesService, no code
+ * line names `keyedStore`, and nothing imports from `keyed-store` but
+ * its types, so a store made in another file, under any alias or
+ * namespace, is seen. NotesService itself is read by `contextStores`.
+ */
+function keyedStoreElsewhere(file: string, text: string): string[] {
+  if (file === KEYED_STORE_HOME || file === KEYED_STORE_USER) return [];
+  const problems: string[] = [];
+  const lines = codeLines(text);
+  if (lines.some((l) => /\bkeyedStore\b/.test(l))) problems.push(`${file} names keyedStore`);
+  const joined = lines.join('\n');
+  for (const m of joined.matchAll(
+    /\b(import|export)\b(\s+type\b)?[^;]*?\bfrom\s*['"][^'"]*keyed-store['"]/g,
+  )) {
+    if (!m[2]) problems.push(`${file} takes a value from keyed-store`);
+  }
+  if (/\b(?:import|require)\s*\(\s*['"][^'"]*keyed-store/.test(joined)) {
+    problems.push(`${file} loads keyed-store`);
+  }
+  return problems;
 }
 
 /** Every top-level field that holds a sealed field: `source` holds `source.text`. */
@@ -654,13 +739,12 @@ describe('the sealing boundary', () => {
   it('seals note text in the app only at the write seam and its kept writes', () => {
     const raw = (l: string) => /\bsealText\(/.test(l);
     expect(where(FRONTEND, raw)).toEqual(['app/notes/notes.service.ts']);
-    // Nothing in the app chooses a plain form, or reads a sealing setting;
-    // the key service only clears what the old switch left on the device.
+    // Nothing in the app chooses a plain form, or reads or names a
+    // sealing setting, the old switch's device flag included (its
+    // clearing went on 2026-12-02, #349 pass 2).
     const decides = (l: string) =>
       /\bwrittenForms\(|\bPLAIN_FORMS\b|sealNotes|NOTE_SEALING/.test(l);
-    expect(where(FRONTEND, decides)).toEqual(['app/notes/note-key.service.ts']);
-    const keys = code(join(FRONTEND, 'app/notes/note-key.service.ts')).filter(decides);
-    expect(keys).toEqual([`export const OLD_SEALING_PREFIX = 'goblin.sealNotes.';`]);
+    expect(where(FRONTEND, decides)).toEqual([]);
     const service = readFileSync(join(FRONTEND, 'app/notes/notes.service.ts'), 'utf8');
     // Every NotesService write goes through the seam that seals it.
     expect(service).toMatch(
@@ -1038,8 +1122,67 @@ describe('the sealing boundary', () => {
         'private context(): NotesContext {',
         'private other = keyedStore(() => this.store, [PENDING_SAVES_KEY]);\n  private context(): NotesContext {',
       ),
+      // Since the review of #371 (2026-12-02): a store built outside
+      // the literal, or reached by another name or path.
+      planted('      random: (bytes) =>', '      ...extra,\n      random: (bytes) =>'),
+      planted(
+        `shareStore: keyedStore(() => this.store, ${share}),`,
+        'shareStore,',
+        'const shareStore = makeShareStore();\n',
+      ),
+      planted("from './keyed-store';", "from '../notes/keyed-store';"),
+      planted(
+        `shareStore: keyedStore(() => this.store, ${share}),`,
+        `shareStore: stores.keyedStore(() => this.store, ${share}),`,
+        "import * as stores from './keyed-store';\n",
+      ),
+      planted(
+        `shareStore: keyedStore(() => this.store, ${share}),`,
+        `shareStore: stores['keyed' + 'Store'](() => this.store, ${share}),`,
+        "import * as stores from './keyed-store';\n",
+      ),
+      planted(
+        '    const self = this;\n',
+        '    const self = this;\n    if (self.uid) return {} as NotesContext;\n',
+      ),
     ];
-    for (const r of wrong) expect(r.problems).not.toEqual([]);
+    wrong.forEach((r, i) => expect(r.problems, `plant ${i}`).not.toEqual([]));
+    // A shorthand of a value declared inside context() is allowed.
+    expect(service).toContain('      now: () => this.now(),\n');
+    const local = service
+      .replace('      now: () => this.now(),\n', '      now,\n')
+      .replace(
+        '    const self = this;\n',
+        '    const self = this;\n    const now = () => this.now();\n',
+      );
+    expect(contextStores(local, read).problems).toEqual([]);
+  });
+
+  it('makes no keyed store in the app outside NotesService.context()', () => {
+    // Every app file but the store's own and NotesService: neither
+    // names keyedStore nor takes a value from keyed-store (review of
+    // #371, 2026-12-02). NotesService is read above.
+    const flagged = sources(FRONTEND).flatMap((f) =>
+      keyedStoreElsewhere(f, readFileSync(join(FRONTEND, f), 'utf8')),
+    );
+    expect(flagged).toEqual([]);
+    const other = 'app/notes/note-shares.ts';
+    const planted = [
+      // A keyed store made in another service.
+      `import { keyedStore } from './keyed-store';\nconst s = keyedStore(() => store, [KEY]);`,
+      // Under an alias, a namespace, another path, a barrel, or loaded.
+      `import { keyedStore as ks } from '../notes/keyed-store';\nconst s = ks(() => store, [KEY]);`,
+      `import * as k from './keyed-store';\nconst s = k['keyed' + 'Store'](() => store, [KEY]);`,
+      `export * from './keyed-store';`,
+      `const k = await import('./keyed-store');`,
+    ];
+    for (const p of planted) expect(keyedStoreElsewhere(other, p), p).not.toEqual([]);
+    // Its types may be named anywhere.
+    const fine = [
+      `import type { KeyedStore } from './keyed-store';\nlet s: KeyedStore;`,
+      `// keyedStore(...) is made only in NotesService.context().`,
+    ];
+    for (const p of fine) expect(keyedStoreElsewhere(other, p), p).toEqual([]);
   });
 
   it('writes no note document in the app but through NotesService', () => {

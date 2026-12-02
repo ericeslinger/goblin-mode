@@ -25,8 +25,7 @@ const code = (source: string) => source.split('\n').filter((l) => !/^\s*(\/\/|\*
 /**
  * Where a run's item text and key may be named: written sealed
  * (assigned.ts), opened as claimed (firestore-store.ts), used once
- * opened (items.ts, the record's type in core.ts). (Seal everything
- * now's seal-runs.ts was one too, until the runner went, 2026-11-15.)
+ * opened (items.ts, the record's type in core.ts).
  */
 const ITEM_SITES = [
   'agent/assigned.ts',

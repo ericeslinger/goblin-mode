@@ -81,7 +81,7 @@ async function remember(id: string, body: string, where: 'replaced' | 'history' 
 }
 
 /** A body hash as every writer now stores it: keyed (2026-11-15). */
-const keyed = (id: string, text: string) => noteTextHash(id, text, 'sealed', () => TEST_KEY);
+const keyed = (id: string, text: string) => noteTextHash(id, text, () => TEST_KEY);
 
 const tools = (at: number) => new NotesTools(db, 'u1', () => at, undefined, undefined, testKeyFor);
 const read = async (id: string) =>

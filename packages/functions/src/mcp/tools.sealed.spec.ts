@@ -100,9 +100,7 @@ describe('plain notes', () => {
     expect(keyFor).not.toHaveBeenCalled();
     await t.addLines({ id: 'a', lines: ['- bread'] });
     expect(opened('a', 'body')).toBe('Buy *milk*\nand eggs\n- bread');
-    expect(stored('a')['baseHash']).toBe(
-      noteTextHash('a', 'Buy *milk*\nand eggs', 'sealed', () => key),
-    );
+    expect(stored('a')['baseHash']).toBe(noteTextHash('a', 'Buy *milk*\nand eggs', () => key));
   });
 
   it('split, merged and made from a template are born sealed', async () => {
@@ -169,7 +167,7 @@ describe('sealed notes, with the key', () => {
     // against.
     const baseHash = stored('a')['baseHash'];
     expect(isKeyedHash(baseHash)).toBe(true);
-    expect(baseHash).toBe(noteTextHash('a', text, 'sealed', () => key));
+    expect(baseHash).toBe(noteTextHash('a', text, () => key));
     expect(noteTextHashMatches('a', String(baseHash), text, () => key)).toBe(true);
     expect(JSON.stringify([...store.values()])).not.toContain(textHash(text));
   });
@@ -280,7 +278,7 @@ describe('keyed hashes (2026-11-14)', () => {
     await tools().refile({ id: 'c-kiln', type: 'project' });
     const [entry] = activity();
     const before = (entry['notes'] as { before: Data }[])[0].before;
-    expect(before['body']).toBe(noteTextHash('c-kiln', text, 'sealed', () => key));
+    expect(before['body']).toBe(noteTextHash('c-kiln', text, () => key));
     expect(stored('c-kiln')['baseHash']).toBe(before['body']);
     for (const h of plainHashes(text)) expect(everything()).not.toContain(h);
   });
@@ -290,7 +288,7 @@ describe('keyed hashes (2026-11-14)', () => {
     putSealed('a', text, {}, false);
     store.set(notePath('a'), { ...stored('a'), body: text, title: seal('a', 'title', 'Plain') });
     await tools().checkItem({ id: 'a', item: 'kale' });
-    expect(stored('a')['baseHash']).toBe(noteTextHash('a', text, 'sealed', () => key));
+    expect(stored('a')['baseHash']).toBe(noteTextHash('a', text, () => key));
   });
 
   it('binds the note id: the same text in two notes hashes apart', async () => {
@@ -311,7 +309,7 @@ describe('keyed hashes (2026-11-14)', () => {
     });
     await tools().refile({ id: 'c-kiln', type: 'project' });
     const before = (activity()[0]['notes'] as { before: Data }[])[0].before;
-    const keyed = noteTextHash('c-kiln', 'Our *kiln* project', 'sealed', () => key);
+    const keyed = noteTextHash('c-kiln', 'Our *kiln* project', () => key);
     expect(before['body']).toBe(keyed);
     expect(stored('c-kiln')['baseHash']).toBe(keyed);
     expect(JSON.stringify([...store.values()])).not.toContain(textHash('Our *kiln* project'));

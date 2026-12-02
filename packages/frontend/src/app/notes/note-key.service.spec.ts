@@ -234,16 +234,4 @@ describe('NoteKeyService (note encryption step 2)', () => {
     await vi.waitFor(() => expect(bytes()).toBe(raw(5)));
     expect(api.fetch).toHaveBeenCalledTimes(2);
   });
-
-  it('clears what the old sealing switch left on the device, at sign-in and sign-out', async () => {
-    const { signIn } = setup(undefined, {
-      stored: { 'goblin.sealNotes.u1': 'on', 'goblin.sealNotes.u2': 'off' },
-    });
-    signIn(gardener('u1'));
-    expect(localStorage.getItem('goblin.sealNotes.u1')).toBeNull();
-    expect(localStorage.getItem('goblin.sealNotes.u2')).toBeNull();
-    localStorage.setItem('goblin.sealNotes.u1', 'on');
-    signIn(null);
-    expect(localStorage.getItem('goblin.sealNotes.u1')).toBeNull();
-  });
 });

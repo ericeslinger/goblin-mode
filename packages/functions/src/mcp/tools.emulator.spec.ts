@@ -529,7 +529,7 @@ describe('organizing tools', () => {
           title: 'Sealed note',
           before: {
             conceptType: null,
-            body: noteTextHash('c-kiln', '', 'sealed', () => TEST_KEY),
+            body: noteTextHash('c-kiln', '', () => TEST_KEY),
             synonyms: null,
           },
         },

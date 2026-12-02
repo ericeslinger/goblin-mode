@@ -8,7 +8,7 @@ import {
   newDataKey,
   textHashKeyInfo,
 } from './sealed';
-import { PLAIN_FORMS, SEALED_FORMS } from './sealed-note';
+import { SEALED_FORMS, formsFound } from './sealed-note';
 import { toHex } from './sha256';
 import { hashForm, isKeyedHash, itemHash, noteTextHash, noteTextHashMatches } from './text-hash';
 
@@ -65,7 +65,7 @@ describe('the hash key', () => {
     const msg = ['k1', 'note-body', 'n1', 'hello'];
     // Not a MAC under the AES key.
     expect(toHex(keyedDigest(key, msg))).not.toBe(await webHmac(exportDataKey(key), utf8('hello')));
-    expect(noteTextHash('n1', 'hello', 'sealed', has(key))).toBe(
+    expect(noteTextHash('n1', 'hello', has(key))).toBe(
       await webKeyed(key, 'note-body', 'n1', 'hello', 32),
     );
   });
@@ -77,27 +77,17 @@ describe('the hash key', () => {
   });
 
   it('pins one output, so a change to the derivation is seen', async () => {
-    expect(noteTextHash('n1', 'Buy milk', 'sealed', has(FIXED))).toBe(
+    expect(noteTextHash('n1', 'Buy milk', has(FIXED))).toBe(
       await webKeyed(FIXED, 'note-body', 'n1', 'Buy milk', 32),
     );
-    expect(noteTextHash('n1', 'Buy milk', 'sealed', has(FIXED))).toBe(
-      'k1.2faec494666398bf5a7a6040b62f42ac',
-    );
+    expect(noteTextHash('n1', 'Buy milk', has(FIXED))).toBe('k1.2faec494666398bf5a7a6040b62f42ac');
   });
 });
 
 describe('noteTextHash', () => {
-  it('is textHash for a plain note, byte for byte, and reads no key', () => {
-    const key = vi.fn(none);
-    for (const t of ['', 'Buy milk', 'Garden plan ✿\n- [ ] kale']) {
-      expect(noteTextHash('n1', t, 'plain', key)).toBe(textHash(t));
-    }
-    expect(key).not.toHaveBeenCalled();
-  });
-
   it('is keyed for a sealed note: its shape says so, and no plain hash is in it', () => {
     const k = newDataKey();
-    const h = noteTextHash('n1', 'Buy milk', 'sealed', has(k))!;
+    const h = noteTextHash('n1', 'Buy milk', has(k))!;
     expect(h).toMatch(/^k1\.[0-9a-f]{32}$/);
     expect(isKeyedHash(h)).toBe(true);
     expect(isKeyedHash(textHash('Buy milk'))).toBe(false);
@@ -107,17 +97,17 @@ describe('noteTextHash', () => {
   });
 
   it('gives undefined for a sealed note with no key, never a plain hash', () => {
-    expect(noteTextHash('n1', 'Buy milk', 'sealed', none)).toBeUndefined();
+    expect(noteTextHash('n1', 'Buy milk', none)).toBeUndefined();
   });
 
   it('binds the note id and the key', () => {
     const k = newDataKey();
-    const a = noteTextHash('n1', 'same', 'sealed', has(k));
-    expect(noteTextHash('n2', 'same', 'sealed', has(k))).not.toBe(a);
-    expect(noteTextHash('n1', 'same', 'sealed', has(newDataKey()))).not.toBe(a);
-    expect(noteTextHash('n1', 'same', 'sealed', has(k))).toBe(a);
+    const a = noteTextHash('n1', 'same', has(k));
+    expect(noteTextHash('n2', 'same', has(k))).not.toBe(a);
+    expect(noteTextHash('n1', 'same', has(newDataKey()))).not.toBe(a);
+    expect(noteTextHash('n1', 'same', has(k))).toBe(a);
     // Length-prefixed: moving characters between id and text changes it.
-    expect(noteTextHash('n1s', 'ame', 'sealed', has(k))).not.toBe(a);
+    expect(noteTextHash('n1s', 'ame', has(k))).not.toBe(a);
   });
 });
 
@@ -132,14 +122,14 @@ describe('noteTextHashMatches', () => {
   });
 
   it('checks a keyed hash as a keyed one, under its note', () => {
-    const h = noteTextHash('n1', 'old', 'sealed', has(k));
+    const h = noteTextHash('n1', 'old', has(k));
     expect(noteTextHashMatches('n1', h, 'old', has(k))).toBe(true);
     expect(noteTextHashMatches('n1', h, 'new', has(k))).toBe(false);
     expect(noteTextHashMatches('n2', h, 'old', has(k))).toBe(false);
   });
 
   it('cannot tell without the key, or for a version it does not know', () => {
-    const h = noteTextHash('n1', 'old', 'sealed', has(k));
+    const h = noteTextHash('n1', 'old', has(k));
     expect(noteTextHashMatches('n1', h, 'old', none)).toBeUndefined();
     expect(noteTextHashMatches('n1', `k2.${h!.slice(3)}`, 'old', has(k))).toBeUndefined();
   });
@@ -166,7 +156,7 @@ describe('itemHash', () => {
     const h = itemHash('n1', 'find a plumber', 'sealed', has(k))!;
     expect(h).toMatch(/^k1\.[0-9a-f]{16}$/);
     expect(h).toBe(await webKeyed(k, 'item-key', 'n1', 'find a plumber', 16));
-    expect(noteTextHash('n1', 'find a plumber', 'sealed', has(k))!.slice(0, 19)).not.toBe(h);
+    expect(noteTextHash('n1', 'find a plumber', has(k))!.slice(0, 19)).not.toBe(h);
     expect(itemHash('n2', 'find a plumber', 'sealed', has(k))).not.toBe(h);
     expect(itemHash('n1', 'find a plumber', 'sealed', none)).toBeUndefined();
   });
@@ -174,9 +164,11 @@ describe('itemHash', () => {
 
 describe('hashForm', () => {
   it('is sealed when any field of the note is', () => {
-    expect(hashForm(PLAIN_FORMS)).toBe('plain');
+    // A note stored with nothing sealed.
+    const plain = formsFound({ body: 'Buy milk', title: 'Shopping' });
+    expect(hashForm(plain)).toBe('plain');
     expect(hashForm(undefined)).toBe('plain');
     expect(hashForm(SEALED_FORMS)).toBe('sealed');
-    expect(hashForm({ ...PLAIN_FORMS, title: 'sealed' })).toBe('sealed');
+    expect(hashForm({ ...plain, title: 'sealed' })).toBe('sealed');
   });
 });

@@ -23,12 +23,6 @@ import { ONLINE, STORAGE } from '../platform/platform';
 export const NOTE_KEY_PATH = '/api/note-key';
 /** This device's copy of a gardener's key is kept under this, then the uid. */
 export const NOTE_KEY_PREFIX = 'goblin.noteKey.';
-/**
- * What this device remembered of the gardener's sealing switch, then the
- * uid (2026-11-15, the switch; removed the same day, always sealed). It
- * holds nothing now, and is cleared on every sign-in and sign-out.
- */
-export const OLD_SEALING_PREFIX = 'goblin.sealNotes.';
 
 /** This device could not get its key: offline, signed out, or the service refused. */
 export class NoteKeyUnavailable extends Error {
@@ -111,7 +105,6 @@ export class NoteKeyService {
     this.uid = user.uid;
     this.asked = undefined;
     this.notSetUp.set(false);
-    this.forget(OLD_SEALING_PREFIX);
     this.held.set(this.fromDevice(user.uid));
     void this.ask();
   }
@@ -181,7 +174,6 @@ export class NoteKeyService {
   /** Every gardener's device copy, not only the last one's. */
   private forgetAll(): void {
     this.forget(NOTE_KEY_PREFIX);
-    this.forget(OLD_SEALING_PREFIX);
   }
 
   /** Every entry in this device's storage whose name starts with `prefix`. */

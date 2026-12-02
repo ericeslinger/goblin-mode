@@ -129,7 +129,7 @@ describe('every write sealed', () => {
     // The base is keyed (2026-11-14 rules), for the text it was written over.
     const baseHash = String(stored('a')['baseHash']);
     expect(isKeyedHash(baseHash)).toBe(true);
-    expect(baseHash).toBe(noteTextHash('a', 'Buy milk', 'sealed', () => key));
+    expect(baseHash).toBe(noteTextHash('a', 'Buy milk', () => key));
     // A field the write did not touch keeps its form until written; the
     // write's own trigger seals it (notes/seal-plain.ts).
     expect(stored('a')['synonyms']).toEqual(['groceries']);

@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 
 const FUNCTIONS = fileURLToPath(new URL('..', import.meta.url));
 const FRONTEND = fileURLToPath(new URL('../../../frontend/src', import.meta.url));
+const SCHEMA = fileURLToPath(new URL('../../../schema/src', import.meta.url));
 
 function sources(root: string, dir = root): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -46,6 +47,18 @@ describe('the hash boundary', () => {
     const bare = (l: string) => /\btextHash\b/.test(l);
     expect(where(FUNCTIONS, bare)).toEqual([]);
     expect(where(FRONTEND, bare)).toEqual([]);
+  });
+
+  it('stores only keyed hashes: noteTextHash has no plain way out', () => {
+    // Its plain form went on 2026-12-02 (#349 pass 2). Matching keeps
+    // the plain kind (`noteTextHashMatches`), for a hash stored before
+    // or an out-of-date app's `baseHash`; making one does not.
+    const text = readFileSync(join(SCHEMA, 'text-hash.ts'), 'utf8');
+    const at = text.indexOf('export function noteTextHash(');
+    expect(at).toBeGreaterThan(-1);
+    const fn = text.slice(at, text.indexOf('\n}\n', at));
+    expect(fn).not.toMatch(/\btextHash\(|plain|\bform\b/);
+    expect(fn).toMatch(/keyedHex\(/);
   });
 
   it('calls the schema’s hash helpers on the server only in the codec', () => {
