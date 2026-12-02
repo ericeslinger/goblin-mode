@@ -15,7 +15,8 @@ import { AuthService } from '../auth.service';
 import { DB, type DocData } from '../data/db';
 import { HISTORY_QUERY, HISTORY_SHOWN, type VersionRecord, toVersion } from '../history/history';
 import { NoteKeyService } from '../notes/note-key.service';
-import { type NoteRecord, NotesService, openField } from '../notes/notes.service';
+import { type NoteRecord, NotesService } from '../notes/notes.service';
+import { openField } from '../notes/opened-texts';
 import type { RunRecord } from './activity';
 
 /**

@@ -525,7 +525,11 @@ function noteRefProblems(
     const takesCtx = (fn: ts.FunctionDeclaration) =>
       fn.parameters[0]?.getText() === 'ctx: ToolsContext';
     // The exported function declaration `id` names, imported under its own
-    // name from a module under mcp/tools/ read here; else undefined.
+    // name from a module under mcp/tools/ read here; else undefined. It
+    // must be the one exported declaration of that name, with a body: an
+    // overload signature has none, and the body that runs could take
+    // anything (review of #365, 2026-12-02). No module overloads, so more
+    // than one fails.
     const importedFunction = (id: ts.Identifier): ts.FunctionDeclaration | undefined => {
       const spec = symbolOf(id)?.declarations?.[0];
       if (!spec || !ts.isImportSpecifier(spec)) return undefined;
@@ -534,12 +538,15 @@ function noteRefProblems(
       const m = /^\.\/([\w-]+)$/.exec(from);
       const target = m && program.getSourceFile(`/tools/${m[1]}.ts`);
       if (!target) return undefined;
-      return target.statements.find(
+      const exported = target.statements.filter(
         (st): st is ts.FunctionDeclaration =>
           ts.isFunctionDeclaration(st) &&
           st.name?.text === id.text &&
           !!st.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword),
       );
+      if (exported.length > 1)
+        say(id, `${exported.length} exported declarations of ${id.text}, not 1`);
+      return exported.length === 1 && exported[0].body ? exported[0] : undefined;
     };
     // Whether `id` names `name` imported, under that name, from `from`.
     const importedFrom = (id: ts.Identifier, from: string, name: string) => {
@@ -1040,6 +1047,19 @@ describe('the note text boundary', () => {
         'export async function read(ctx: ToolsContext, id: string) {\n  return ctx.readNote(id);\n}',
       ),
     ).toEqual([]);
+    // Review of #365: an overloaded export is held to its body, not to a
+    // signature that takes a context; and a signature alone is no body.
+    const reader =
+      "import { read } from './b';\nasync function f(ctx: ToolsContext) {\n  return read(ctx);\n}";
+    expect(
+      pair(
+        reader,
+        'export function read(ctx: ToolsContext): unknown;\nexport function read(x: any) {\n  return x.notes();\n}',
+      ),
+    ).not.toEqual([]);
+    expect(pair(reader, 'export declare function read(ctx: ToolsContext): unknown;')).not.toEqual(
+      [],
+    );
     for (const leak of [
       'export function leak(ctx: ToolsContext) {\n  return ctx;\n}',
       'export function leak(ctx: ToolsContext) {\n  return ctx.db;\n}',

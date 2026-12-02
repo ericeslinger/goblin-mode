@@ -24,10 +24,19 @@ function sources(root: string, dir = root): string[] {
     return name.endsWith('.ts') && !name.endsWith('.spec.ts') ? [relative(root, path)] : [];
   });
 }
-const code = (path: string) =>
-  readFileSync(path, 'utf8')
+/**
+ * The lines of `text` that hold code. A comment opened and closed on one
+ * line is taken out and the code after it kept, so `/** x *\/ inject(...)`
+ * is read (review of #365, 2026-12-02); a line that is then a comment
+ * (`//`, a line of a block comment, or one opening it) is dropped.
+ * Strings are not parsed.
+ */
+const codeLines = (text: string) =>
+  text
     .split('\n')
-    .filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l));
+    .map((l) => l.replace(/\/\*.*?\*\//g, ''))
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
+const code = (path: string) => codeLines(readFileSync(path, 'utf8'));
 const where = (root: string, test: (line: string) => boolean) =>
   sources(root)
     .filter((f) => code(join(root, f)).some(test))
@@ -322,6 +331,16 @@ describe('the sealing boundary', () => {
       `const raw = inject(notes.NOTES_API);`,
     ];
     for (const p of planted) expect(injectsNotesApi(p), p).toBe(1);
+    // Behind a comment that closes on its line, it is still read (review
+    // of #365); a line that is only a comment is not.
+    const hidden = [`/** x */ inject(NOTES_API);`, `/* x */ const a = inject(NOTES_API);`];
+    for (const p of hidden) expect(injectsNotesApi(codeLines(p).join('\n')), p).toBe(1);
+    const comments = [
+      `// inject(NOTES_API);`,
+      `/** inject(NOTES_API) */`,
+      `/**\n * inject(NOTES_API);\n */`,
+    ];
+    for (const p of comments) expect(injectsNotesApi(codeLines(p).join('\n')), p).toBe(0);
     const fine = [
       `private readonly notes = inject(NotesService);`,
       `{ provide: NOTES_API, useValue: api }`,

@@ -12,7 +12,7 @@ import { httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
 import { FIREBASE } from '../firebase';
 import { NoteKeyService } from '../notes/note-key.service';
-import { openRecordField } from '../notes/notes.service';
+import { openRecordField } from '../notes/opened-texts';
 import { SETTINGS_API } from '../theme/theme-sync.service';
 
 /** The call that starts a run (onCall), as a seam for unit specs. */
