@@ -12,8 +12,9 @@
 // part of the NotesContext the class builds (notes-context.ts): every
 // write goes through its sealed api, a concept's other names are sealed
 // by its `inForm`, its storage is the three waiting keys alone
-// (`conceptStore`), and nothing is written through Firestore here. Imports run one way: notes.service.ts to
-// this file, never back at runtime (sealing-boundary.spec.ts checks).
+// (`conceptStore`), and nothing is written through Firestore here.
+// Imports run one way: notes.service.ts to this file, never back at
+// runtime (sealing-boundary.spec.ts checks).
 import { parseNote, wikiLinkTargets } from '@mossgoblin/editor/grammar';
 import {
   type ProjectKind,

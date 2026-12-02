@@ -908,6 +908,21 @@ it. `FakeDb.serve` takes a path, to answer one listener; a range
 filter passes over a stored map or array only, and an operand it
 cannot order still throws (review of #353).
 
+*Its types and pure helpers in a file of their own (#349 pass 4,
+2026-12-02).* `habits/habit-records.ts` holds the record and view
+types (`HabitRecord`, `PlacedHabit`, `NewHabit`, and the shapes of an
+undo, a refusal, a lost answer, a held answer, a draft and a waiting
+write) and the free functions that hold no state: `toRecord`,
+`readDays`, `dayEmpty`, `answerFields`, `storedTimes`,
+`storedWeekday` and `onItsDay`. They moved unchanged and import only
+the schema (and types from `DB` and `habit-lines.ts`);
+`habits.service.ts` re-exports what it exported. The service keeps
+the storage keys (`HELD_ANSWERS_KEY`, `ANSWER_DRAFTS_KEY`) and
+`owned`, which writes the device's storage, as the held answers are a
+keystroke path of their own; `FRESH_MS`, which reads Right Now's tick
+from the reminders service; `SCHEDULES` and `TIME`, which only the
+class reads; and every method.
+
 **Push, attachments and the Reader's feeds on the seam (#349, fifth
 change, 2026-12-01).** Their Firestore halves moved onto `DB`; each
 token keeps only what is not Firestore. `PUSH_API` holds the browser's
@@ -957,6 +972,19 @@ and stage each shelf's answer with `emit`. Notes is the one service
 left off the seam; it moves with its split in pass 4. (Changed
 2026-12-02: the split left it off, with its own sealed seam; The
 Notes service by file, below.)
+
+*Its pure top in files of its own (#349 pass 4, 2026-12-02).* The
+item record (`ItemRecord`, `EnclosureRecord`) and `toItem`, with the
+helpers only they use, are in `reader/item-record.ts`; the queries
+above, their limits (`UNREAD_LIMIT`, `READ_LIMIT`,
+`EPISODES_PER_SHOW`, `QUEUE_LIMIT`) and the `Shelf` and `ShelfPart`
+types are in `reader/item-queries.ts`. Both moved unchanged and
+import only the schema (and `DB`'s `Query`, as a type);
+`items.service.ts` re-exports every name it exported, so no importer
+changed. The class keeps the rest: the listeners' keys (`ShelfKey`,
+`SPLIT`, `SPLIT_KEY`), the listening (#248's module switch), the
+listening queue, which reads the class's signals and writes through
+its `merge` and `mergeMany`, and the formatters.
 
 **Settings and shares on the seam (#349, second change, 2026-12-01).**
 `SETTINGS_API` stays a token: it is the kept-until-acknowledged
@@ -1055,13 +1083,22 @@ is the first argument of a function imported by name from a file
 beside it, every declaration of which is an exported function whose
 first parameter is `ctx` typed as one of the named Picks in
 `notes-context.ts`, imported under its own name. `ctx` is never
-destructured from `this`. Out of the guards' sight, and left to
-review: a call made by `bind`, `call` or `Reflect.apply`; a path built
-as a template string, or `paths` imported under another name; casts
-(`ctx as any` inside a module, a key cast past a keyed store's type,
-which throws at run time); a write through another app file a module
-imports (`DB` itself refuses notes and shares); and anything in a
-string, since the line rules do not parse strings.
+destructured from `this`. Since the review of #370 (2026-12-02) the
+guard also holds the keyed stores' lists: read by parsing
+`context()`, each key resolved to its constant's string,
+`shareStore` reaches exactly `goblin.publicCopyWrites` and
+`conceptStore` exactly `goblin.pendingConcepts`,
+`goblin.pendingMoods` and `goblin.pendingItems`, each list an array
+literal of key constants, so a key added, a spread or a variable in
+its place fails. Out of the guards' sight, and left to review: a call
+made by `bind`, `call` or `Reflect.apply`; the context, or any field,
+reached another way, as by `Object.values(this)`; a further parameter
+of a module function typed `NotesContext` (only the first is read); a
+path built as a template string, or `paths` imported under another
+name; casts (`ctx as any` inside a module, a key cast past a keyed
+store's type, which throws at run time); a write through another app
+file a module imports (`DB` itself refuses notes and shares); and
+anything in a string, since the line rules do not parse strings.
 
 *The Kitchen writes stay (2026-12-02).* The last planned move,
 recipes and Kitchen into `kitchen-writes.ts`, was weighed and not
@@ -1071,15 +1108,36 @@ made. Counted by the members each function reaches: `makeContext`,
 `ensurePantry` add to `written`; `sharedRecipe` needs `sharedWrites`;
 `importFailed` and `dismissImport` need `writeFields`; `writeRecipe`
 needs `storedDoc`; and `addRecipeNote` calls `save`. That is five new
-members, and two of them reach the keystroke path: `save` itself, and
-`written`, the ids this device wrote this session, which `sealWrite`
-takes an id out of when a whole write waits for the key and which
-`heldNew` and `exists` read. A narrow `markWritten(id)` would compile,
-but it would let a module change what the held-for-key path decides,
-so the region stays in the class, beside the code that owns that set.
+members (`newId`, `written`, `sharedWrites`, `writeFields`,
+`storedDoc`), and `save` besides; two of those six reach the keystroke
+path: `save` itself, and `written`, the ids this device wrote this
+session, which `sealWrite` takes an id out of when a whole write waits
+for the key and which `heldNew` and `exists` read. A narrow
+`markWritten(id)` would compile, but it would let a module change what
+the held-for-key path decides, so the region stays in the class,
+beside the code that owns that set.
 The condition for moving it (the review of #369) was at most about
 three new members and nothing from `save`, the replays, `sealWrite` or
 the held-for-key state.
+
+**Pass 4, closed (#349, 2026-12-02).** Pass 4 split the largest
+files by what each holds, moving code unchanged behind the same
+public faces: `mcp/tools.ts` by module into `mcp/tools/` (Code
+layout: the tools by module); `notes.service.ts` into the record, the
+opened texts, the public-copy writes and the concept writes, the last
+two over their parts of a context (above); and the pure top of the
+Reader's items service and of the habits service (The Reader's items
+on the seam, Habits on the seam, above). Weighed and deliberately not
+split, so a later agent need not redo the analysis:
+`packages/schema/src/model.ts`, a declarative contract of one schema
+per stored collection, read top to bottom against its write-path
+table and read by the rules generator, where size is not complexity
+(its gap, the `paths` builders no unit spec called, is closed instead
+by `schema/src/paths.spec.ts`, which pins each builder's string); the
+Kitchen writes, which stay in NotesService for the reasons and on the
+condition above; and the Reader's listening queue, with the listening
+itself, which stay in ItemsService because their state is the
+class's.
 
 **Note URLs (#27, 2026-10-07).** Every note lives at `/n/<id>`, with
 no slug (Eric, 2026-10-06); `/` is the capture note, the one the
