@@ -37,6 +37,9 @@ import { type HabitUndoable, HabitsService, answerFields } from './habits.servic
  * module on; until the modules are read, only that it is loading
  * (review of #328, 2026-11-21); signed out, only sign-in.
  *
+ * Noticed (step 8 of #324, 2026-12-02): a Done here that lands on a
+ * round moment adds its one line to the status, beside its Undo.
+ *
  * Focus (review of #328): Undo pressed, or lapsing with the focus on
  * it, puts the focus on the Done of the day it undid; a habit archived
  * or unarchived takes the focus with it, to its Unarchive or its Edit
@@ -141,6 +144,9 @@ import { type HabitUndoable, HabitsService, answerFields } from './habits.servic
             @if (habits.undoable(); as last) {
               <span>{{ last.message }}</span>
               <button #undoButton type="button" class="link" (click)="undo()">Undo</button>
+              @if (notice(); as n) {
+                <span class="notice">{{ n.line }}</span>
+              }
             }
           </div>
           <app-habit-refusals />
@@ -240,6 +246,18 @@ import { type HabitUndoable, HabitsService, answerFields } from './habits.servic
       font-size: 14px;
       color: var(--quiet);
     }
+    /* Noticed (step 8 of #324): its own line, faded in over
+       var(--motion), which is 0 under reduced motion. */
+    .notice {
+      flex-basis: 100%;
+      overflow-wrap: anywhere;
+      transition: opacity var(--motion);
+    }
+    @starting-style {
+      .notice {
+        opacity: 0;
+      }
+    }
     .muted {
       color: var(--quiet);
     }
@@ -276,6 +294,16 @@ export class Habits {
   protected readonly answer = signal<HabitAnswer>('done');
   protected readonly choices = signal<string[]>([]);
   protected readonly template = signal<string | undefined>(undefined);
+  /**
+   * Noticed's line (step 8 of #324, 2026-12-02), in the status region
+   * with the Undo of the tick that made it, said once; Right Now keeps it
+   * for the rest of the day.
+   */
+  protected readonly notice = computed(() => {
+    const n = this.habits.notice();
+    const u = this.habits.undoable();
+    return n && u?.habit === n.habit && u.day === n.day ? n : null;
+  });
   /** The answer in the form is one a habit can hold. */
   protected readonly answerOk = computed(
     () => answerFields(this.answer(), this.choices(), this.template()) !== undefined,

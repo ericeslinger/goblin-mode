@@ -22,6 +22,7 @@ import { TemplatesService } from '../templates/templates.service';
 import {
   ANSWER_DRAFTS_KEY,
   FRESH_MS,
+  HABIT_NOTICES_KEY,
   HELD_ANSWERS_KEY,
   HabitsService,
   answerFields,
@@ -1187,5 +1188,236 @@ describe('HabitsService (#324)', () => {
       expect(answerFields('note', undefined, 't')).toEqual({ answer: 'note', template: 't' });
       expect(answerFields('note', undefined, undefined)).toBeUndefined();
     });
+  });
+});
+
+describe('Noticed (step 8 of #324, 2026-12-02)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+  });
+
+  const done = { state: 'done' as const };
+  /** Done on each of `days` of a month log, "01" to "31". */
+  const doneOn = (...days: string[]) => Object.fromEntries(days.map((d) => [d, done]));
+  /** Six done days to yesterday, the 5th of October: a tick today makes seven. */
+  const sixDays = (id: string) => ({
+    [`${id}_2026-09`]: doneOn('30'),
+    [`${id}_2026-10`]: doneOn('01', '02', '03', '04', '05'),
+  });
+
+  it('says a seventh day running once, from the tick made here, with a leaf', () => {
+    const { habits, db, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    // The write is made and never waited on; offline or not, the line
+    // is worked out from what is held, with the tick laid over it.
+    expect(db.set).toHaveBeenCalledTimes(1);
+    TestBed.tick();
+    expect(habits.notice()).toEqual({
+      habit: 'floss',
+      day: '2026-10-06',
+      name: 'Floss',
+      line: 'Floss: seven in a row. The moss has noticed.',
+    });
+    expect(habits.placed()[0].strip.map((d) => d.milestone)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      7,
+    ]);
+    const kept = JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!);
+    expect(kept.u1).toMatchObject({
+      day: '2026-10-06',
+      said: ['floss|milestone|7|2026-10-06'],
+      last: { floss: 'daily-7-c' },
+    });
+  });
+
+  it('shows the line offline as online', () => {
+    const { habits, db, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    db.offline();
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe('Floss: seven in a row. The moss has noticed.');
+  });
+
+  it('says one line a day: a second moment that day gets its leaf only', () => {
+    const { habits, push, setNow } = setup();
+    push(
+      [
+        habitDoc('floss', { name: 'Floss' }),
+        habitDoc('walk', { name: 'Walk' }),
+        // Made on the 1st, so its whole history is in October's log.
+        habitDoc('read', { name: 'Read', createdAt: NOW - 5 * DAY }),
+      ],
+      {
+        ...sixDays('floss'),
+        ...sixDays('walk'),
+        'read_2026-10': doneOn('01', '02', '03', '04', '05', '06'),
+      },
+    );
+    const by = (id: string) => habits.placed().find((h) => h.id === id)!;
+    habits.log(by('floss'), '2026-10-06', 'done');
+    habits.log(by('walk'), '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()?.habit).toBe('floss');
+    expect(by('walk').strip[6].milestone).toBe(7);
+    // The next day, the first moment speaks.
+    setNow(NOW + DAY);
+    vi.advanceTimersByTime(TICK_MS);
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    habits.log(by('read'), '2026-10-07', 'done');
+    TestBed.tick();
+    expect(habits.notice()).toMatchObject({
+      habit: 'read',
+      line: 'Read: a whole week, every day of it.',
+    });
+  });
+
+  it('takes the line back with Undo, so ticking again says it again', () => {
+    const { habits, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()).not.toBeNull();
+    habits.undo();
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    expect(JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1).toEqual({
+      day: '2026-10-06',
+      said: [],
+      last: {},
+    });
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe('Floss: seven in a row. The moss has noticed.');
+  });
+
+  it('keeps the line for a reload, and puts it away for good', () => {
+    const first = setup();
+    first.push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    first.habits.log(first.habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    const logs = { ...sixDays('floss') };
+    logs['floss_2026-10'] = { ...logs['floss_2026-10'], '06': done };
+    // A reload: the same device, a new app.
+    TestBed.resetTestingModule();
+    const again = setup();
+    again.push([habitDoc('floss', { name: 'Floss' })], logs);
+    expect(again.habits.notice()?.line).toBe('Floss: seven in a row. The moss has noticed.');
+    again.habits.putNoticeAway();
+    expect(again.habits.notice()).toBeNull();
+    TestBed.resetTestingModule();
+    const later = setup();
+    later.push([habitDoc('floss', { name: 'Floss' })], logs);
+    expect(later.habits.notice()).toBeNull();
+    // Put away is still a line said today: another moment is leaf only.
+    expect(later.habits.placed()[0].strip[6].milestone).toBe(7);
+  });
+
+  it('says nothing for a day logged elsewhere, though its leaf shows', () => {
+    const { habits, push } = setup();
+    const logs = { ...sixDays('floss') };
+    logs['floss_2026-10'] = { ...logs['floss_2026-10'], '06': done };
+    push([habitDoc('floss', { name: 'Floss' })], logs);
+    expect(habits.notice()).toBeNull();
+    expect(habits.placed()[0].strip[6].milestone).toBe(7);
+  });
+
+  it('reads one habit back while its Undo stands, and lets the month go after', () => {
+    // Saturday 10 October: a run from 11 September, the strip reading
+    // only October.
+    const { habits, server, push } = setup({ now: NOW + 4 * DAY });
+    const oct = doneOn('01', '02', '03', '04', '05', '06', '07', '08', '09');
+    const sep = doneOn(...Array.from({ length: 20 }, (_, i) => String(11 + i)));
+    push(
+      [
+        habitDoc('floss', { name: 'Floss', createdAt: NOW - 90 * DAY }),
+        habitDoc('walk', { name: 'Walk', createdAt: NOW - 90 * DAY }),
+      ],
+      { 'floss_2026-10': oct, 'walk_2026-10': oct },
+    );
+    expect(server.logs()).toEqual(['floss_2026-10', 'walk_2026-10']);
+    habits.log(habits.placed()[0], '2026-10-10', 'done');
+    TestBed.tick();
+    // Not known yet: nothing said, September asked for, for Floss alone.
+    expect(habits.notice()).toBeNull();
+    expect(server.logs()).toEqual(['floss_2026-10', 'walk_2026-10', 'floss_2026-09']);
+    server.log('floss_2026-09', sep);
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe('Floss: thirty days. Something has taken root.');
+    expect(server.stopped()).toContain('floss_2026-09');
+  });
+
+  it('says nothing once the Undo has gone before the month came', () => {
+    const { habits, server, push } = setup({ now: NOW + 4 * DAY });
+    const oct = doneOn('01', '02', '03', '04', '05', '06', '07', '08', '09');
+    push([habitDoc('floss', { name: 'Floss', createdAt: NOW - 90 * DAY })], {
+      'floss_2026-10': oct,
+    });
+    habits.log(habits.placed()[0], '2026-10-10', 'done');
+    TestBed.tick();
+    expect(server.logs()).toContain('floss_2026-09');
+    vi.advanceTimersByTime(UNDO_MS);
+    TestBed.tick();
+    expect(server.logs()).toEqual(['floss_2026-10']);
+    expect(habits.notice()).toBeNull();
+  });
+
+  it('says nothing, and leaves no leaf, with Notice runs off; nothing with the module off', () => {
+    const { habits, modules, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    modules.configureHabits({ notice: false });
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    expect(habits.placed()[0].strip[6].milestone).toBeUndefined();
+    expect(localStorage.getItem(HABIT_NOTICES_KEY)).toBeNull();
+    modules.configureHabits({ notice: true });
+    habits.undo();
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()).not.toBeNull();
+    modules.set('habits', false);
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+  });
+
+  it('names the run that ended last while none runs, and only one that did', () => {
+    const { habits, modules, push } = setup();
+    const sep = doneOn('23', '24', '25', '26', '27', '28', '29', '30');
+    push([habitDoc('meds', { name: 'Evening meds' }), habitDoc('new', { name: 'New' })], {
+      'meds_2026-09': sep,
+      'meds_2026-10': doneOn('01', '02', '03'),
+    });
+    const by = (id: string) => habits.placed().find((h) => h.id === id)!;
+    expect(by('meds').streak).toEqual({ count: 0, complete: true });
+    expect(by('meds').lastRun).toEqual({ count: 11, end: '2026-10-03' });
+    expect(by('new').lastRun).toBeUndefined();
+    modules.configureHabits({ notice: false });
+    expect(by('meds').lastRun).toBeUndefined();
+  });
+
+  it('takes the line back when the server refuses the tick', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { habits, db, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    refuseOnce(db, 'users/u1/habitLogs/floss_2026-10');
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    await settle();
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    expect(JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1.said).toEqual([]);
   });
 });

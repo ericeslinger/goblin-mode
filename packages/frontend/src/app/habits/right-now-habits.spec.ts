@@ -349,3 +349,59 @@ describe('Right Now’s Habits (#324)', () => {
     });
   });
 });
+
+describe('Noticed on Right Now (step 8 of #324, 2026-12-02)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const done = { state: 'done' as const };
+  /** Six done days to yesterday: a tick today makes seven. */
+  const sixDays = {
+    'floss_2026-09': { '30': done },
+    'floss_2026-10': { '01': done, '02': done, '03': done, '04': done, '05': done },
+  };
+
+  it('says the line with Undo, then rests it until put away, the focus to the heading', async () => {
+    const r = await render();
+    await r.push([]);
+    await r.habits(
+      [habitDoc('floss', { name: 'Floss' }), habitDoc('run', { name: 'Run' })],
+      sixDays,
+    );
+    buttonNamed(r.el, 'Done: Floss')!.click();
+    await r.fixture.whenStable();
+    const status = section(r.el)!.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain('Floss: done');
+    // Inside the status region, so said once after "Floss: done".
+    expect(status.querySelector('.notice')?.textContent).toContain(
+      'Floss: seven in a row. The moss has noticed.',
+    );
+    // The Undo lapses: the line rests outside the region, said no more.
+    r.habitsService.undoable.set(null);
+    await r.fixture.whenStable();
+    expect(status.textContent?.trim()).toBe('');
+    const resting = section(r.el)!.querySelector('p.notice');
+    expect(resting?.textContent).toContain('Floss: seven in a row. The moss has noticed.');
+    // Another tick's Undo does not read it again.
+    buttonNamed(r.el, 'Skip: Run')!.click();
+    await r.fixture.whenStable();
+    expect(status.textContent).not.toContain('seven in a row');
+    expect(section(r.el)!.querySelector('p.notice')).not.toBeNull();
+    buttonNamed(r.el, 'Put away the line about Floss')!.click();
+    await r.fixture.whenStable();
+    expect(section(r.el)!.textContent).not.toContain('seven in a row');
+    expect(document.activeElement).toBe(section(r.el)!.querySelector('h2 a'));
+  });
+
+  it('takes the line away with Undo', async () => {
+    const r = await render();
+    await r.push([]);
+    await r.habits([habitDoc('floss', { name: 'Floss' })], sixDays);
+    buttonNamed(r.el, 'Done: Floss')!.click();
+    await r.fixture.whenStable();
+    expect(section(r.el)!.textContent).toContain('seven in a row');
+    buttonNamed(r.el, 'Undo')!.click();
+    await r.fixture.whenStable();
+    expect(section(r.el)!.textContent).not.toContain('seven in a row');
+  });
+});

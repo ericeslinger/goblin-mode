@@ -657,6 +657,97 @@ test('habits: on its own weekday, on Right Now that day only', async ({ page }) 
   expect(stored).toEqual(['done']);
 });
 
+// Noticed (step 8 of #324, 2026-12-02): a daily habit is made yesterday
+// on a clock set back a day (never ahead), and the six days before
+// today, the last of them yesterday, are written as admin. Ticked today
+// on Right Now it is a seventh day running, and one of that moment's
+// three lines is said with the Undo; Undo takes it, a tick brings it
+// back, a reload keeps it, resting outside the status, and Put away puts
+// it away for good. The Habits screen leaves a leaf on today, read with
+// the day.
+test('habits: a run noticed', async ({ page }) => {
+  test.setTimeout(150_000);
+  await signInAs(page, OWNER);
+  await switchModulesOn(page, 'Habits');
+  const realNow = Date.now();
+  await page.clock.setFixedTime(realNow - DAY);
+  await page.goto('/habits');
+  await addHabit(page, 'Metamucil');
+  await letItSave(page);
+  await expect.poll(storedHabitIds).toHaveLength(1);
+  const [id] = await storedHabitIds();
+  // The six days before today, by month: a run can cross a month's start.
+  const byMonth = new Map<string, string[]>();
+  for (let i = 1; i <= 6; i++) {
+    const day = new Date(realNow - i * DAY).toISOString().slice(0, 10);
+    byMonth.set(day.slice(0, 7), [...(byMonth.get(day.slice(0, 7)) ?? []), day.slice(8)]);
+  }
+  const at = new Date(realNow - DAY).toISOString();
+  for (const [month, keys] of byMonth) {
+    const fields = Object.fromEntries(
+      keys.map((k) => [
+        k,
+        { mapValue: { fields: { state: { stringValue: 'done' }, at: { timestampValue: at } } } },
+      ]),
+    );
+    await seedLog(`${id}_${month}`, { days: { mapValue: { fields } } });
+  }
+
+  // Today: the six are read (the streak spares today, still open).
+  await page.clock.setFixedTime(realNow);
+  await page.goto('/habits');
+  const metamucil = card(page, 'Metamucil');
+  await expect(metamucil).toContainText('Streak: 6 days');
+
+  // Ticked on Right Now: the seventh day running, said with the Undo.
+  await page.goto('/right-now');
+  const section = habitsOnRightNow(page);
+  const noticed =
+    /Metamucil: (seven days running\.|a whole week, every day of it\.|seven in a row\. The moss has noticed\.)/;
+  await section.getByRole('button', { name: 'Done: Metamucil' }).click();
+  const status = section.getByRole('status');
+  await expect(status).toContainText('Metamucil: done');
+  await expect(status).toContainText(noticed);
+  const said = ((await section.textContent()) ?? '').match(noticed)![0];
+  await noSeriousViolations(page);
+
+  // Undo takes it with the tick; ticked again, the same line is back.
+  await section.getByRole('button', { name: 'Undo' }).click();
+  await expect(section.getByRole('button', { name: 'Done: Metamucil' })).toBeVisible();
+  await expect(section).not.toContainText(noticed);
+  await section.getByRole('button', { name: 'Done: Metamucil' }).click();
+  await expect(status).toContainText(said);
+
+  // A reload keeps it, resting outside the status now the Undo is gone.
+  await letItSave(page);
+  await page.reload();
+  await expect(section).toContainText('Done today: Metamucil');
+  await expect(section).toContainText(said);
+  // No Undo stands after a reload, so there may be no status at all.
+  await expect(section.getByRole('status').filter({ hasText: said })).toHaveCount(0);
+  await noSeriousViolations(page);
+
+  // Put away: gone, the focus on the heading, and gone after a reload.
+  await section.getByRole('button', { name: 'Put away the line about Metamucil' }).click();
+  await expect(section).not.toContainText(said);
+  await expect(section.getByRole('link', { name: 'Habits' })).toBeFocused();
+  await page.reload();
+  await expect(section).toContainText('Done today: Metamucil');
+  await expect(section).not.toContainText(said);
+
+  // The Habits screen: seven days, today's leaf read with the day.
+  await page.goto('/habits');
+  await expect(metamucil).toContainText('Streak: 7 days');
+  const days = metamucil
+    .getByRole('list', { name: 'The last seven days of Metamucil' })
+    .getByRole('listitem');
+  await expect(days.nth(6)).toContainText(': done, 7 days running');
+  await expect(days.nth(5)).toContainText(': done');
+  await expect(days.nth(5)).not.toContainText('running');
+  expect(await noSidewaysScroll(page)).toBe(true);
+  await noSeriousViolations(page);
+});
+
 /** The owner's stored documents in `collection` as admin: each one's fields, by id. */
 async function storedDocs(collection: string): Promise<Record<string, Record<string, unknown>>> {
   const res = await fetch(
