@@ -215,6 +215,26 @@ today's names (the schema's `backlinks`, `oftenTogether` and
 with empty stored `links` count, and a synonym added today links notes
 written last week.
 
+*Where the code is (#349 pass 4, 2026-12-02).* The concept writes
+moved out of `notes.service.ts`, unchanged, into
+`notes/concept-writes.ts`: `plantConcepts`, `createConcept`,
+`createItem`, `makePendingConcepts` (with `donePending` and the three
+waiting keys, `goblin.pendingConcepts`, `goblin.pendingMoods` and
+`goblin.pendingItems`), `updateConcept` and `writeConcept`, as free
+functions over the `NotesContext` the public copy's move set up
+(Sharing a public copy, Where the code is). NotesService keeps each
+public one as a one-line delegation, `updateConcept` with its
+signature as it was. It also keeps `making`, the set of names being
+made now: one per service, so it cannot be module state. And it
+keeps the calls that make the waiting names, from the first
+snapshot's listener and on `online`, in the same places and order;
+`rename`, which writes a concept through `writeConcept`; and
+`setDeleted`, through which a waiting name in Trash comes back
+(#230). A concept's other names are sealed by the class's `inForm`,
+reached through the context, and every write goes through the
+context's api, the class's sealed seam: `set` and `createIfAbsent`
+join it here.
+
 **Projects (#41, Eric, 2026-10-08).** A project is a concept with
 `conceptType: 'project'` and three real fields: `parent` (another
 project), `projectKind` (build or content) and `projectStatus` (new,
@@ -7408,8 +7428,11 @@ the MCP tools' split set (`mcp/tools/context.ts`): NotesService keeps
 its public face, each of the three acts a one-line delegation, and
 builds the context privately from its own members, every one read
 when used (`uid` follows sign-in), with `api` its sealed seam
-narrowed to the four calls the module makes (`commit`, `synced`,
-`serverTime`, `removeField`). The class keeps the record's signal
+narrowed to the calls the modules make (here `commit`, `synced`,
+`serverTime`, `removeField`). Since the concept move the same day
+(review of #368), the class binds the Firestore into `api` itself,
+so a module holds no database handle: `ctx.api.commit(writes)`, not
+`ctx.api.commit(ctx.fb.db, writes)`. The class keeps the record's signal
 (`copyWrites`, built after the context, since its initialiser reads
 storage through it), what is shown from it (`sharesWaiting`,
 `shared`, `shareRefusal`) and the `storage` listener. What seals and
@@ -7419,8 +7442,13 @@ the raw `NOTES_API` and its one injection, the `api` field,
 hash-boundary.spec.ts). The module names neither `NOTES_API` nor
 `sealText(`, imports `notes.service.ts` only for types, and imports
 no Firestore; a sealing-boundary test holds every module over the
-context to that. The concept and Kitchen writes are to move the same
-way, in later changes of #349.
+context to that, and further: no SDK write call by name and no
+write method on anything but the context; note and share paths named
+only in listed files; and every call in `notes.service.ts` that hands
+over `this.ctx` reaches an exported function, beside it, whose first
+parameter is `ctx: NotesContext` (review of #368, read by parsing).
+The concept writes moved the same way the same day (Data model,
+Note, after Concept page); the Kitchen writes are to follow.
 
 *The server's side.* `noteHistory` stops a share first, on every note
 write that puts the note in Trash, deletes it, or drops or changes its

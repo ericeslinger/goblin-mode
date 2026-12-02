@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SEALED_FIELDS } from '@mossgoblin/schema';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 // Always sealed (2026-11-15; from the gardener's switch the same day):
@@ -37,6 +38,9 @@ const codeLines = (text: string) =>
     .map((l) => l.replace(/\/\*.*?\*\//g, ''))
     .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
 const code = (path: string) => codeLines(readFileSync(path, 'utf8'));
+/** What the filter before #365 kept: it dropped a line that began with `/**`. */
+const oldCodeLines = (text: string) =>
+  text.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l));
 const where = (root: string, test: (line: string) => boolean) =>
   sources(root)
     .filter((f) => code(join(root, f)).some(test))
@@ -71,6 +75,161 @@ const importsFirestore = (text: string) =>
   /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:firebase|@firebase|@angular\/fire)\/firestore(?:\/[\w-]+)?['"]/.test(
     text,
   );
+
+/**
+ * The Firestore SDK's writes in `text` not reached through the context:
+ * a call of one of its write functions by name (`setDoc`, `updateDoc`,
+ * `deleteDoc`, `addDoc`, `writeBatch`, `runTransaction`, the web SDK's
+ * whole write surface outside the batch and transaction objects), and a
+ * call of `.set(`, `.update(`, `.delete(` or `.commit(` (those objects'
+ * write methods) on anything but a member of `ctx`. So a module over the
+ * context makes no write but the context's; a local Map's `.set(` is
+ * flagged too, and would be a deliberate edit here.
+ */
+function sdkWrites(text: string): string[] {
+  const found: string[] = [];
+  for (const m of text.matchAll(
+    /\b(?:setDoc|updateDoc|deleteDoc|addDoc|writeBatch|runTransaction)\s*\(/g,
+  )) {
+    found.push(m[0]);
+  }
+  for (const m of text.matchAll(/\.\s*(?:set|update|delete|commit)\s*\(/g)) {
+    const receiver = receiverAt(text, m.index);
+    if (!/^ctx\b/.test(receiver)) found.push(`${receiver}${m[0]}`);
+  }
+  return found;
+}
+
+/** A note's or a share's path, or the notes collection's. */
+const NOTE_OR_SHARE_PATH = /\bpaths\.(?:notes?|share)\(/;
+/**
+ * The app's non-spec files that name a note's or a share's path
+ * (review of #368): the service and its modules, and the share
+ * controls, which watch a share read only. A new one is a deliberate
+ * edit here.
+ */
+const NAMES_NOTE_OR_SHARE_PATH = [
+  'app/notes/concept-writes.ts',
+  'app/notes/note-shares.ts',
+  'app/notes/notes.service.ts',
+  'app/public-copy/share-controls.ts',
+];
+
+/**
+ * What is wrong with each place `service` (notes.service.ts's text)
+ * hands over its context, and how many calls hand it over well (review
+ * of #368). Every `.ctx` in it must be `this.ctx` as the first argument
+ * of a call of a function imported by name, not as a type, from a file
+ * beside it under app/notes/ (not the service), and every declaration
+ * of that function there must be an exported function declaration
+ * whose first parameter is `ctx: NotesContext`, that file's
+ * `NotesContext` being the one imported from './notes-context'. So a
+ * module typed `ctx: any`, an arrow, a re-export from elsewhere or a
+ * local stand-in for the type is not taken. `moduleText` reads a sibling
+ * by its import specifier.
+ */
+function contextCalls(
+  service: string,
+  moduleText: (spec: string) => string | undefined,
+): { calls: number; problems: string[] } {
+  const parse = (name: string, text: string) =>
+    ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+  const imported = (sf: ts.SourceFile) => {
+    const out = new Map<string, { spec: string; name: string; typeOnly: boolean }>();
+    for (const st of sf.statements) {
+      if (!ts.isImportDeclaration(st) || !st.importClause) continue;
+      const spec = (st.moduleSpecifier as ts.StringLiteral).text;
+      const named = st.importClause.namedBindings;
+      if (!named || !ts.isNamedImports(named)) continue;
+      for (const el of named.elements) {
+        out.set(el.name.text, {
+          spec,
+          name: (el.propertyName ?? el.name).text,
+          typeOnly: st.importClause.isTypeOnly || el.isTypeOnly,
+        });
+      }
+    }
+    return out;
+  };
+  const sf = parse('notes.service.ts', service);
+  const imports = imported(sf);
+  const problems: string[] = [];
+  let calls = 0;
+  const takesContext = (spec: string, name: string): string | undefined => {
+    if (!/^\.\/[\w-]+$/.test(spec) || spec === './notes.service') return `from ${spec}`;
+    const text = moduleText(spec);
+    if (text === undefined) return `no file ${spec}`;
+    const mod = parse(`${spec}.ts`, text);
+    const ctxType = imported(mod).get('NotesContext');
+    if (ctxType?.spec !== './notes-context' || ctxType.name !== 'NotesContext') {
+      return `${spec}: NotesContext not imported from ./notes-context`;
+    }
+    let declared = 0;
+    let wrong: string | undefined;
+    const walk = (node: ts.Node) => {
+      const named = (node as { name?: ts.Node }).name;
+      if (named && ts.isIdentifier(named) && named.text === 'NotesContext' && node !== mod) {
+        if (!ts.isImportSpecifier(node)) wrong = `${spec}: declares its own NotesContext`;
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(mod);
+    if (wrong) return wrong;
+    for (const st of mod.statements) {
+      const n = (st as { name?: ts.Node }).name;
+      if (!n || !ts.isIdentifier(n) || n.text !== name) continue;
+      if (!ts.isFunctionDeclaration(st)) return `${spec}: ${name} is not a function declaration`;
+      declared++;
+      const exported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      const first = st.parameters[0];
+      if (
+        !exported ||
+        !first ||
+        !ts.isIdentifier(first.name) ||
+        first.name.text !== 'ctx' ||
+        first.questionToken ||
+        first.initializer ||
+        first.type?.getText(mod) !== 'NotesContext'
+      ) {
+        return `${spec}: ${name} does not take ctx: NotesContext first`;
+      }
+    }
+    return declared ? undefined : `${spec}: no function ${name}`;
+  };
+  const visit = (node: ts.Node) => {
+    const ctxUse =
+      (ts.isPropertyAccessExpression(node) && node.name.text === 'ctx') ||
+      (ts.isElementAccessExpression(node) &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        node.argumentExpression.text === 'ctx');
+    if (ctxUse) {
+      const call = node.parent;
+      const at = node.getText(sf);
+      if (
+        node.expression.kind !== ts.SyntaxKind.ThisKeyword ||
+        !ts.isPropertyAccessExpression(node) ||
+        !ts.isCallExpression(call) ||
+        call.arguments[0] !== node
+      ) {
+        problems.push(`${at} not the first argument of a call`);
+      } else if (!ts.isIdentifier(call.expression)) {
+        problems.push(`${call.expression.getText(sf)}(${at}): not a bare imported function`);
+      } else {
+        const imp = imports.get(call.expression.text);
+        const why = !imp
+          ? 'not imported'
+          : imp.typeOnly
+            ? 'imported as a type'
+            : takesContext(imp.spec, imp.name);
+        if (why) problems.push(`${call.expression.text}(${at}): ${why}`);
+        else calls++;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return { calls, problems };
+}
 
 /** Every top-level field that holds a sealed field: `source` holds `source.text`. */
 const SEALED_KEYS = [...new Set(SEALED_FIELDS.map((f) => f.split('.')[0]))].join('|');
@@ -350,8 +509,15 @@ describe('the sealing boundary', () => {
     for (const p of planted) expect(injectsNotesApi(p), p).toBe(1);
     // Behind a comment that closes on its line, it is still read (review
     // of #365); a line that is only a comment is not.
-    const hidden = [`/** x */ inject(NOTES_API);`, `/* x */ const a = inject(NOTES_API);`];
-    for (const p of hidden) expect(injectsNotesApi(codeLines(p).join('\n')), p).toBe(1);
+    // Each is a form the filter before #365 dropped (review of #368).
+    const hidden = [
+      `/** x */ inject(NOTES_API);`,
+      `  /** kept */ private readonly raw = inject(NOTES_API);`,
+    ];
+    for (const p of hidden) {
+      expect(injectsNotesApi(codeLines(p).join('\n')), p).toBe(1);
+      expect(injectsNotesApi(oldCodeLines(p).join('\n')), p).toBe(0);
+    }
     const comments = [
       `// inject(NOTES_API);`,
       `/** inject(NOTES_API) */`,
@@ -381,8 +547,38 @@ describe('the sealing boundary', () => {
     // Not vacuous: the context and the first module over it are read.
     expect(modules).toContain('app/notes/notes-context.ts');
     expect(modules).toContain('app/notes/note-shares.ts');
+    expect(modules).toContain('app/notes/concept-writes.ts');
     const flagged = modules.filter((f) => importsFirestore(text(f)) || importsService(text(f)));
     expect(flagged).toEqual([]);
+    // Nor a write by the SDK's names, nor a write method on anything but
+    // the context (review of #368).
+    expect(modules.flatMap((f) => sdkWrites(text(f)).map((w) => `${f}: ${w}`))).toEqual([]);
+    const writing = [
+      `await setDoc(doc(db, path), data);`,
+      `updateDoc(ref, { body });`,
+      `deleteDoc(ref).catch(report);`,
+      `addDoc(col, data);`,
+      `const b = writeBatch(db);`,
+      `await runTransaction(db, async (tx) => tx.get(ref));`,
+      `batch.set(ref, data, { merge: true });`,
+      `tx.update(ref, { title });`,
+      `b.delete(ref);`,
+      `writeBatch(db).commit();`,
+      `this.api.set(db, path, data, true);`,
+      `api\n  .set(db, path, data, true);`,
+    ];
+    for (const p of writing) expect(sdkWrites(p), p).not.toEqual([]);
+    const through = [
+      `ctx.api.set(path, { ...update, ...stamp }, true);`,
+      `ctx.api\n  .createIfAbsent(paths.note(uid, id), stub)`,
+      `ctx.api.commit(writes).then(() => undefined);`,
+      `ctx.store.set(PENDING_CONCEPTS_KEY, rest);`,
+      `ctx.making.delete(id);`,
+      `ctx.copyWrites.set(next);`,
+      `delete out[id];`,
+      `const rest = pending.filter((n) => conceptId(n) !== id);`,
+    ];
+    for (const p of through) expect(sdkWrites(p), p).toEqual([]);
 
     // What it is for: each way a module could reach the SDK or the raw seam.
     const planted = [
@@ -412,6 +608,97 @@ describe('the sealing boundary', () => {
       `import type { FirebaseHandles } from '../firebase';`,
     ];
     for (const p of fine) expect(importsFirestore(p) || importsService(p), p).toBe(false);
+  });
+
+  // Note and share paths are named only where the service and its
+  // modules write and the share controls watch (review of #368).
+  it('names a note or a share path only in the listed files', () => {
+    expect(where(FRONTEND, (l) => NOTE_OR_SHARE_PATH.test(l))).toEqual(
+      [...NAMES_NOTE_OR_SHARE_PATH].sort(),
+    );
+    const named = (text: string) => codeLines(text).some((l) => NOTE_OR_SHARE_PATH.test(l));
+    const planted = [
+      `const p = paths.note(uid, id);`,
+      `this.db.listenDoc(paths.share(id), {}, next);`,
+      `query(collection(db, paths.notes(uid)));`,
+      `/** x */ paths.share(shareId)`,
+    ];
+    for (const p of planted) expect(named(p), p).toBe(true);
+    const fine = [
+      `// paths.note(uid, id)`,
+      `/** paths.share(id) */`,
+      `paths.reminder(uid, id)`,
+      `paths.noteVersions(uid, id)`,
+      `mypaths.note(uid, id)`,
+    ];
+    for (const p of fine) expect(named(p), p).toBe(false);
+  });
+
+  // The NotesContext test above finds the modules by the name, so it
+  // cannot tell a module typed `ctx: any` from one over the context
+  // (review of #368): this reads, by parsing, each call in
+  // notes.service.ts that hands `this.ctx` over.
+  it('hands its context only to functions over NotesContext beside it', () => {
+    const read = (spec: string) => {
+      const path = join(FRONTEND, 'app/notes', `${spec}.ts`);
+      return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    };
+    const service = readFileSync(join(FRONTEND, 'app/notes/notes.service.ts'), 'utf8');
+    const real = contextCalls(service, read);
+    expect(real.problems).toEqual([]);
+    // Not vacuous: the public copy's and the concepts' calls are read.
+    expect(real.calls).toBeGreaterThanOrEqual(15);
+
+    // What it is for.
+    const good = `import type { NotesContext } from './notes-context';\nexport function f(ctx: NotesContext, id: string): void {}`;
+    const modules: Record<string, string> = {
+      './good': good,
+      './any': `import type { NotesContext } from './notes-context';\nexport function f(ctx: any, id: string): void {}`,
+      './second': `import type { NotesContext } from './notes-context';\nexport function f(id: string, ctx: NotesContext): void {}`,
+      './arrow': `import type { NotesContext } from './notes-context';\nexport const f = (ctx: NotesContext) => undefined;`,
+      './local': `type NotesContext = any;\nexport function f(ctx: NotesContext): void {}`,
+      './aliased': `import type { NotesApi as NotesContext } from './notes.service';\nexport function f(ctx: NotesContext): void {}`,
+      './shadow': `import type { NotesContext } from './notes-context';\nnamespace N { export interface NotesContext {} }\nexport function f(ctx: NotesContext): void {}`,
+      './overload': `import type { NotesContext } from './notes-context';\nexport function f(ctx: NotesContext): void;\nexport function f(ctx: unknown): void {}`,
+      './unexported': `import type { NotesContext } from './notes-context';\nfunction f(ctx: NotesContext): void {}\nexport { f };`,
+      './optional': `import type { NotesContext } from './notes-context';\nexport function f(ctx?: NotesContext): void {}`,
+    };
+    const run = (body: string, from = './good') =>
+      contextCalls(
+        `import { f } from '${from}';\nimport * as ns from './good';\nclass S {\n  m() {\n    ${body}\n  }\n}`,
+        (spec) => modules[spec],
+      );
+    expect(run('f(this.ctx, id);')).toEqual({ calls: 1, problems: [] });
+    expect(run('return f(this.ctx);')).toEqual({ calls: 1, problems: [] });
+    const planted: [string, string?][] = [
+      ['f(this.ctx, id);', './any'],
+      ['f(this.ctx, id);', './second'],
+      ['f(this.ctx);', './arrow'],
+      ['f(this.ctx);', './local'],
+      ['f(this.ctx);', './aliased'],
+      ['f(this.ctx);', './shadow'],
+      ['f(this.ctx);', './overload'],
+      ['f(this.ctx);', './unexported'],
+      ['f(this.ctx);', './optional'],
+      ['f(this.ctx);', '../kitchen/good'],
+      ['f(this.ctx);', './notes.service'],
+      ['f(this.ctx);', './missing'],
+      ['g(this.ctx);'],
+      ['ns.f(this.ctx);'],
+      ['f(id, this.ctx);'],
+      ['const c = this.ctx;'],
+      ["f(this['ctx']);"],
+      ['f(self.ctx);'],
+      ['((c) => f(c))(this.ctx);'],
+    ];
+    for (const [body, from] of planted) {
+      expect(run(body, from).problems, `${body} from ${from ?? './good'}`).not.toEqual([]);
+    }
+    const typeOnly = contextCalls(
+      `import type { f } from './good';\nclass S { m() { f(this.ctx); } }`,
+      (spec) => modules[spec],
+    );
+    expect(typeOnly.problems).not.toEqual([]);
   });
 
   it('writes no note document in the app but through NotesService', () => {

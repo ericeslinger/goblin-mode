@@ -56,13 +56,22 @@ describe('the hash boundary', () => {
 
   it('reads the code after a one-line comment, and no comment', () => {
     const calls = (text: string) => codeLines(text).some((l) => HELPERS.test(l));
-    // Behind a comment that closes on its line, a call is still read.
+    // Behind a comment that closes on its line, a call is still read:
+    // each a form the filter before #365 dropped (review of #368).
+    const oldCalls = (text: string) =>
+      text
+        .split('\n')
+        .filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l))
+        .some((l) => HELPERS.test(l));
     const hidden = [
       `/** x */ const h = noteTextHash(key, aad, text);`,
-      `/* x */ noteTextHashMatches(key, aad, text, h);`,
-      `const h = /* the key */ itemHash(key, line);`,
+      `  /** sealed */ noteTextHashMatches(key, aad, text, h);`,
+      `/** the item's */ const h = itemHash(key, line);`,
     ];
-    for (const p of hidden) expect(calls(p), p).toBe(true);
+    for (const p of hidden) {
+      expect(calls(p), p).toBe(true);
+      expect(oldCalls(p), p).toBe(false);
+    }
     // A line that is only a comment is not.
     const comments = [
       `// noteTextHash(key, aad, text)`,

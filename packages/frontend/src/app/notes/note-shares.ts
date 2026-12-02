@@ -163,7 +163,7 @@ export function shareWrite(
     );
     return { ...Object.fromEntries(kept), [shareId]: entry };
   });
-  ctx.api.commit(ctx.fb.db, writes).then(
+  ctx.api.commit(writes).then(
     () =>
       changeCopyWrites(ctx, (all) => {
         if (!same(all[shareId])) return all;
@@ -190,7 +190,7 @@ export function settlePendingShares(ctx: NotesContext): void {
   if (!uid) return;
   const before = Object.entries(ctx.copyWrites()).filter(([, w]) => w.uid === uid && !w.failed);
   if (!before.length) return;
-  ctx.api.synced(ctx.fb.db).then(
+  ctx.api.synced().then(
     () =>
       changeCopyWrites(ctx, (all) => {
         const out = { ...all };
