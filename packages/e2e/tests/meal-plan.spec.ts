@@ -158,6 +158,10 @@ test('Kitchen settings shape new weeks, and a question waits for later', async (
 // next week's own list, started by its first dinner, the old one
 // archived (#207).
 test('a planned week fills the grocery list, and shopping it clears it', async ({ page }) => {
+  // Plans, shops and walks every Kitchen tab, with an axe sweep near
+  // the end: 86% of the default limit in an ordinary run, and past it
+  // once, in that sweep, on a slower machine (2026-12-02, #312).
+  test.setTimeout(90_000);
   await signInAs(page, OWNER);
   const call = await connectClaude(page);
   await openSettings(page, 'Modules');
