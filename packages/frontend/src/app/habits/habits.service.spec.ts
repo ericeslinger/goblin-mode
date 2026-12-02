@@ -1420,4 +1420,104 @@ describe('Noticed (step 8 of #324, 2026-12-02)', () => {
     expect(habits.notice()).toBeNull();
     expect(JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1.said).toEqual([]);
   });
+  it('keeps a line through a clear or a skip and their Undo; the day stays spent (review of #379)', () => {
+    const { habits, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' }), habitDoc('walk', { name: 'Walk' })], {
+      ...sixDays('floss'),
+      ...sixDays('walk'),
+    });
+    const by = (id: string) => habits.placed().find((h) => h.id === id)!;
+    habits.log(by('floss'), '2026-10-06', 'done');
+    TestBed.tick();
+    const line = habits.notice()?.line;
+    expect(line).toBe('Floss: seven in a row. The moss has noticed.');
+    // Cleared: hidden, as the day is no longer done.
+    habits.clear(by('floss'), '2026-10-06');
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    // The day's one line was said: another moment now is leaf only.
+    habits.log(by('walk'), '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    expect(by('walk').strip[6].milestone).toBe(7);
+    // Floss ticked again: the same line, as it was said.
+    habits.log(by('floss'), '2026-10-06', 'done');
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe(line);
+    // A skip over it, then that skip's Undo: back, the line with it.
+    habits.log(by('floss'), '2026-10-06', 'skipped');
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+    habits.undo();
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe(line);
+    // A clear's Undo too.
+    habits.clear(by('floss'), '2026-10-06');
+    TestBed.tick();
+    habits.undo();
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe(line);
+    expect(JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1.said).toEqual([
+      'floss|milestone|7|2026-10-06',
+    ]);
+  });
+
+  it('shares one record with another tab: its line, and its put away (review of #379)', () => {
+    const { habits, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' }), habitDoc('walk', { name: 'Walk' })], {
+      ...sixDays('floss'),
+      ...sixDays('walk'),
+    });
+    const by = (id: string) => habits.placed().find((h) => h.id === id)!;
+    // Another tab said Walk's line today, after this one was opened.
+    const other = {
+      u1: {
+        day: '2026-10-06',
+        said: ['walk|milestone|7|2026-10-06'],
+        last: { walk: 'daily-7-b' },
+        shown: {
+          habit: 'walk',
+          day: '2026-10-06',
+          on: '2026-10-06',
+          key: 'walk|milestone|7|2026-10-06',
+          line: 'Walk: a whole week, every day of it.',
+        },
+      },
+    };
+    localStorage.setItem(HABIT_NOTICES_KEY, JSON.stringify(other));
+    // Its storage event is not needed for the budget: read afresh.
+    habits.log(by('floss'), '2026-10-06', 'done');
+    TestBed.tick();
+    const kept = JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1;
+    expect(kept.said).toEqual(['walk|milestone|7|2026-10-06']);
+    expect(kept.shown.habit).toBe('walk');
+    // Walk's own day: heard, and shown here too, once the event comes.
+    habits.log(by('walk'), '2026-10-06', 'done');
+    window.dispatchEvent(new StorageEvent('storage', { key: HABIT_NOTICES_KEY }));
+    TestBed.tick();
+    expect(habits.notice()?.line).toBe('Walk: a whole week, every day of it.');
+    // Put away in the other tab: gone here.
+    other.u1.shown = { ...other.u1.shown, away: true } as typeof other.u1.shown;
+    localStorage.setItem(HABIT_NOTICES_KEY, JSON.stringify(other));
+    window.dispatchEvent(new StorageEvent('storage', { key: HABIT_NOTICES_KEY }));
+    TestBed.tick();
+    expect(habits.notice()).toBeNull();
+  });
+
+  it('keeps the line when the server refuses a clear of its day (review of #379)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { habits, db, push } = setup();
+    push([habitDoc('floss', { name: 'Floss' })], sixDays('floss'));
+    habits.log(habits.placed()[0], '2026-10-06', 'done');
+    TestBed.tick();
+    await settle();
+    refuseOnce(db, 'users/u1/habitLogs/floss_2026-10');
+    habits.clear(habits.placed()[0], '2026-10-06');
+    TestBed.tick();
+    await settle();
+    TestBed.tick();
+    expect(JSON.parse(localStorage.getItem(HABIT_NOTICES_KEY)!).u1.said).toEqual([
+      'floss|milestone|7|2026-10-06',
+    ]);
+  });
 });

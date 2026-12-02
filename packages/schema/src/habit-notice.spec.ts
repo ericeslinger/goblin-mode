@@ -8,8 +8,10 @@ import {
   habitNotice,
   habitRun,
   habitRunUnit,
+  fillNoticeLine,
   isHabitMilestone,
   noticeLine,
+  noticeSlots,
 } from './habit-notice';
 import { type HabitTarget, habitStreak, habitStrip } from './habits';
 import { addDays } from './mealplan';
@@ -121,6 +123,38 @@ describe('habitNotice, daily (step 8 of #324)', () => {
     // 5 + 1 + 1 = 7: the milestone's own lines.
     const exactly = { ...run(addDays(TODAY, -2), 5), [TODAY]: 'done' as const };
     expect(tick(daily, exactly, YESTERDAY)).toMatchObject({ moment: 'milestone', count: 7 });
+  });
+
+  it('says nothing for a yesterday filled in after a long run (review of #379)', () => {
+    // 35 done to the day before yesterday; yesterday empty, filled now.
+    const long = run(addDays(TODAY, -2), 35);
+    expect(tick(daily, long, YESTERDAY)).toBeUndefined();
+    // With today done too: 37 running, but nothing crossed.
+    expect(tick(daily, { ...long, [TODAY]: 'done' }, YESTERDAY)).toBeUndefined();
+    // A join still crosses: 3, yesterday, and today make 5; 6 + 1 + 1, 8.
+    expect(tick(daily, { ...run(addDays(TODAY, -2), 3), [TODAY]: 'done' }, YESTERDAY)).toBe(
+      undefined,
+    );
+    expect(
+      tick(daily, { ...run(addDays(TODAY, -2), 6), [TODAY]: 'done' }, YESTERDAY),
+    ).toMatchObject({ moment: 'past', count: 8 });
+  });
+
+  it('says nothing for last week filled in after a long run of weeks (review of #379)', () => {
+    // Monday 30 November; last week's Sunday, the 29th, filled in after
+    // thirteen weeks done to the week of 16 November.
+    const monday = '2026-11-30';
+    const sunday = '2026-11-29';
+    const weeks: Record<string, State> = {};
+    for (let i = 0; i < 13; i++) weeks[addDays('2026-11-17', -7 * i)] = 'done';
+    expect(tick(weekly, weeks, sunday, { today: monday })).toBeUndefined();
+    expect(tick(weekly, { ...weeks, [monday]: 'done' }, sunday, { today: monday })).toBe(undefined);
+    // One week, the filled-in one, and this week: the third, crossed.
+    const join = { '2026-11-17': 'done', [monday]: 'done' } as const;
+    expect(tick(weekly, join, sunday, { today: monday })).toMatchObject({
+      moment: 'milestone',
+      count: 3,
+    });
   });
 
   it('passes a skip over within the run, neither counted nor breaking it', () => {
@@ -252,6 +286,15 @@ describe('habitNotice, other schedules (step 8 of #324)', () => {
     expect(all).toBeUndefined();
   });
 
+  it('says a seventh day filled in after its week ended of last week (review of #379)', () => {
+    // Three a week; the week of 23 November had six, and its Sunday is
+    // filled in on Monday the 30th.
+    const six = run('2026-11-28', 6);
+    const n = tick(thrice, six, '2026-11-29', { today: '2026-11-30' });
+    expect(n).toMatchObject({ moment: 'overflow', count: 7 });
+    expect(n && 'line' in n ? n.line : '').toMatch(/^Floss: (seven of seven|every day) last week/);
+  });
+
   it('on its own weekday: Wednesdays, one logged on Thursday counting', () => {
     const wed = habitNotice({
       habitId: 'garbage',
@@ -332,31 +375,94 @@ describe('the lines (step 8 of #324)', () => {
     });
   });
 
-  it('fills every slot of every line, for each of the design’s names', () => {
-    const names = ['Metamucil', 'Write', 'Take out the garbage', 'Evening meds', 'Clean the pots'];
+  it('fills every line for every kind of habit it is said of, in good number (review of #379)', () => {
+    const mondays: HabitTarget = { schedule: 'weekly', weekday: 'Mon' };
+    const twice: HabitTarget = { schedule: 'weekly', times: 2 };
+    const all = [daily, weekly, thrice, wednesdays, monthly];
+    const weeks = [weekly, thrice];
+    const pinned = [wednesdays, mondays];
+    // Each set: the habits it is said of, and the counts it is said at.
+    const uses: Record<string, { habits: HabitTarget[]; counts: number[]; last?: number[] }> = {
+      first: { habits: all, counts: [1] },
+      'daily-7': { habits: [daily], counts: [7] },
+      'daily-30': { habits: [daily], counts: [30] },
+      'daily-100': { habits: [daily], counts: [100] },
+      'daily-365': { habits: [daily], counts: [365] },
+      'daily-years': { habits: [daily], counts: [730, 1095] },
+      'daily-hundreds': { habits: [daily], counts: [200, 300, 400] },
+      'weekly-3': { habits: weeks, counts: [3] },
+      'weekly-10': { habits: weeks, counts: [10] },
+      'weekly-26': { habits: weeks, counts: [26] },
+      'weekly-52': { habits: weeks, counts: [52] },
+      'weekly-years': { habits: weeks, counts: [104] },
+      'weekday-3': { habits: pinned, counts: [3] },
+      'weekday-10': { habits: pinned, counts: [10] },
+      'weekday-26': { habits: pinned, counts: [26] },
+      'weekday-52': { habits: pinned, counts: [52] },
+      'weekday-years': { habits: pinned, counts: [104] },
+      overflow: { habits: [twice, thrice], counts: [7] },
+      'overflow-last': { habits: [twice, thrice], counts: [7] },
+      'monthly-3': { habits: [monthly], counts: [3] },
+      'monthly-6': { habits: [monthly], counts: [6] },
+      'monthly-12': { habits: [monthly], counts: [12] },
+      'monthly-years': { habits: [monthly], counts: [24] },
+      // Past a milestone: at least one over the first.
+      past: { habits: all, counts: [8, 11, 31] },
+      // A run of at least the first milestone ended.
+      fresh: { habits: all, counts: [1], last: [3, 7, 11] },
+    };
+    expect(Object.keys(uses).sort()).toEqual(Object.keys(NOTICE_LINES).sort());
+    const singular = '(day|week|month|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)';
+    const plural = `${singular.slice(0, -1).replace(/\|/g, 's|')}s)`;
+    const names = ['Metamucil', 'Take out the garbage', 'Feelings journal: breakfast'];
     const ids = new Set<string>();
     for (const [set, list] of Object.entries(NOTICE_LINES)) {
-      list.forEach((l, i) => {
+      const use = uses[set];
+      for (const l of list) {
         ids.add(l.id);
-        for (const name of names) {
-          const filled = l.text.replace(
-            /\{(\w+)\}/g,
-            (_, s: string) =>
-              ({
-                name,
-                count: '7',
-                unit: 'days',
-                weekday: 'Wednesdays',
-                target: 'three',
-                last: '11',
-                lastUnit: 'days',
-              })[s] ?? `{${s}}`,
-          );
-          expect(filled, `${set} ${i}`).not.toContain('{');
+        for (const habit of use.habits) {
+          for (const count of use.counts) {
+            for (const last of use.last ?? [undefined]) {
+              // A milestone set is said only at its milestones.
+              if (set.includes('-') && !set.startsWith('overflow')) {
+                expect(isHabitMilestone(habit, count), `${set} ${count}`).toBe(true);
+              }
+              for (const name of names) {
+                const text = fillNoticeLine(
+                  l.text,
+                  noticeSlots(habit, name, count, last ? { count: last } : undefined),
+                );
+                const why = `${l.id} for ${JSON.stringify(habit)} at ${count}: ${text}`;
+                expect(text, why).not.toMatch(/\{\w*\}/);
+                expect(text, why).not.toMatch(/\s{2}|\s[.,]/);
+                // "a third Wednesdays", "1 days": one of a plural.
+                expect(text, why).not.toMatch(
+                  new RegExp(`\\b(a (first|second|third)|1) ${plural}\\b`),
+                );
+                // "3 day", "ten Wednesday": many of a singular.
+                expect(text, why).not.toMatch(
+                  new RegExp(
+                    `\\b(\\d*[02-9]|\\d{2,}|two|three|ten|twenty-six|fifty-two) ${singular}\\b`,
+                  ),
+                );
+              }
+            }
+          }
         }
-      });
+      }
     }
     expect(ids.size).toBe(Object.values(NOTICE_LINES).flat().length);
+  });
+
+  it('says a third Wednesday in the singular (review of #379)', () => {
+    const slots = noticeSlots(wednesdays, 'Take out the garbage', 3);
+    expect(NOTICE_LINES['weekday-3'].map((l) => [l.id, fillNoticeLine(l.text, slots)])).toEqual([
+      ['weekday-3-a', 'Take out the garbage: three Wednesdays running.'],
+      [
+        'weekday-3-b',
+        'Take out the garbage: a third Wednesday in a row. The goblin has started expecting it.',
+      ],
+    ]);
   });
 
   it('has no exclamation mark or em-dash, and starts every line with the name', () => {

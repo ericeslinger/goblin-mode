@@ -119,6 +119,7 @@ import { JournalHabitsService } from './journal-habits.service';
               <span class="notice">
                 <span>{{ n.line }}</span>
                 <button
+                  #livePutAway
                   type="button"
                   class="link"
                   [attr.aria-label]="'Put away the line about ' + n.name"
@@ -134,6 +135,7 @@ import { JournalHabitsService } from './journal-habits.service';
           <p class="notice resting">
             <span>{{ n.line }}</span>
             <button
+              #restingPutAway
               type="button"
               class="link"
               [attr.aria-label]="'Put away the line about ' + n.name"
@@ -261,6 +263,8 @@ export class RightNowHabits {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly undoButton = viewChild<ElementRef<HTMLButtonElement>>('undoButton');
   private readonly heading = viewChild<ElementRef<HTMLAnchorElement>>('heading');
+  private readonly livePutAway = viewChild<ElementRef<HTMLButtonElement>>('livePutAway');
+  private readonly restingPutAway = viewChild<ElementRef<HTMLButtonElement>>('restingPutAway');
   /** The Undo offered when last looked, to see it go. */
   private offered: HabitUndoable | null = null;
 
@@ -277,6 +281,20 @@ export class RightNowHabits {
         this.offered = now;
         if (had && !now && this.undoButton()?.nativeElement === document.activeElement) {
           this.focus(() => this.heading());
+        }
+      });
+    });
+    // The line's Put away has the focus as it moves out of the status
+    // (its Undo gone, review of #379): the focus follows it to the
+    // resting line's Put away, or to the heading if none rests.
+    let wasLive = false;
+    effect(() => {
+      const live = !!this.liveNotice();
+      untracked(() => {
+        const had = wasLive;
+        wasLive = live;
+        if (had && !live && this.livePutAway()?.nativeElement === document.activeElement) {
+          this.focus(() => this.restingPutAway() ?? this.heading());
         }
       });
     });

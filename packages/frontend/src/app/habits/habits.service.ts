@@ -492,9 +492,18 @@ export class HabitsService {
     };
     doc.addEventListener('visibilitychange', back);
     doc.defaultView?.addEventListener('pageshow', back);
+    // Another tab said a line or put one away (review of #379): this one
+    // shows the same.
+    const notices = (e: StorageEvent) => {
+      if (e.key === HABIT_NOTICES_KEY || e.key === null) {
+        this.noticeRecords.set(readNotices(this.store));
+      }
+    };
+    doc.defaultView?.addEventListener('storage', notices);
     inject(DestroyRef).onDestroy(() => {
       doc.removeEventListener('visibilitychange', back);
       doc.defaultView?.removeEventListener('pageshow', back);
+      doc.defaultView?.removeEventListener('storage', notices);
       this.follow(undefined);
       clearInterval(tick);
       clearTimeout(this.undoTimer);
@@ -812,6 +821,7 @@ export class HabitsService {
       message: `${habit.name}: ${what}${when}${note ? ' · Undo keeps the entry' : ''}`,
       before,
       ...(heldBefore ? { heldBefore } : {}),
+      ...(state === 'done' && before?.state !== 'done' ? { ticked: true as const } : {}),
     });
     // After the write, never before it, and never waited on.
     this.noticeTick(habit.id, day, state, before?.state);
@@ -913,13 +923,28 @@ export class HabitsService {
    */
   private noticeRecord(uid: string): NoticeRecord {
     const today = this.today();
-    const kept = this.noticeRecords()[uid];
+    // Read afresh (review of #379): another tab may have said a line, or
+    // put one away, since this one last looked.
+    const kept = this.freshNotices()[uid];
     if (kept?.day === today) return kept;
     return { day: today, said: [], last: kept?.last ?? {} };
   }
 
+  /**
+   * What is kept, read afresh from storage, so two tabs share one record
+   * and one line a day; what this tab holds when storage cannot be read.
+   */
+  private freshNotices(): Record<string, NoticeRecord> {
+    const stored =
+      this.store.get(HABIT_NOTICES_KEY) === undefined ? undefined : readNotices(this.store);
+    const all = stored ?? this.noticeRecords();
+    if (stored) this.noticeRecords.set(stored);
+    return all;
+  }
+
+  /** Writes `uid`'s record over a fresh read, leaving every other as stored. */
   private setNoticeRecord(uid: string, record: NoticeRecord): void {
-    const all = { ...this.noticeRecords(), [uid]: record };
+    const all = { ...this.freshNotices(), [uid]: record };
     this.noticeRecords.set(all);
     this.store.set(HABIT_NOTICES_KEY, all);
   }
@@ -1167,7 +1192,9 @@ export class HabitsService {
     clearTimeout(this.undoTimer);
     this.noting.delete(`${last.habit}_${last.day}`);
     this.unhold(last.habit, last.day);
-    this.forgetNotice(last.habit, last.day);
+    // Only a tick's Undo takes its line back (review of #379): the Undo
+    // of a clear or a skip puts the day back done, and its line with it.
+    if (last.ticked) this.forgetNotice(last.habit, last.day);
     // An answer that was waiting for the key waits again, on its tick.
     if (last.heldBefore) this.hold(last.heldBefore);
     if (!last.before) {
@@ -1290,7 +1317,9 @@ export class HabitsService {
           ...list.filter((r) => r.about.key !== key),
           { about: w.about, write: w },
         ]);
-        if (w.about.kind === 'log' && w.about.day !== undefined) {
+        // A refused tick to done takes its line back; a refused clear or
+        // skip leaves the day done, and its line standing.
+        if (w.about.kind === 'log' && w.about.day !== undefined && wroteDone(w, w.about.day)) {
           this.forgetNotice(w.about.habit, w.about.day);
         }
         const last = this.undoable();
@@ -1390,4 +1419,11 @@ function readNotices(store: LocalStore): Record<string, NoticeRecord> {
     };
   }
   return out;
+}
+
+/** Whether a day write `w` makes `day` done: a tick's, not a clear's or a skip's. */
+function wroteDone(w: Waiting, day: string): boolean {
+  const days = w.data['days'] as Record<string, unknown> | undefined;
+  const entry = days?.[habitDayKey(day)] as { state?: unknown } | undefined;
+  return entry?.state === 'done';
 }

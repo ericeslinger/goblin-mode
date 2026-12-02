@@ -404,4 +404,20 @@ describe('Noticed on Right Now (step 8 of #324, 2026-12-02)', () => {
     await r.fixture.whenStable();
     expect(section(r.el)!.textContent).not.toContain('seven in a row');
   });
+  it('moves the focus to the resting Put away when the live one goes (review of #379)', async () => {
+    const r = await render();
+    await r.push([]);
+    await r.habits([habitDoc('floss', { name: 'Floss' })], sixDays);
+    buttonNamed(r.el, 'Done: Floss')!.click();
+    await r.fixture.whenStable();
+    const live = buttonNamed(r.el, 'Put away the line about Floss')!;
+    expect(live.closest('[role="status"]')).not.toBeNull();
+    live.focus();
+    // The Undo lapses with the focus on the line's Put away.
+    r.habitsService.undoable.set(null);
+    await r.fixture.whenStable();
+    const resting = buttonNamed(r.el, 'Put away the line about Floss')!;
+    expect(resting.closest('[role="status"]')).toBeNull();
+    expect(document.activeElement).toBe(resting);
+  });
 });

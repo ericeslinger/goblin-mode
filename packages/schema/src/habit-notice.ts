@@ -204,7 +204,9 @@ export const NOTICE_LINES: Record<string, readonly { id: string; text: string }[
   'weekly-years': ['{name}: {count} weeks running, years of it.'],
   'weekday-3': [
     '{name}: three {weekday} running.',
-    '{name}: a third {weekday} in a row. The goblin has started expecting it.',
+    // "{weekdayOne}" (review of #379, 2026-12-02): the design's line
+    // read "a third {weekday}", which fills as "a third Wednesdays".
+    '{name}: a third {weekdayOne} in a row. The goblin has started expecting it.',
   ],
   'weekday-10': ['{name}: ten {weekday} running.'],
   'weekday-26': ['{name}: twenty-six {weekday}, half a year of them.'],
@@ -213,6 +215,12 @@ export const NOTICE_LINES: Record<string, readonly { id: string; text: string }[
   overflow: [
     '{name}: seven of seven this week, where {target} would have done.',
     '{name}: every day this week, which is more than was asked.',
+  ],
+  // A week made seven by yesterday, logged after it ended (review of
+  // #379, 2026-12-02): the same lines, said of last week.
+  'overflow-last': [
+    '{name}: seven of seven last week, where {target} would have done.',
+    '{name}: every day last week, which is more than was asked.',
   ],
   'monthly-3': ['{name}: three months running.'],
   'monthly-6': ['{name}: six months, one at a time.'],
@@ -266,6 +274,36 @@ export function fnv1a(s: string): number {
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven'];
 
 /**
+ * The slots a line of `habit` is filled with: `{name}`, `{count}`
+ * (digits), `{unit}` (one or many, by the count), `{weekday}` (plural)
+ * and `{weekdayOne}` (singular) for a habit with its own weekday,
+ * `{target}` in words, and for a fresh start `{last}` and `{lastUnit}`.
+ */
+export function noticeSlots(
+  habit: HabitTarget,
+  name: string,
+  count: number,
+  last?: { count: number },
+): Record<string, string> {
+  const weekday = habitWeekday(habit);
+  const times = habitTimes(habit);
+  return {
+    name,
+    count: String(count),
+    unit: habitRunUnit(habit, count),
+    weekday: weekday !== undefined ? WEEKDAY_PLURAL[weekday][1] : '',
+    weekdayOne: weekday !== undefined ? WEEKDAY_PLURAL[weekday][0] : '',
+    target: NUMBER_WORDS[times] ?? String(times),
+    ...(last ? { last: String(last.count), lastUnit: habitRunUnit(habit, last.count) } : {}),
+  };
+}
+
+/** A line's text with its slots filled; a slot not given is left as it is. */
+export function fillNoticeLine(text: string, slots: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (whole, slot: string) => slots[slot] ?? whole);
+}
+
+/**
  * A line of `set` for `key`: `set[fnv1a(key) % set.length]`, the same on
  * every device and on the server; the next in the set when that one is
  * `avoid` (the last this device showed for the habit), so a habit never
@@ -280,7 +318,7 @@ export function noticeLine(
   const list = NOTICE_LINES[set];
   let i = fnv1a(key) % list.length;
   if (list[i].id === avoid && list.length > 1) i = (i + 1) % list.length;
-  const line = list[i].text.replace(/\{(\w+)\}/g, (whole, slot: string) => slots[slot] ?? whole);
+  const line = fillNoticeLine(list[i].text, slots);
   return { id: list[i].id, line };
 }
 
@@ -297,8 +335,9 @@ export function noticeLine(
  * first (no other done day ever, the logs read reaching the month the
  * habit began; any done tick, so a habit of several days a week has one
  * too); a milestone crossed by a tick that settles its period done (the
- * strict run before under it, after at or over it: exactly it is its
- * own lines, past it the plain lines); fresh (that tick starts a run of
+ * strict run as it stood and the run the tick joined both under it,
+ * the run after at or over it: exactly it is its own lines, past it the
+ * plain lines); fresh (that tick starts a run of
  * 1 after a run of at least the first milestone ended); overflow (a
  * habit of N a week, N under 7, reaching 7 done days in its week).
  */
@@ -322,15 +361,6 @@ export function habitNotice(input: {
   if (input.before) beforeMap.set(day, input.before);
   else beforeMap.delete(day);
   const periodStart = habitPeriod(habit.schedule, day, weekStart).start;
-  const weekday = habitWeekday(habit);
-  const slots = (count: number, extra: Record<string, string> = {}) => ({
-    name: input.name,
-    count: String(count),
-    unit: habitRunUnit(habit, count),
-    weekday: weekday !== undefined ? WEEKDAY_PLURAL[weekday][1] : '',
-    target: NUMBER_WORDS[habitTimes(habit)] ?? String(habitTimes(habit)),
-    ...extra,
-  });
   const say = (
     moment: NoticeMoment,
     count: number,
@@ -338,10 +368,8 @@ export function habitNotice(input: {
     last?: { count: number; end: string },
   ): HabitNotice => {
     const key = `${input.habitId}|${moment}|${count}|${periodStart}`;
-    const extra: Record<string, string> = last
-      ? { last: String(last.count), lastUnit: habitRunUnit(habit, last.count) }
-      : {};
-    const { id, line } = noticeLine(set, key, slots(count, extra), input.avoidLineId);
+    const slots = noticeSlots(habit, input.name, count, last);
+    const { id, line } = noticeLine(set, key, slots, input.avoidLineId);
     return {
       moment,
       count,
@@ -367,7 +395,20 @@ export function habitNotice(input: {
     const runAfter = habitRun(habit, after, today, options);
     const runBefore = habitRun(habit, beforeMap, today, options);
     if (!runAfter.complete || !runBefore.complete) return { needMore: true };
-    for (let n = runAfter.count; n > runBefore.count; n--) {
+    // What the tick joined (review of #379, 2026-12-02): the run that
+    // ended just before its period, when that period was logged. A
+    // yesterday filled in after a long run is no moment: that run's
+    // milestones were said on their own days. Strictly as of today an
+    // empty yesterday ends the run, so `runBefore` alone would be 0.
+    const prev = habitPeriod(habit.schedule, addDays(periodStart, -1), weekStart);
+    let joined = 0;
+    if (habitPeriodState(habit, beforeMap, prev.start, weekStart) !== 'none') {
+      const ended = habitRun(habit, beforeMap, prev.end, options);
+      if (!ended.complete) return { needMore: true };
+      joined = ended.count;
+    }
+    const baseline = Math.max(runBefore.count, joined);
+    for (let n = runAfter.count; n > baseline; n--) {
       if (!isHabitMilestone(habit, n)) continue;
       return n === runAfter.count
         ? say('milestone', n, milestoneSet(habit, n))
@@ -384,7 +425,10 @@ export function habitNotice(input: {
   if (target > 1 && target < 7) {
     const now = habitPeriodCount(habit, after, day, weekStart).done;
     const was = habitPeriodCount(habit, beforeMap, day, weekStart).done;
-    if (was < 7 && now >= 7) return say('overflow', 7, 'overflow');
+    if (was < 7 && now >= 7) {
+      const thisWeek = habitPeriod(habit.schedule, today, weekStart).start === periodStart;
+      return say('overflow', 7, thisWeek ? 'overflow' : 'overflow-last');
+    }
   }
   return undefined;
 }

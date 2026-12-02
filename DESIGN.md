@@ -6070,11 +6070,23 @@ docs.
   week, or on its own weekday, counted in "Wednesdays") 3, 10, 26, 52
   then each 52, monthly 3, 6, 12 then each 12; exactly on it, its own
   lines, past it (a yesterday filled in that joins two runs) the plain
-  "that makes 8 days in a row"; *fresh*, a tick that starts a run of 1
-  after one of at least the first milestone (7 days, 3 weeks, 3 months)
-  ended, naming the old run as kept ("The 11 days before it still
-  count."); *overflow*, a habit of N a week (N under 7) reaching seven
-  done days in its week.
+  "that makes 8 days in a row". Crossed means the run after the tick
+  reaches it while both what the tick joined (the run that ended just
+  before its period) and the run as it stood are under it (review of
+  #379, 2026-12-02): a yesterday filled in after a 35-day run says
+  nothing, its 30 having been said on its own day. *Fresh*, a tick
+  that starts a run of 1 after one of at least the first milestone (7
+  days, 3 weeks, 3 months) ended, naming the old run as kept ("The 11
+  days before it still count."); *overflow*, a habit of N a week (N under 7) reaching seven
+  done days in its week, said of "last week" when the seventh is a
+  yesterday logged after its week ended.
+- *Lines changed from the design (review of #379, 2026-12-02).* Line
+  22 read "a third {weekday} in a row", which fills as "a third
+  Wednesdays"; it is "a third {weekdayOne} in a row" (the singular
+  slot). Two lines are added for an overflow of last week, lines 26
+  and 27 with "this week" made "last week". A spec fills every line
+  for every kind of habit it is said of and checks the number of each
+  unit.
 - *Choosing a line.* `set[fnv1a(key) % set.length]`, the key
   `{habitId}|{moment}|{count}|{periodStart}`, so every device picks the
   same words; the next in the set when that one is the last this device
@@ -6083,15 +6095,21 @@ docs.
 - *How often.* Only a done tick made on this device (Right Now's tick
   and Yesterday?, an answer given, a note habit's tick, the Habits
   screen's Done), never a skip, a clear, a day logged elsewhere, or
-  opening a screen. One line a day per device across all habits (a
-  line put away still counts), and one per moment; a later moment that
-  day gets its leaf only.
+  opening a screen. One line a day per device across all habits, and
+  one per moment; a later moment that day gets its leaf only. A line
+  once said spends the day, put away or not, and also while a clear or
+  a skip of its day hides it: done again (that clear's or skip's Undo,
+  or a new tick), the same line shows again. Two tabs share the one
+  record: each reads it afresh before saying a line, and hears the
+  other's changes (`storage`), a put away included.
 - *Where.* Right Now: under the settled line, in the quiet ink, inside
   the section's status region while the tick's Undo stands (said once,
   after "Metamucil: done"), then in a plain paragraph so a later Undo
   does not read it again; it stays until Put away ("Put away the line
-  about Metamucil", the focus to the heading), Undo, the day's end, or
-  the day's entry no longer done. The Habits screen: the same line in
+  about Metamucil", the focus to the heading), the tick's Undo, the
+  day's end, or while the day's entry is not done. A Put away that has
+  the focus as the line leaves the status hands it to the resting
+  line's Put away. The Habits screen: the same line in
   its status, with the Undo of a Done there. Not on Home, never a push.
 - *The leaf* (`habitMilestoneOn`): on a done strip day that settled its
   period with a run of exactly a milestone, derived, so every device
@@ -6102,8 +6120,10 @@ docs.
   line says "Last run: 11 days, to Fri 27 Nov" ("4 Wednesdays, to Wed
   11 Nov") in place of "No streak yet", only when that run is wholly in
   the logs read; nothing is said at the moment a run ends.
-- *Undo* (or a tick the server refuses) takes the line with it and
-  forgets it was said, so ticking again says it again.
+- *Undo* of the tick that made the line (or the server refusing that
+  tick) takes the line with it and forgets it was said, so ticking
+  again says it again. The Undo of a clear or a skip, or a refused
+  clear or skip, leaves it as it was.
 - *Offline, and nothing waits.* The tick's write is made first and
   never awaited; the line is worked out after it from the entries the
   service holds, the tick laid over them. A run longer than the months
@@ -6120,11 +6140,15 @@ docs.
   config as a map, so no rule and no generated validator changed.
 - *Differs from the design, by the code.* The first-ever line is said
   for any done tick (a habit of several days a week settles nothing on
-  its first day, and would never have had one), and is not read back
-  for: a habit whose start lies before the logs read is passed over.
-  A fresh start and "Last run" look only within the logs read; neither
-  reads back to find an older run. The switch is an optional field,
-  not a stored default, as `tz` is.
+  its first day, and would never have had one), and only when the logs
+  read reach the month the habit began: one begun before them gets no
+  first-ever line, even when it never had a done day, as nothing reads
+  back for it. A fresh start looks for the ended run only within the
+  logs read, never further back to find one; once found, if that run
+  reaches past them, the months before are read, as for a milestone,
+  to learn its whole length. "Last run" on the screen never reads back:
+  only a run wholly within the logs read is named. The switch is an
+  optional field, not a stored default, as `tz` is.
 - *Tests.* Schema specs for the milestones, every moment, the strict
   run against the spared one over generated logs, `needMore`, the line
   choice, FNV-1a's reference values, every line filled for five names

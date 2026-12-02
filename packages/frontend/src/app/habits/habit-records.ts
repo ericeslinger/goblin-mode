@@ -207,6 +207,11 @@ export interface HabitUndoable {
   before?: RawEntry;
   /** Its answer, if it was held on this device for the key then. */
   heldBefore?: HeldAnswer;
+  /**
+   * A tick that made the day done (Noticed, step 8 of #324): its Undo
+   * takes back the line it made. Not on a clear's or a skip's Undo.
+   */
+  ticked?: true;
 }
 
 /**
