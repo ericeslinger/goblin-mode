@@ -522,6 +522,25 @@ function noteRefProblems(
     // enumerated uses (DB_USES), whatever the layout: never aliased,
     // destructured, returned, stored or chained to a document of its own.
     const recv = file === 'tools.ts' ? 'this' : 'ctx';
+    const takesCtx = (fn: ts.FunctionDeclaration) =>
+      fn.parameters[0]?.getText() === 'ctx: ToolsContext';
+    // The exported function declaration `id` names, imported under its own
+    // name from a module under mcp/tools/ read here; else undefined.
+    const importedFunction = (id: ts.Identifier): ts.FunctionDeclaration | undefined => {
+      const spec = symbolOf(id)?.declarations?.[0];
+      if (!spec || !ts.isImportSpecifier(spec)) return undefined;
+      if ((spec.propertyName ?? spec.name).text !== id.text) return undefined;
+      const from = (spec.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text;
+      const m = /^\.\/([\w-]+)$/.exec(from);
+      const target = m && program.getSourceFile(`/tools/${m[1]}.ts`);
+      if (!target) return undefined;
+      return target.statements.find(
+        (st): st is ts.FunctionDeclaration =>
+          ts.isFunctionDeclaration(st) &&
+          st.name?.text === id.text &&
+          !!st.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword),
+      );
+    };
     // Whether `id` names `name` imported, under that name, from `from`.
     const importedFrom = (id: ts.Identifier, from: string, name: string) => {
       const decl = symbolOf(id)?.declarations?.[0];
@@ -718,20 +737,17 @@ function noteRefProblems(
         return ts.isCallExpression(p.parent) && p.parent.expression === p;
       }
       if (!ts.isCallExpression(p) || p.arguments[0] !== id) return false;
-      // Handed only to a function the guard reads: one of this file whose
-      // first parameter is exactly `ctx: ToolsContext`, or an export of a
-      // module under mcp/tools/, by import (review of #362).
+      // Handed only to a function the guard reads as taking a context:
+      // one whose first parameter is exactly `ctx: ToolsContext`, either
+      // of this file or an export of a module under mcp/tools/, found by
+      // its import in that module's own source (review of #362 and #363),
+      // so its body is held to the ctx rule as well.
       if (!ts.isIdentifier(p.expression)) return false;
       const decl = symbolOf(p.expression)?.declarations?.[0];
       if (decl && ts.isFunctionDeclaration(decl) && decl.getSourceFile() === sf)
-        return decl.parameters[0]?.getText() === 'ctx: ToolsContext';
-      return modules.some((m) =>
-        importedFrom(
-          p.expression as ts.Identifier,
-          `./${m.name.replace(/\.ts$/, '')}`,
-          p.expression.getText(),
-        ),
-      );
+        return takesCtx(decl);
+      const target = importedFunction(p.expression);
+      return !!target && takesCtx(target);
     };
     const checkDb = (n: ts.Node): void => {
       if (!isExempt(n)) {
@@ -747,6 +763,13 @@ function noteRefProblems(
         if (recv === 'ctx') {
           if (ts.isIdentifier(n) && n.text === 'ctx' && !ctxUse(n))
             say(n, 'ctx used other than as a context');
+          // A parameter named ctx is a context, typed so exactly.
+          if (
+            ts.isParameter(n) &&
+            n.name.getText() === 'ctx' &&
+            n.type?.getText() !== 'ToolsContext'
+          )
+            say(n, 'a ctx not typed ToolsContext');
           // A context goes by one name, so the checks above see it.
           if (
             (ts.isParameter(n) || ts.isVariableDeclaration(n)) &&
@@ -892,7 +915,14 @@ describe('the note text boundary', () => {
   // 2026-12-01; see noteRefProblems).
   it('keeps note refs, Firestore and the context where the checks see them', () => {
     expect(noteRefProblems()).toEqual([]);
-    const planted = (text: string) => noteRefProblems([{ file: 'planted.ts', source: text }]);
+    // A planted file, read beside the real modules it imports when named.
+    const planted = (text: string, beside: string[] = []) =>
+      noteRefProblems([
+        { file: 'planted.ts', source: text },
+        ...modules
+          .filter((m) => beside.includes(m.name))
+          .map((m) => ({ file: m.name, source: m.source })),
+      ]);
     const fine = [
       "async function f(ctx: ToolsContext, tx: Transaction, id: string) {\n  const ref = ctx.notes().doc(id);\n  await ctx.writeNote(tx, 'set', ref, {});\n  return { id: ref.id };\n}",
       "async function f(ctx: ToolsContext, id: string) {\n  const oldRef = ctx.notes().doc(id);\n  await g(ctx, oldRef);\n}\nasync function g(ctx: ToolsContext, ref: unknown) {\n  await ctx.writeNote(null, 'update', ref, {});\n}",
@@ -982,7 +1012,43 @@ describe('the note text boundary', () => {
       "import { createReminder } from './reminders';\nasync function f(ctx: ToolsContext, id: string, tx: Transaction) {\n  const items = feeds(ctx);\n  const q = id ? items : items.where('read', '==', false);\n  const snap = await q.orderBy('published', 'desc').limit(5).get();\n  const ref = ctx.reminders().doc(id);\n  const doc = await tx.get(ref);\n  tx.update(ref, {});\n  await ctx.db.doc(paths.modules(ctx.uid)).update({ x: 1 });\n  await createReminder(ctx, { text: 'x' });\n  return [snap.docs.length, doc.exists, ref.id];\n}\nfunction feeds(ctx: ToolsContext) {\n  return ctx.db.collection(paths.feeds(ctx.uid));\n}",
       'async function f(ctx: ToolsContext, read = ctx.fetchRecipe) {\n  return read(ctx.uid);\n}',
     ];
-    for (const text of real) expect(planted(text), text).toEqual([]);
+    for (const text of real) expect(planted(text, ['reminders.ts']), text).toEqual([]);
+    // Review of #363: a context handed to another module's export is held
+    // to that export's own first parameter, read in its own source, and
+    // nothing hands one back out.
+    const pair = (a: string, b: string) =>
+      noteRefProblems([
+        { file: 'a.ts', source: a },
+        { file: 'b.ts', source: b },
+      ]);
+    const caller =
+      "import { wrap } from './b';\nasync function f(ctx: ToolsContext) {\n  const c = wrap(ctx);\n  return c;\n}";
+    expect(pair(caller, 'export function wrap(x: any) {\n  return x;\n}')).not.toEqual([]);
+    expect(pair(caller, 'function wrap(ctx: ToolsContext) {\n  return ctx.uid;\n}')).not.toEqual(
+      [],
+    );
+    expect(pair(caller, 'export const wrap = (ctx: ToolsContext) => ctx.uid;')).not.toEqual([]);
+    expect(
+      pair(
+        "import { wrap as w } from './b';\nasync function f(ctx: ToolsContext) {\n  return w(ctx);\n}",
+        'export function wrap(ctx: ToolsContext) {\n  return ctx.uid;\n}',
+      ),
+    ).not.toEqual([]);
+    expect(
+      pair(
+        "import { read } from './b';\nasync function f(ctx: ToolsContext, id: string) {\n  return read(ctx, id);\n}",
+        'export async function read(ctx: ToolsContext, id: string) {\n  return ctx.readNote(id);\n}',
+      ),
+    ).toEqual([]);
+    for (const leak of [
+      'export function leak(ctx: ToolsContext) {\n  return ctx;\n}',
+      'export function leak(ctx: ToolsContext) {\n  return ctx.db;\n}',
+      'export function leak(ctx: ToolsContext) {\n  return ctx.notes();\n}',
+      "export function leak(ctx: ToolsContext) {\n  return ctx.notes().where('kind', '==', 'x');\n}",
+      'export function leak(ctx: ToolsContext) {\n  return () => ctx;\n}',
+      'export function leak(ctx: any) {\n  return ctx.uid;\n}',
+    ])
+      expect(planted(leak), leak).not.toEqual([]);
     // And the regex checks read a *Ref receiver as a ref.
     expect(
       rawCalls(rulesFor('ctx'), [

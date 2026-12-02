@@ -1,14 +1,24 @@
 import {
+  CONTEXT_ID,
   type DataKey,
+  FISH_BODY,
+  FISH_ID,
+  FISH_NAME,
+  PANTRY_BODY,
+  PANTRY_ID,
+  PANTRY_TITLE,
   RESTORE_SUFFIX,
   SEND_ASK_MAX,
   type SealedField,
   aadFor,
   isKeyedHash,
   isSealed,
+  kitchenConfig,
   newDataKey,
   noteTextHash,
   openSealedText,
+  planBody,
+  planTitle,
   sealText,
   textHash,
 } from '@mossgoblin/schema';
@@ -570,6 +580,43 @@ describe('NotesService', () => {
       expect(api.set).not.toHaveBeenCalled();
       expect(localStorage.getItem(PENDING_SAVES_KEY)).not.toBeNull();
     });
+
+    it('forgets an entry not in the kept shape, and still writes the good one beside it', () => {
+      const first = setup();
+      first.signIn('u1');
+      first.push([note('one')]);
+      first.api.set.mockReturnValue(new Promise<void>(() => undefined));
+      first.notes.save('n1', 'one two', { base: 'one' });
+      const kept = JSON.parse(localStorage.getItem(PENDING_SAVES_KEY)!);
+      localStorage.setItem(
+        PENDING_SAVES_KEY,
+        JSON.stringify({ ...kept, n2: { value: 'no owner' }, n3: 'just words' }),
+      );
+      const { api, push, signIn } = setup({ reload: true });
+      signIn('u1');
+      push([note('one'), { id: 'n2', data: { body: 'two', kind: 'text' } }]);
+      expect(bodyWrites(api).map(([, path, d]) => [path, d['body']])).toEqual([
+        ['users/u1/notes/n1', 'one two'],
+      ]);
+      expect(Object.keys(JSON.parse(localStorage.getItem(PENDING_SAVES_KEY)!))).toEqual(['n1']);
+    });
+
+    it('lets go of words held for the key when their note is gone from the server', () => {
+      const first = setup({ key: undefined });
+      first.signIn('u1');
+      first.push([note('one')]);
+      first.notes.save('n1', 'one two', { base: 'one' });
+      expect(first.notes.heldForKey('n1')).toBe(true);
+      const { notes, api, push, signIn } = setup({ reload: true });
+      signIn('u1');
+      expect(notes.heldForKey('n1')).toBe(true);
+      push([]);
+      TestBed.tick();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(localStorage.getItem(PENDING_SAVES_KEY)).toBeNull();
+      expect(notes.heldForKey('n1')).toBe(false);
+      expect(notes.waitingForKey()).toBe(false);
+    });
   });
 
   describe('A recipe’s or a concept’s name, when the page goes before the cache has it (#205)', () => {
@@ -817,6 +864,36 @@ describe('NotesService', () => {
     expect(api.set.mock.lastCall![1]).toBe('users/u1/notes/n1');
   });
 
+  it('takes a sent note back, every send field removed, and nothing for one never sent (#143)', () => {
+    // No key on this device: a write that holds no note text needs none.
+    const { notes, api, signIn, push } = setup({ key: undefined });
+    notes.unsend('n2');
+    signIn('u1');
+    push([
+      { id: 'n1', data: { body: 'Glaze notes', kind: 'text' } },
+      { id: 'n2', data: { body: 'Kiln log', kind: 'text', sendState: 'done' } },
+    ]);
+    notes.unsend('n1');
+    notes.unsend('nope');
+    expect(api.set).not.toHaveBeenCalled();
+    notes.unsend('n2');
+    expect(api.set.mock.calls).toEqual([
+      [
+        expect.anything(),
+        'users/u1/notes/n2',
+        {
+          sendState: REMOVED,
+          sendAsk: REMOVED,
+          sentAt: REMOVED,
+          sendOutcome: REMOVED,
+          sendRun: REMOVED,
+          sentOnArrival: REMOVED,
+        },
+        true,
+      ],
+    ]);
+  });
+
   it('writes a new note in full, then merges updates', () => {
     const { notes, api, signIn } = setup();
     signIn('u1');
@@ -985,6 +1062,118 @@ describe('NotesService', () => {
     expect(JSON.parse(localStorage.getItem(PENDING_CONCEPTS_KEY)!)).toEqual(['Kiln']);
     notes.makePendingConcepts();
     expect(api.createIfAbsent).toHaveBeenCalledTimes(2);
+  });
+
+  describe('pending concepts, made once and only where they can be', () => {
+    const pending = () => JSON.parse(localStorage.getItem(PENDING_CONCEPTS_KEY) ?? 'null');
+
+    it('makes nothing before sign-in, before the notes load, or offline, and keeps the name', () => {
+      const { notes, api, signIn, push, online } = setup();
+      expect(notes.createConcept('Kiln')).toBe('c-kiln');
+      notes.makePendingConcepts();
+      signIn('u1');
+      notes.makePendingConcepts();
+      online.set(false);
+      push([]);
+      notes.makePendingConcepts();
+      expect(api.createIfAbsent).not.toHaveBeenCalled();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(pending()).toEqual(['Kiln']);
+      online.set(true);
+      notes.makePendingConcepts();
+      expect(api.createIfAbsent.mock.calls.map(([, path]) => path)).toEqual([
+        'users/u1/notes/c-kiln',
+      ]);
+    });
+
+    it('asks once while a make is in flight, and again after it fails', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([]);
+      let fail: (err: Error) => void = () => undefined;
+      api.createIfAbsent.mockReturnValueOnce(new Promise<boolean>((_, reject) => (fail = reject)));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      notes.createConcept('Kiln');
+      notes.makePendingConcepts();
+      push([]);
+      expect(api.createIfAbsent).toHaveBeenCalledTimes(1);
+      fail(new Error('unavailable'));
+      await new Promise((r) => setTimeout(r));
+      expect(pending()).toEqual(['Kiln']);
+      notes.makePendingConcepts();
+      expect(api.createIfAbsent).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
+
+    it('is done with a name the notes show once back online, making nothing', () => {
+      const { notes, api, signIn, push, online } = setup();
+      signIn('u1');
+      online.set(false);
+      push([]);
+      notes.createConcept('Kiln');
+      push([{ id: 'c-kiln', data: { body: 'Cone 6', title: 'Kiln', kind: 'concept' } }]);
+      online.set(true);
+      notes.makePendingConcepts();
+      expect(api.createIfAbsent).not.toHaveBeenCalled();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(pending()).toBeNull();
+    });
+
+    it('is done when the server had it, the notes showing it by the answer', async () => {
+      const { notes, api, signIn, push, online } = setup();
+      signIn('u1');
+      push([]);
+      let answer: (made: boolean) => void = () => undefined;
+      api.createIfAbsent.mockReturnValueOnce(new Promise<boolean>((r) => (answer = r)));
+      notes.createConcept('Kiln');
+      // The snapshot that shows it comes while offline, so nothing else
+      // looks at the waiting name before the answer does.
+      online.set(false);
+      push([{ id: 'c-kiln', data: { body: 'Cone 6', title: 'Kiln', kind: 'concept' } }]);
+      answer(false);
+      await new Promise((r) => setTimeout(r));
+      expect(pending()).toBeNull();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(api.createIfAbsent).toHaveBeenCalledTimes(1);
+    });
+
+    it('brings back one the server had in Trash, found so by the answer (#217, review on #230)', async () => {
+      const { notes, api, signIn, push, online } = setup();
+      signIn('u1');
+      push([]);
+      let answer: (made: boolean) => void = () => undefined;
+      api.createIfAbsent.mockReturnValueOnce(new Promise<boolean>((r) => (answer = r)));
+      notes.createConcept('Kiln');
+      online.set(false);
+      const trashed = {
+        id: 'c-kiln',
+        data: {
+          body: 'Cone 6, shelf 2',
+          title: 'Kiln',
+          kind: 'concept',
+          deletedAt: { toMillis: () => CLOCK - 1000 },
+        },
+      };
+      push([trashed]);
+      expect(api.set).not.toHaveBeenCalled();
+      answer(false);
+      await new Promise((r) => setTimeout(r));
+      // Restored as Restore does: the stamp removed, its words untouched.
+      expect(api.set.mock.calls).toEqual([
+        [
+          expect.anything(),
+          'users/u1/notes/c-kiln',
+          {
+            deletedAt: REMOVED,
+            updatedAt: 'SERVER_TIME',
+            updatedBy: 'user',
+            deviceId: notes.deviceId(),
+          },
+          true,
+        ],
+      ]);
+      expect(pending()).toBeNull();
+    });
   });
 
   it('renames a concept, keeping the old name as another name', () => {
@@ -1218,6 +1407,299 @@ describe('NotesService', () => {
     api.set.mockClear();
     notes.updateRecipe('c-kiln', { servings: 3 });
     expect(api.set).not.toHaveBeenCalled();
+  });
+
+  describe('kitchen notes: the plan, the pantry, imports (#128, #129, #131)', () => {
+    const START = '2026-11-09';
+    const PLAN = 'meals-2026-11-09';
+    const config = kitchenConfig({});
+    type T = ReturnType<typeof setup>;
+    /** What went out to note `id`, as sent: sealed. */
+    const sentTo = (t: T, id: string) =>
+      t.sent.filter((w) => w.path === `users/u1/notes/${id}`).map((w) => w.data);
+
+    it('makes the week’s plan, and the fish stub when its name is free, once the notes are here', () => {
+      const t = setup();
+      expect(t.notes.ensurePlan(START, config)).toBeUndefined();
+      t.signIn('u1');
+      expect(t.notes.ensurePlan(START, config)).toBeUndefined();
+      expect(t.api.set).not.toHaveBeenCalled();
+      t.push([]);
+      expect(t.notes.ensurePlan(START, config)).toBe(PLAN);
+      // Written at once, the fish first, each a whole new note.
+      expect(t.api.set.mock.calls.map(([, path, , merge]) => [path, merge])).toEqual([
+        [`users/u1/notes/${FISH_ID}`, false],
+        [`users/u1/notes/${PLAN}`, false],
+      ]);
+      const stamp = {
+        archived: false,
+        createdAt: 'SERVER_TIME',
+        updatedAt: 'SERVER_TIME',
+        updatedBy: 'user',
+        deviceId: t.notes.deviceId(),
+      };
+      expect(t.api.set.mock.calls[0][2]).toEqual({
+        ...stamp,
+        kind: 'recipe',
+        body: FISH_BODY,
+        title: FISH_NAME,
+        titleSource: 'user',
+        links: [],
+        tags: [],
+      });
+      expect(t.api.set.mock.calls[1][2]).toEqual({
+        ...stamp,
+        kind: 'mealplan',
+        body: planBody(START, config),
+        title: planTitle(START),
+        titleSource: 'user',
+        periodStart: START,
+        // The fish's link resolves to the stub made with it.
+        links: [FISH_ID],
+        tags: [],
+      });
+      for (const id of [FISH_ID, PLAN]) {
+        const [data] = sentTo(t, id);
+        expect(isSealed(data['body'])).toBe(true);
+        expect(isSealed(data['title'])).toBe(true);
+        // Known at once, before any snapshot shows it.
+        expect(t.notes.exists(id)).toBe(true);
+      }
+      expect(JSON.stringify(t.sent)).not.toContain(FISH_NAME);
+      // Asked again: the same plan, nothing written.
+      expect(t.notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(t.api.set).toHaveBeenCalledTimes(2);
+    });
+
+    it('never writes over a plan or a fish recipe Eric has, so his words stay as they are', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const planWords = '## Week of Nov 9\n\n- [x] Mon dinner: [[Shakshuka]] (half recipe)\n';
+      const fishWords = '## Ingredients\n\n- 2 cod fillets\n\n## Method\n\nBake.\n\n## Notes\n';
+      push([
+        { id: PLAN, data: { body: planWords, title: 'Meals', kind: 'mealplan' } },
+        { id: FISH_ID, data: { body: fishWords, title: FISH_NAME, kind: 'recipe' } },
+      ]);
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(api.set).not.toHaveBeenCalled();
+      // A new week links his fish, and leaves it alone.
+      expect(notes.ensurePlan('2026-11-16', config)).toBe('meals-2026-11-16');
+      expect(api.set.mock.calls.map(([, path]) => path)).toEqual([
+        'users/u1/notes/meals-2026-11-16',
+      ]);
+      expect(api.set.mock.calls[0][2]).toMatchObject({ links: [FISH_ID] });
+      expect(notes.find(PLAN)?.body).toBe(planWords);
+      expect(notes.find(FISH_ID)?.body).toBe(fishWords);
+    });
+
+    it('makes no fish stub for a plan with no fish dinner', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([]);
+      notes.ensurePlan(START, kitchenConfig({ fishDay: 'none' }));
+      expect(api.set.mock.calls.map(([, path]) => path)).toEqual([`users/u1/notes/${PLAN}`]);
+      expect(api.set.mock.calls[0][2]).toMatchObject({ links: [] });
+    });
+
+    it('writes the plan offline at once, from the notes the cache has', () => {
+      const { notes, api, signIn, push, online } = setup();
+      online.set(false);
+      signIn('u1');
+      push([], { fromCache: true });
+      expect(notes.ensurePlan(START, config)).toBe(PLAN);
+      expect(api.set).toHaveBeenCalledTimes(2);
+    });
+
+    it('makes the pantry once the notes are here, whole and sealed, and only once', () => {
+      const t = setup();
+      expect(t.notes.ensurePantry()).toBeUndefined();
+      t.signIn('u1');
+      expect(t.notes.ensurePantry()).toBeUndefined();
+      expect(t.api.set).not.toHaveBeenCalled();
+      t.online.set(false);
+      t.push([], { fromCache: true });
+      // Offline too: written at once, through the cache.
+      expect(t.notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(t.api.set.mock.calls).toEqual([
+        [
+          expect.anything(),
+          `users/u1/notes/${PANTRY_ID}`,
+          {
+            kind: 'pantry',
+            body: PANTRY_BODY,
+            title: PANTRY_TITLE,
+            titleSource: 'user',
+            links: [],
+            tags: [],
+            archived: false,
+            createdAt: 'SERVER_TIME',
+            updatedAt: 'SERVER_TIME',
+            updatedBy: 'user',
+            deviceId: t.notes.deviceId(),
+          },
+          false,
+        ],
+      ]);
+      const [data] = sentTo(t, PANTRY_ID);
+      expect(isSealed(data['body'])).toBe(true);
+      expect(isSealed(data['title'])).toBe(true);
+      expect(t.notes.exists(PANTRY_ID)).toBe(true);
+      expect(t.notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(t.api.set).toHaveBeenCalledTimes(1);
+    });
+
+    it('never writes over the pantry Eric has, so his words stay as they are', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const words =
+        '## Produce\n\n- 3 lemons\n\n## Butcher\n\n## Dry goods\n\n- rice, half a bag\n';
+      push([{ id: PANTRY_ID, data: { body: words, title: PANTRY_TITLE, kind: 'pantry' } }]);
+      expect(notes.ensurePantry()).toBe(PANTRY_ID);
+      expect(api.set).not.toHaveBeenCalled();
+      expect(notes.find(PANTRY_ID)?.body).toBe(words);
+    });
+
+    it('imports a link as a recipe at once, offline too, named after its site and numbered when taken', () => {
+      const t = setup();
+      expect(t.notes.importRecipe('https://example.com/soup')).toBeUndefined();
+      t.online.set(false);
+      t.signIn('u1');
+      t.push(
+        [
+          {
+            id: 'r0',
+            data: { body: '', title: 'Recipe from example.com', kind: 'recipe' },
+          },
+        ],
+        { fromCache: true },
+      );
+      for (const bad of ['', 'not a link', 'ftp://example.com/soup', 'https://', 'example.com']) {
+        expect(t.notes.importRecipe(bad)).toBeUndefined();
+      }
+      expect(t.api.set).not.toHaveBeenCalled();
+      const id = t.notes.importRecipe('  https://www.example.com/soup ')!;
+      expect(id).toBeTruthy();
+      expect(t.api.set.mock.calls).toEqual([
+        [
+          expect.anything(),
+          `users/u1/notes/${id}`,
+          {
+            kind: 'recipe',
+            body: '## Ingredients\n\n## Method\n\n## Notes\n',
+            title: 'Recipe from example.com (2)',
+            titleSource: 'user',
+            links: [],
+            tags: [],
+            archived: false,
+            createdAt: 'SERVER_TIME',
+            updatedAt: 'SERVER_TIME',
+            updatedBy: 'user',
+            deviceId: t.notes.deviceId(),
+            source: { url: 'https://www.example.com/soup' },
+            importState: 'requested',
+          },
+          false,
+        ],
+      ]);
+      // The name is sealed; the link and the ask go out plain, for the
+      // server's importer to read.
+      const [data] = sentTo(t, id);
+      expect(isSealed(data['title'])).toBe(true);
+      expect(data['source']).toEqual({ url: 'https://www.example.com/soup' });
+      expect(data['importState']).toBe('requested');
+      expect(t.notes.exists(id)).toBe(true);
+    });
+
+    it('asks again for a failed import, its link and words left as they are (#128)', () => {
+      // No key on this device: the ask holds no note text, so it needs none.
+      const { notes, api, signIn, push } = setup({ key: undefined });
+      notes.retryImport('r1');
+      signIn('u1');
+      const recipe = {
+        kind: 'recipe',
+        body: '## Ingredients\n\n- 2 eggs\n\n## Method\n\n## Notes\n',
+        title: 'Recipe from refused.invalid',
+        source: { url: 'https://refused.invalid/g' },
+        importState: 'failed',
+        importError: 'it answered 402',
+      };
+      push([
+        { id: 'r1', data: recipe },
+        { id: 'r2', data: { ...recipe, source: undefined } },
+        { id: 'c1', data: { ...recipe, kind: 'clipping' } },
+      ]);
+      for (const id of ['r2', 'c1', 'nope']) notes.retryImport(id);
+      expect(api.set).not.toHaveBeenCalled();
+      notes.retryImport('r1');
+      expect(api.set.mock.calls).toEqual([
+        [
+          expect.anything(),
+          'users/u1/notes/r1',
+          {
+            importState: 'requested',
+            importError: REMOVED,
+            updatedAt: 'SERVER_TIME',
+            updatedBy: 'user',
+            deviceId: notes.deviceId(),
+          },
+          true,
+        ],
+      ]);
+    });
+  });
+
+  describe('the context note (#113)', () => {
+    const context = {
+      kind: 'context',
+      body: '',
+      title: 'Context for Claude',
+      titleSource: 'user',
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+      updatedBy: 'user',
+    };
+
+    it('is made only if absent, in a transaction, never by a plain write', async () => {
+      const t = setup();
+      await t.notes.makeContext();
+      t.signIn('u1');
+      t.push([]);
+      await t.notes.makeContext();
+      expect(t.api.createIfAbsent.mock.calls).toEqual([
+        [
+          expect.anything(),
+          `users/u1/notes/${CONTEXT_ID}`,
+          { ...context, deviceId: t.notes.deviceId() },
+        ],
+      ]);
+      expect(t.api.set).not.toHaveBeenCalled();
+      const [data] = t.sent.filter((w) => w.path === `users/u1/notes/${CONTEXT_ID}`);
+      expect(isSealed(data.data['title'])).toBe(true);
+    });
+
+    it('is not asked for when the notes have it, and Eric’s words stay', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const words = 'I garden on Saturdays.';
+      push([{ id: CONTEXT_ID, data: { ...context, body: words } }]);
+      await notes.makeContext();
+      expect(api.createIfAbsent).not.toHaveBeenCalled();
+      expect(api.set).not.toHaveBeenCalled();
+      expect(notes.find(CONTEXT_ID)?.body).toBe(words);
+    });
+
+    it('says so when the server cannot be reached, for its caller to try again', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([]);
+      api.createIfAbsent.mockRejectedValueOnce(new Error('unavailable'));
+      await expect(notes.makeContext()).rejects.toThrow('unavailable');
+      await notes.makeContext();
+      expect(api.createIfAbsent).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('keeps a project’s stages and tags, and an item’s stage (2026-10-17)', () => {
