@@ -529,8 +529,10 @@ export class MealPlanHeader {
   }
 
   /**
-   * What is on hand (#131), made the first time. Not made while it is in
-   * Trash (#364): On hand's tab says so then, with Restore.
+   * What is on hand (#131), made the first time. While it cannot be
+   * opened (#364), On hand's tab instead: before the notes are here, it
+   * opens the pantry once they are; with the pantry in Trash, it stays
+   * on its opening line.
    */
   protected openPantry(): void {
     const id = this.notes.ensurePantry();

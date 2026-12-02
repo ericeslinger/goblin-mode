@@ -372,11 +372,13 @@ test('a note is archived from its back, and restored', async ({ page }) => {
   await expect(page.getByRole('main')).not.toContainText('Glaze notes');
 });
 
-// Kitchen never makes its plan or the pantry again over one in Trash
-// (2026-12-02, #364): it says so where the note would open, with
-// Restore, and the note opens with Eric's words once it is back. The
-// app offers no Delete for these two (#217), so another writer puts
-// them in Trash here, as an older version of the app could have.
+// Kitchen writes nothing over its plan, the pantry or the "Fish of the
+// week" recipe while one is in Trash (2026-12-02, #364). The app offers
+// no Delete for the plan or the pantry (#217), so another writer puts
+// them in Trash here, as an older version of the app could have; Kitchen
+// then stays on its opening line, as before the notes are here (the
+// notice with Restore was cut, Eric, 2026-12-02). The fish recipe is
+// deleted in the app, from its back.
 
 /** Puts note `id` in Trash from outside the app, as the server sees any writer. */
 async function trashFromOutside(id: string): Promise<void> {
@@ -422,15 +424,7 @@ async function inTrash(page: Page, title: string): Promise<void> {
   });
 }
 
-async function noSeriousViolations(page: Page): Promise<void> {
-  const { violations } = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze();
-  const serious = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-  expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
-}
-
-test('the pantry and a week’s plan in Trash are restored, never made again over', async ({
+test('Kitchen writes nothing over the pantry, a week’s plan or the fish recipe in Trash', async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -454,44 +448,7 @@ test('the pantry and a week’s plan in Trash are restored, never made again ove
     })
     .toContainEqual(expect.objectContaining({ item: 'saffron' }));
 
-  await page.goto('/browse');
-  await trashFromOutside('pantry');
-  await inTrash(page, 'On hand');
-
-  // On hand says so, and writes nothing over it.
-  await page.goto('/kitchen/pantry');
-  const said = page.getByRole('status').filter({ hasText: 'in Trash' });
-  await expect(said).toHaveText('The pantry is in Trash.', { timeout: 15_000 });
-  await expect(page).toHaveURL(/\/kitchen\/pantry$/);
-  await noSeriousViolations(page);
-  await letItSave(page);
-  // Still in Trash, his words with it.
-  await inTrash(page, 'On hand');
-  expect(await stored('pantry')).toMatchObject({
-    inTrash: true,
-    body: expect.stringContaining('saffron'),
-  });
-  await expect
-    .poll(
-      () =>
-        call('get_note', { id: 'pantry' }).then(
-          () => 'there',
-          (err: Error) => err.message,
-        ),
-      { timeout: 15_000 },
-    )
-    .toMatch(/in Trash/);
-
-  // Restore, there: it opens with his line.
-  await page.goto('/kitchen/pantry');
-  await page.getByRole('button', { name: 'Restore', exact: true }).click();
-  await expect(page).toHaveURL(/\/n\/pantry$/, { timeout: 15_000 });
-  await expect(onHand.getByRole('list', { name: 'Dry goods' })).toContainText('saffron');
-  await letItSave(page);
-  await page.goto('/browse/trash');
-  await expect(page.getByRole('main')).toContainText('Nothing in Trash.', { timeout: 15_000 });
-
-  // The same for a week's plan, a dinner of his in it.
+  // A week's plan, a dinner of his in it; its fish placeholder made with it.
   await page.goto('/kitchen/2026-10-21');
   await expect(page).toHaveURL(/\/n\/meals-2026-10-19$/, { timeout: 15_000 });
   const plan = page.getByRole('region', { name: 'Meal plan' });
@@ -502,25 +459,92 @@ test('the pantry and a week’s plan in Trash are restored, never made again ove
   ).toBeVisible();
   await letItSave(page);
 
-  await page.goto('/browse');
-  await trashFromOutside('meals-2026-10-19');
-  await inTrash(page, 'Meals, week of Oct 19');
-  await page.goto('/kitchen/2026-10-21');
-  await expect(said).toHaveText('The plan for the week of Oct 19 is in Trash.', {
-    timeout: 15_000,
-  });
-  await expect(page).toHaveURL(/\/kitchen\/2026-10-21$/);
+  // The fish recipe, written in, then deleted from its back.
+  await page.goto('/n/recipe-fish-of-the-week');
+  const recipe = page.getByRole('region', { name: 'Recipe' });
+  await expect(recipe.getByRole('textbox', { name: 'Recipe name' })).toHaveValue(
+    'Fish of the week',
+    { timeout: 15_000 },
+  );
+  await page.getByRole('textbox', { name: 'New note' }).click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('- 2 cod fillets');
   await letItSave(page);
+  await expect(recipe).toContainText('1 ingredient · 0 steps');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const back = page.getByRole('region', { name: 'Back of the note' });
+  await back.getByRole('button', { name: 'Delete' }).click();
+  await back.getByRole('button', { name: 'Yes' }).click();
+  await letItSave(page);
+  await expect
+    .poll(
+      () =>
+        call('get_note', { id: 'recipe-fish-of-the-week' }).then(
+          () => 'there',
+          (err: Error) => err.message,
+        ),
+      { timeout: 15_000 },
+    )
+    .toMatch(/in Trash/);
+
+  await page.goto('/browse');
+  await trashFromOutside('pantry');
+  await trashFromOutside('meals-2026-10-19');
+  await inTrash(page, 'On hand');
   await inTrash(page, 'Meals, week of Oct 19');
+
+  // A week with no plan yet is made, and the fish recipe in Trash is not
+  // made again over: his line stays there.
+  await page.goto('/kitchen/2026-10-28');
+  await expect(page).toHaveURL(/\/n\/meals-2026-10-26$/, { timeout: 15_000 });
+  await expect(plan).toContainText('Fish of the week');
+  await letItSave(page);
+  expect(await stored('recipe-fish-of-the-week')).toMatchObject({
+    inTrash: true,
+    body: expect.stringContaining('2 cod fillets'),
+  });
+
+  // On hand from the week: its tab, which stays on its opening line,
+  // the notes here already, and writes nothing.
+  await plan.getByRole('button', { name: 'On hand', exact: true }).click();
+  await expect(page).toHaveURL(/\/kitchen\/pantry$/);
+  const opening = page.getByRole('status').filter({ hasText: 'Opening' });
+  await expect(opening).toHaveText('Opening what is on hand…');
+  await letItSave(page);
+  await expect(page).toHaveURL(/\/kitchen\/pantry$/);
+  await expect(page.getByRole('button', { name: 'Restore' })).toHaveCount(0);
+  expect(await stored('pantry')).toMatchObject({
+    inTrash: true,
+    body: expect.stringContaining('saffron'),
+  });
+
+  // The week before, from the week's own link: the same.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/n\/meals-2026-10-26$/);
+  await plan.getByRole('link', { name: 'Previous week' }).click();
+  await expect(page).toHaveURL(/\/kitchen\/2026-10-19$/);
+  await expect(opening).toHaveText('Opening the week…');
+  await letItSave(page);
+  await expect(page).toHaveURL(/\/kitchen\/2026-10-19$/);
+  await expect(page.getByRole('button', { name: 'Restore' })).toHaveCount(0);
   expect(await stored('meals-2026-10-19')).toMatchObject({
     inTrash: true,
     body: expect.stringContaining('Mon dinner: delivery'),
   });
 
-  await page.goto('/kitchen/2026-10-21');
-  await page.getByRole('button', { name: 'Restore', exact: true }).click();
-  await expect(page).toHaveURL(/\/n\/meals-2026-10-19$/, { timeout: 15_000 });
-  await expect(
-    plan.getByRole('button', { name: 'Change Mon dinner, Oct 19: delivery' }),
-  ).toBeVisible();
+  // All three still in Trash; the assistant finds the pantry there too.
+  await inTrash(page, 'On hand');
+  await inTrash(page, 'Meals, week of Oct 19');
+  await inTrash(page, 'Fish of the week');
+  await expect
+    .poll(
+      () =>
+        call('get_note', { id: 'pantry' }).then(
+          () => 'there',
+          (err: Error) => err.message,
+        ),
+      { timeout: 15_000 },
+    )
+    .toMatch(/in Trash/);
 });

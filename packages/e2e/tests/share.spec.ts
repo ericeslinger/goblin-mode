@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, letItSave, signInAs, test, openSettings } from '../src/fixtures';
+import { expect, letItSave, signInAs, switchModulesOn, test, openSettings } from '../src/fixtures';
 import { OWNER } from '../src/personas';
 
 // Share to Mossgoblin (2026-11-14): the share sheet's words and link
@@ -143,6 +143,91 @@ test('words shared from a refusing recipe site are imported as the recipe', asyn
   await expect(recipe.getByRole('status')).toHaveCount(0);
 
   // Filed: nothing waits, and the recipes hold it once.
+  await page.goto('/share');
+  await expect(page.getByText('Nothing shared is waiting to be filed.')).toBeVisible();
+  await page.goto('/browse/recipes');
+  await expect(
+    page
+      .getByRole('list', { name: 'Notes' })
+      .getByRole('listitem')
+      .filter({ hasText: 'Hasselback potato gratin' }),
+  ).toHaveCount(1);
+});
+
+// A share's recipe in Trash (2026-12-02, #364): its first import did
+// not reach Mossgoblin, so the share waits with the recipe made; Eric
+// writes in that recipe and deletes it from its back. Importing again
+// brings the same recipe back out of Trash, his line kept, and the
+// import goes beside it: never a new recipe written over the old one.
+test('a share’s recipe deleted while the share waits comes back when imported again', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signInAs(page, OWNER);
+  await switchModulesOn(page, 'Kitchen');
+
+  const words = [
+    'Hasselback potato gratin',
+    'Ingredients',
+    '3 pounds russet potatoes',
+    'Method',
+    'Bake until golden.',
+  ].join('\n');
+  // The call that hands over the words, cut off this once.
+  const callable = /\/importPastedRecipe(\?|$)/;
+  await page.route(callable, (route) => route.abort());
+  await page.goto(
+    shareUrl({ text: `${words}\nhttps://refused.invalid/hasselback-potato-gratin` }, 9),
+  );
+  const fromText = page.getByRole('button', { name: 'Import as a recipe from this text' });
+  await fromText.click();
+  await expect(page.getByText(/Could not reach Mossgoblin to import it/)).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.unroute(callable);
+
+  // The recipe it made, written in, then deleted from its back.
+  await page.goto('/browse/recipes');
+  await page
+    .getByRole('list', { name: 'Notes' })
+    .getByRole('link', { name: /Recipe from refused\.invalid/ })
+    .click();
+  await expect(page).toHaveURL(/\/n\/\w+$/);
+  const id = page.url().split('/n/')[1];
+  const recipe = page.getByRole('region', { name: 'Recipe' });
+  await expect(recipe.getByRole('textbox', { name: 'Recipe name' })).toHaveValue(
+    'Recipe from refused.invalid',
+  );
+  await page.getByRole('textbox', { name: 'New note' }).click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('- a pinch of saffron');
+  await letItSave(page);
+  await expect(recipe).toContainText('1 ingredient · 0 steps');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const back = page.getByRole('region', { name: 'Back of the note' });
+  await back.getByRole('button', { name: 'Delete' }).click();
+  await back.getByRole('button', { name: 'Yes' }).click();
+  await letItSave(page);
+  await page.goto('/browse/trash');
+  await expect(page.getByRole('list', { name: 'Notes' })).toContainText(
+    'Recipe from refused.invalid',
+    { timeout: 15_000 },
+  );
+
+  // The share still waits: imported again, the same recipe, back.
+  await page.goto('/share');
+  await fromText.click();
+  await expect(page).toHaveURL(new RegExp(`/n/${id}$`), { timeout: 45_000 });
+  await expect(recipe.getByRole('textbox', { name: 'Recipe name' })).toHaveValue(
+    'Hasselback potato gratin',
+    { timeout: 30_000 },
+  );
+  await expect(page.getByRole('textbox', { name: 'New note' })).toContainText('a pinch of saffron');
+  await expect(recipe).toContainText('1 ingredient · 0 steps');
+
+  await page.goto('/browse/trash');
+  await expect(page.getByRole('main')).toContainText('Nothing in Trash.', { timeout: 15_000 });
   await page.goto('/share');
   await expect(page.getByText('Nothing shared is waiting to be filed.')).toBeVisible();
   await page.goto('/browse/recipes');

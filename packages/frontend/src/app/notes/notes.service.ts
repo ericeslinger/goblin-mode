@@ -1251,10 +1251,23 @@ export class NotesService {
    * no write to wait on here; the share page asks again while the
    * server says it has no such recipe yet (review on #271). Undefined
    * for a link that is not http(s).
+   *
+   * One in Trash (deleted from its back while the share waited) is
+   * brought back, never written over (2026-12-02, #364): Trash's own
+   * Restore, through the cache, as naming a concept in Trash brings it
+   * back (review on #230). Words written in it stay: the import then
+   * goes beside them, as for any recipe written in before its import
+   * was read. The server says it has no such recipe while it is in
+   * Trash, so the share page asks again, as after a reload, until the
+   * restore reaches it.
    */
   sharedRecipe(url: string, id: string): Promise<void> | undefined {
     const link = url.trim();
     if (!this.uid || !/^https?:\/\/[^/\s]+/i.test(link)) return undefined;
+    if (this.trashed(id)) {
+      this.setDeleted(id, false);
+      return Promise.resolve();
+    }
     if (this.exists(id)) return this.sharedWrites.get(id) ?? Promise.resolve();
     let n = 1;
     while (this.names().has(normalizeName(importPlaceholder(link, n)))) n++;
@@ -1312,8 +1325,9 @@ export class NotesService {
    * Undefined until the notes are here, since a plan another device
    * made must not be written over, and while the plan is in Trash
    * (2026-12-02, #364): a whole write would replace it, Eric's words and
-   * its Trash stamp with them, so Kitchen offers Restore instead. Nor is
-   * the fish stub written over one in Trash; the plan's link to it then
+   * its Trash stamp with them (Kitchen's notice with Restore was cut,
+   * 2026-12-02: Kitchen stays on its opening line). Nor is the fish
+   * stub written over one in Trash; the plan's link to it then
    * resolves as any name with no note does. Trash is asked first: a plan
    * this device wrote this session and another writer put in Trash is
    * not opened as live. Trash is empty until the notes are here.

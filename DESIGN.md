@@ -533,6 +533,25 @@ is above, on the same day.
   page's status line is in it from the start, so its first message is
   announced.
 
+*A share's recipe in Trash (2026-12-02, #364).* The recipe's id is
+kept with the share, so one deleted from its back while the share
+waited was made again when the import was asked again: a whole write
+over the recipe in Trash, its words and its Trash stamp replaced. (Let
+it go and Keep as a note move only the untouched stub to Trash, and
+file the share as they do, so this was the one way there.) Now
+`sharedRecipe` brings one in Trash back, by Trash's own Restore
+through the cache, as naming a concept in Trash brings it back (review
+on #230), and the import goes on: words Eric wrote in it stay, the
+import beside them, as for any recipe written in before its import was
+read. The server says it has no such recipe while it is in Trash, so
+the share page asks again for up to 20 seconds, as after a reload,
+until the restore reaches it; if it never does, the page says the
+recipe has not reached Mossgoblin yet and the share waits. Not
+`importState: 'requested'`, as Try again writes: that asks the trigger
+to fetch the page, the site that refused, and the callable refuses a
+recipe that is being read. Nor a fresh id, as a week's grocery list
+takes: asking again never makes a second recipe.
+
 *Page text.* Shared words kept as a note are Eric's own act of saving,
 as a paste into a note is, so the note is plain, as #42 made it; only
 this device can plant one (a share opened from another site's page is
@@ -1235,9 +1254,15 @@ the name as any name with no note. Meals and On hand say so where the
 note would open ("This week's plan is in Trash.", "The plan for the
 week of Oct 19 is in Trash.", "The pantry is in Trash.") with Restore,
 Trash's own `setDeleted(id, false)` through the cache, so it works
-offline, and the note opens once the snapshot has it back. On hand
-from the week goes to that tab then; a dinner ticked made or Done
-shopping leaves a pantry in Trash as it is. An archived plan or pantry
+offline, and the note opens once the snapshot has it back. (Cut
+2026-12-02, Eric: the notice and Restore; the guard stays. #364.)
+Since the cut, Meals and On hand stay on their opening line ("Opening
+the week…", "Opening what is on hand…") while their note is in Trash,
+as they do before the notes are here; it comes back only from Trash.
+On hand from the week goes to that tab whenever the pantry cannot be
+opened, before the notes are here too, where the tab opens it once
+they are; a dinner ticked made or Done shopping leaves a pantry in
+Trash as it is. An archived plan or pantry
 is live and opens as it is. A week's grocery list, also a whole write
 to a derived id (`shopping-<week start>`), takes a fresh id while one
 by that id is in Trash, as it already did for one in the list; an old

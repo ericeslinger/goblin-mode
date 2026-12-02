@@ -120,7 +120,7 @@ describe('MealPlanHeader (#129)', () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     buttonNamed(el, 'On hand').click();
     expect(navigate).toHaveBeenLastCalledWith(['/n', 'pantry']);
-    // In Trash: not made over it; the tab says so, with Restore.
+    // In Trash: not made over it; On hand's tab instead.
     notes.written.delete('pantry');
     notes.trash.set([{ ...noteRecord('pantry', '- 3 lemons'), kind: 'pantry', deletedAt: T }]);
     buttonNamed(el, 'On hand').click();
