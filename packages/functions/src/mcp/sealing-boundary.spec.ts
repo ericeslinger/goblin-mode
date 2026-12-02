@@ -339,6 +339,99 @@ function contextCalls(
   return { calls, problems };
 }
 
+/**
+ * The keys each keyed store in `NotesService.context()` reaches
+ * (#349 pass 4, 2026-12-02, review of #370), by member, each key
+ * resolved to its string: the store is the second argument of a
+ * `keyedStore(...)` call that is a property of the object `context()`
+ * returns, and must be an array literal of identifiers, each a string
+ * constant declared in the service or imported by name from a file
+ * beside it (`moduleText` reads one by its specifier). A spread, a
+ * variable in place of the array, a key not so resolved, or a
+ * `keyedStore` call anywhere else in the service is a problem.
+ */
+function contextStores(
+  service: string,
+  moduleText: (spec: string) => string | undefined,
+): { stores: Record<string, string[]>; problems: string[] } {
+  const parse = (name: string, text: string) =>
+    ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+  const sf = parse('notes.service.ts', service);
+  const problems: string[] = [];
+  const stores: Record<string, string[]> = {};
+  const constant = (file: ts.SourceFile, name: string): string | undefined => {
+    for (const st of file.statements) {
+      if (!ts.isVariableStatement(st)) continue;
+      if (!(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const d of st.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name) || d.name.text !== name) continue;
+        const init = d.initializer;
+        return init && ts.isStringLiteralLike(init) ? init.text : undefined;
+      }
+    }
+    return undefined;
+  };
+  const imports = new Map<string, { spec: string; name: string }>();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !st.importClause) continue;
+    const named = st.importClause.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    for (const el of named.elements) {
+      imports.set(el.name.text, {
+        spec: (st.moduleSpecifier as ts.StringLiteral).text,
+        name: (el.propertyName ?? el.name).text,
+      });
+    }
+  }
+  const resolve = (id: ts.Identifier): string | undefined => {
+    const own = constant(sf, id.text);
+    if (own !== undefined) return own;
+    const imp = imports.get(id.text);
+    if (!imp || !/^\.\/[\w-]+$/.test(imp.spec)) return undefined;
+    const text = moduleText(imp.spec);
+    return text === undefined ? undefined : constant(parse(`${imp.spec}.ts`, text), imp.name);
+  };
+  const isKeyedStore = (call: ts.CallExpression) =>
+    ts.isIdentifier(call.expression) &&
+    imports.get(call.expression.text)?.name === 'keyedStore' &&
+    imports.get(call.expression.text)?.spec === './keyed-store';
+  const read = new Set<ts.Node>();
+  const visit = (node: ts.Node) => {
+    if (ts.isMethodDeclaration(node) && node.name.getText(sf) === 'context' && node.body) {
+      const returned = node.body.statements.find(ts.isReturnStatement)?.expression;
+      if (!returned || !ts.isObjectLiteralExpression(returned)) {
+        problems.push('context() returns no object literal');
+      } else {
+        for (const p of returned.properties) {
+          if (!ts.isPropertyAssignment(p) || !ts.isCallExpression(p.initializer)) continue;
+          const call = p.initializer;
+          if (!isKeyedStore(call)) continue;
+          read.add(call);
+          const member = p.name.getText(sf);
+          const keys = call.arguments[1];
+          if (!keys || !ts.isArrayLiteralExpression(keys)) {
+            problems.push(`${member}: keys not an array literal`);
+            continue;
+          }
+          stores[member] = [];
+          for (const k of keys.elements) {
+            const value = ts.isIdentifier(k) ? resolve(k) : undefined;
+            if (value === undefined)
+              problems.push(`${member}: ${k.getText(sf)} not a key constant`);
+            else stores[member].push(value);
+          }
+        }
+      }
+    }
+    if (ts.isCallExpression(node) && isKeyedStore(node) && !read.has(node)) {
+      problems.push(`${node.getText(sf)} outside context()'s returned object`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return { stores, problems };
+}
+
 /** Every top-level field that holds a sealed field: `source` holds `source.text`. */
 const SEALED_KEYS = [...new Set(SEALED_FIELDS.map((f) => f.split('.')[0]))].join('|');
 /** A sealed field written by name: `body: ...`, `'title': ...`, `update['body'] = ...`, shorthand `{ body }`. */
@@ -901,6 +994,52 @@ describe('the sealing boundary', () => {
       planted,
     );
     expect(typeOnly.problems).not.toEqual([]);
+  });
+
+  // The keyed stores are the modules' reach into the device's storage
+  // (review of #369); their key lists are what bounds it, so a key
+  // added to either, the held saves' above all, must be seen here
+  // (#349 pass 4, 2026-12-02, review of #370).
+  it('gives each keyed store in its context exactly its own keys', () => {
+    const read = (spec: string) => {
+      const path = join(FRONTEND, 'app/notes', `${spec}.ts`);
+      return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    };
+    const service = readFileSync(join(FRONTEND, 'app/notes/notes.service.ts'), 'utf8');
+    expect(contextStores(service, read)).toEqual({
+      stores: {
+        shareStore: ['goblin.publicCopyWrites'],
+        conceptStore: ['goblin.pendingConcepts', 'goblin.pendingMoods', 'goblin.pendingItems'],
+      },
+      problems: [],
+    });
+
+    // Plants, each made on the real service, so each must change it.
+    const share = '[PUBLIC_COPY_WRITES_KEY]';
+    const concepts = '[PENDING_CONCEPTS_KEY, PENDING_MOODS_KEY, PENDING_ITEMS_KEY]';
+    const planted = (from: string, to: string, more = '') => {
+      expect(service).toContain(from);
+      return contextStores(more + service.replace(from, to), read);
+    };
+    // A further key, resolved to its string: the held saves'.
+    const widened = planted(share, '[PUBLIC_COPY_WRITES_KEY, PENDING_SAVES_KEY]');
+    expect(widened.problems).toEqual([]);
+    expect(widened.stores['shareStore']).toEqual([
+      'goblin.publicCopyWrites',
+      'goblin.pendingSaves',
+    ]);
+    const wrong = [
+      planted(concepts, '[PENDING_CONCEPTS_KEY, PENDING_MOODS_KEY, ...more]'),
+      planted(concepts, '[...[PENDING_CONCEPTS_KEY, PENDING_MOODS_KEY, PENDING_ITEMS_KEY]]'),
+      planted(share, 'shareKeys', 'const shareKeys = [PUBLIC_COPY_WRITES_KEY];\n'),
+      planted(share, "['goblin.publicCopyWrites']"),
+      planted(share, '[PUBLIC_COPY_WRITES_KEY, NOT_DECLARED_KEY]'),
+      planted(
+        'private context(): NotesContext {',
+        'private other = keyedStore(() => this.store, [PENDING_SAVES_KEY]);\n  private context(): NotesContext {',
+      ),
+    ];
+    for (const r of wrong) expect(r.problems).not.toEqual([]);
   });
 
   it('writes no note document in the app but through NotesService', () => {

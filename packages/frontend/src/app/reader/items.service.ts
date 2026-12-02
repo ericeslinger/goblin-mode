@@ -23,7 +23,7 @@ import {
 } from '@mossgoblin/schema';
 import { type Functions, httpsCallable } from 'firebase/functions';
 import { AuthService } from '../auth.service';
-import { DB, type Query, type Write } from '../data/db';
+import { DB, type Write } from '../data/db';
 import { FIREBASE } from '../firebase';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService } from '../notes/notes.service';
@@ -32,100 +32,36 @@ import { VISITED_KEY } from './visited-key';
 import { ReadingService } from '../reading/reading.service';
 import { ReaderService, callableMessage } from './reader.service';
 import { ALL, SAVED, type Shelf2, shelfParam } from './shelves';
+import { type ItemRecord, toItem } from './item-record';
+import {
+  EPISODES_PER_SHOW,
+  QUEUE_QUERY,
+  type Shelf,
+  type ShelfPart,
+  feedQuery,
+  pageQuery,
+  shelfQuery,
+} from './item-queries';
 
 export { ALL, RESERVED_FOLDERS, SAVED, type Shelf2, shelfParam } from './shelves';
+export { type EnclosureRecord, type ItemRecord } from './item-record';
+export {
+  EPISODES_PER_SHOW,
+  QUEUE_LIMIT,
+  QUEUE_QUERY,
+  READ_LIMIT,
+  type Shelf,
+  type ShelfPart,
+  UNREAD_LIMIT,
+  feedQuery,
+  pageQuery,
+  shelfQuery,
+} from './item-queries';
 
-/** The newest unread articles the app listens to; the rest come as these are read. */
-export const UNREAD_LIMIT = 1000;
-/** Recently read articles kept at hand, for Show read and undo. */
-export const READ_LIMIT = 200;
 /** Articles opened from a search that no shelf holds, kept at hand at most (#175). */
 const OPENED_MAX = 20;
-/**
- * Each show's newest episodes the app listens to (#245), read or not,
- * so one whose notes were read stays at hand until it is heard.
- */
-export const EPISODES_PER_SHOW = 100;
-/**
- * The listening queue's episodes the app listens to at most (#249):
- * the queue's cap, shared with the fetcher and the assistant (review on
- * #252), so nothing is queued that the app would not show.
- */
-export const QUEUE_LIMIT = QUEUE_MAX;
 /** What Add to the queue and Play next say when the queue is at its cap (review on #252). */
 export const QUEUE_FULL = `The queue is full: ${QUEUE_MAX} episodes. Take some off to add more.`;
-
-/** A podcast episode's audio (#178), as the fetcher stored it. */
-export interface EnclosureRecord {
-  url: string;
-  type: string;
-  bytes?: number;
-  seconds?: number;
-}
-
-/** An article as the app shows it (#162). */
-export interface ItemRecord {
-  id: string;
-  feedId: string;
-  title: string;
-  link: string;
-  author?: string;
-  /** Milliseconds. */
-  published: number;
-  summary: string;
-  content: string;
-  read: boolean;
-  saved: boolean;
-  /** The reading-queue record Save for later made (#163). */
-  attachmentId?: string;
-  /** The clipping File in the garden made (#163). */
-  noteId?: string;
-  readerState?: 'requested' | 'working' | 'done' | 'failed';
-  readerContent?: string;
-  readerError?: string;
-  /** An episode's audio, artwork and number (#178); an item with audio is an episode. */
-  enclosure?: EnclosureRecord;
-  image?: string;
-  episode?: number;
-  /** The Feedly boards it was on (#176), as the import kept them. */
-  tags?: string[];
-  /** Where the episode was left, in seconds (#179). */
-  position?: number;
-  /** When that was, milliseconds, the server's clock once it has the write. */
-  playedAt?: number;
-  /** Heard to the end (#179). */
-  played?: boolean;
-  /** Its place in the listening queue (#249), ascending; absent when not queued. */
-  queue?: number;
-}
-
-const isWeb = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//i.test(v);
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-
-/** The enclosure as stored, when it is one (#178). */
-function toEnclosure(v: unknown): EnclosureRecord | undefined {
-  if (!v || typeof v !== 'object') return undefined;
-  const e = v as Record<string, unknown>;
-  if (!isWeb(e['url'])) return undefined;
-  return {
-    url: e['url'],
-    type: typeof e['type'] === 'string' ? e['type'] : '',
-    ...(isNum(e['bytes']) ? { bytes: e['bytes'] } : {}),
-    ...(isNum(e['seconds']) ? { seconds: e['seconds'] } : {}),
-  };
-}
-
-/** Which articles a listener follows. */
-export type Shelf = 'unread' | 'read' | 'saved';
-
-/**
- * Whose items a shelf's listener reads (#248; Eric, 2026-11-11: a
- * module owns its records, and no other module's query reads them):
- * the Reader's (`podcast == false`) or Podcasts' (`podcast == true`),
- * once the server's note says every item carries the stamp. Undefined
- * is the query from before the stamp, both modules' items together.
- */
-export type ShelfPart = 'reader' | 'podcasts';
 
 /** A shelf's listener as the service keys it: `unread`, or `unread:reader`, and so on. */
 type ShelfKey = Shelf | `${Shelf}:${ShelfPart}`;
@@ -139,56 +75,6 @@ const SPLIT: readonly ShelfKey[] = SHELVES.flatMap((s) => PARTS.map((p) => `${s}
  * item's stamp and the old queries need not run beside them again.
  */
 export const SPLIT_KEY = 'goblin.reader.split';
-
-/**
- * A shelf's query (#162): unread and saved by date, read by when it was
- * read, newest first, each at its limit; with `part`, only that
- * module's own (#248), as an item without the stamp matches neither.
- */
-export function shelfQuery(shelf: Shelf, part?: ShelfPart): Query {
-  const own = part === undefined ? [] : [['podcast', '==', part === 'podcasts'] as const];
-  return shelf === 'unread'
-    ? {
-        where: [['read', '==', false], ...own],
-        orderBy: ['published', 'desc'],
-        limit: UNREAD_LIMIT,
-      }
-    : shelf === 'read'
-      ? { where: [['read', '==', true], ...own], orderBy: ['readAt', 'desc'], limit: READ_LIMIT }
-      : {
-          where: [['saved', '==', true], ...own],
-          orderBy: ['published', 'desc'],
-          limit: UNREAD_LIMIT,
-        };
-}
-
-/** One show's newest episodes, read or not (#245), newest first. */
-export const feedQuery = (feedId: string): Query => ({
-  where: [['feedId', '==', feedId]],
-  orderBy: ['published', 'desc'],
-  limit: EPISODES_PER_SHOW,
-});
-
-/**
- * One show's episodes published at or before `before` (a stored time,
- * `DB.timestamp`), newest first, at most `count` (#246, Show older
- * episodes), by the index `feedQuery` uses.
- */
-export const pageQuery = (feedId: string, before: unknown, count: number): Query => ({
-  where: [
-    ['feedId', '==', feedId],
-    ['published', '<=', before],
-  ],
-  orderBy: ['published', 'desc'],
-  limit: count,
-});
-
-/**
- * The listening queue (#249): every item with a `queue`, ascending
- * (`orderBy('queue')` holds only the items that have one), whatever
- * each show's newest hundred holds.
- */
-export const QUEUE_QUERY: Query = { orderBy: ['queue'], limit: QUEUE_LIMIT };
 
 /**
  * The callables the service calls (#349, sixth change, 2026-12-01: its
@@ -225,41 +111,6 @@ function itemsApi(functions: Functions): ItemsApi {
 
 /** Merges written in batches of at most this many, one after another. */
 const BATCH = 400;
-
-function toItem(id: string, d: Record<string, unknown>): ItemRecord {
-  const at = (d['published'] as { toMillis?: () => number } | undefined)?.toMillis?.();
-  const enclosure = toEnclosure(d['enclosure']);
-  const playedAt = (d['playedAt'] as { toMillis?: () => number } | undefined)?.toMillis?.();
-  return {
-    id,
-    feedId: String(d['feedId'] ?? ''),
-    title: String(d['title'] ?? ''),
-    link: typeof d['link'] === 'string' ? d['link'] : '',
-    ...(typeof d['author'] === 'string' && d['author'] ? { author: d['author'] } : {}),
-    published: at ?? 0,
-    summary: String(d['summary'] ?? ''),
-    content: String(d['content'] ?? ''),
-    read: d['read'] === true,
-    saved: d['saved'] === true,
-    ...(Array.isArray(d['tags']) && d['tags'].length
-      ? { tags: d['tags'].filter((t): t is string => typeof t === 'string') }
-      : {}),
-    ...(typeof d['attachmentId'] === 'string' ? { attachmentId: d['attachmentId'] } : {}),
-    ...(typeof d['noteId'] === 'string' ? { noteId: d['noteId'] } : {}),
-    ...(['requested', 'working', 'done', 'failed'].includes(String(d['readerState']))
-      ? { readerState: d['readerState'] as ItemRecord['readerState'] }
-      : {}),
-    ...(typeof d['readerContent'] === 'string' ? { readerContent: d['readerContent'] } : {}),
-    ...(typeof d['readerError'] === 'string' ? { readerError: d['readerError'] } : {}),
-    ...(enclosure ? { enclosure } : {}),
-    ...(isWeb(d['image']) ? { image: d['image'] } : {}),
-    ...(isNum(d['episode']) ? { episode: d['episode'] } : {}),
-    ...(isNum(d['position']) && d['position'] >= 0 ? { position: d['position'] } : {}),
-    ...(isNum(playedAt) ? { playedAt } : {}),
-    ...(d['played'] === true ? { played: true } : {}),
-    ...(isQueueOrder(d['queue']) ? { queue: d['queue'] } : {}),
-  };
-}
 
 const NONE: ReadonlySet<string> = new Set();
 export { VISITED_KEY };

@@ -10,9 +10,8 @@
 // the NotesContext the class builds (notes-context.ts): every write goes
 // through its sealed api, the class's own, its storage is the record's
 // key alone (`shareStore`), and nothing is written through Firestore
-// here. Imports run one
-// way: notes.service.ts to this file, never back at runtime
-// (sealing-boundary.spec.ts checks).
+// here. Imports run one way: notes.service.ts to this file, never back
+// at runtime (sealing-boundary.spec.ts checks).
 import { newShareId, paths } from '@mossgoblin/schema';
 import { shareCopyOf } from '../public-copy/share-copy';
 import type { SharesContext } from './notes-context';
