@@ -6,4 +6,11 @@ export { ATTACHMENT_SCHEME, attachmentIds, tasks, wikiLinkTargets, type Task } f
 export { findWikiLinks, remarkWikiLinks, type WikiLink } from './wikilink';
 export { driveFile, driveFiles, type DriveFile } from './drive';
 export { plainText } from './plain';
-export { publicCopy } from './public-copy';
+export {
+  SHARE_FILE_SCHEME,
+  publicCopy,
+  type AttachmentRef,
+  type PublicCopy,
+  type PublicCopyFile,
+  type Shareable,
+} from './public-copy';

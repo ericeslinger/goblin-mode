@@ -39,7 +39,10 @@ export const CLIENT_WRITTEN: ValidatedCollection[] = [
  * Shapes stored inside a client-written document, as a map value the
  * generated validator only types as `map`, that the hand-written rules
  * check one by one with their own generated validator (2026-11-21,
- * review of #327): a habit log's day entries, `isHabitEntry`.
+ * review of #327): a habit log's day entries, `isHabitEntry`. A public
+ * copy's files (2026-12-02, #374) are not here: twenty generated
+ * validators pass the rules' 1,000 expressions, so `isShareFile` is
+ * written by hand and share-rules.spec.ts holds it to `ShareFile`.
  */
 export const NESTED: ValidatedCollection[] = [{ name: 'HabitEntry', schema: HabitEntry }];
 

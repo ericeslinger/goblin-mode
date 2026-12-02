@@ -1351,6 +1351,73 @@ describe('shares: a public copy, its owner’s alone in the rules', () => {
     await assertSucceeds(ref.set(share({ title: 'x'.repeat(1000) })));
   });
 
+  it('holds at most 20 photos and PDFs, each of the shape `ShareFile` is (#374)', async () => {
+    const ref = owner().doc(path());
+    const photo = { attachmentId: 'a1', kind: 'image' };
+    const pdf = { attachmentId: 'p1', kind: 'pdf', name: 'Kiln log.pdf' };
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ ...photo, attachmentId: `a${i}` }));
+    await assertSucceeds(ref.set(share({ files: [] })));
+    await assertSucceeds(ref.set(share({ files: [photo, pdf] })));
+    await assertSucceeds(ref.set(share({ files: many(20) })));
+    await assertFails(ref.set(share({ files: many(21) })));
+    await assertFails(ref.set(share({ files: photo })));
+    await assertFails(ref.set(share({ files: ['a1'] })));
+    // Each entry is read, the last of twenty too.
+    const bad = (e: Record<string, unknown>) => [...many(19), e];
+    await assertFails(ref.set(share({ files: bad({ ...photo, kind: 'video' }) })));
+    await assertFails(ref.set(share({ files: bad({ ...photo, attachmentId: '' }) })));
+    await assertFails(ref.set(share({ files: bad({ ...photo, attachmentId: 'a'.repeat(65) }) })));
+    await assertSucceeds(
+      ref.set(share({ files: bad({ ...photo, attachmentId: 'a'.repeat(64) }) })),
+    );
+    await assertFails(ref.set(share({ files: bad({ kind: 'image' }) })));
+    await assertFails(ref.set(share({ files: bad({ ...photo, attachmentId: 7 }) })));
+    // Nothing else of the attachment: not its path, size or bytes' address.
+    await assertFails(
+      ref.set(share({ files: bad({ ...photo, path: 'users/owner/attachments/a1/k.jpg' }) })),
+    );
+    await assertFails(ref.set(share({ files: [{ ...photo, size: 9 }] })));
+  });
+
+  it('takes twenty named files in the app’s batch, within the rules’ 1,000 expressions (#374)', async () => {
+    // Each file's check is as small as it is because of this: a field
+    // that adds to it, or to the share's, must keep this passing.
+    await seed('users/owner/notes/n1', valid['users/owner/notes/n1']());
+    const db = owner();
+    const files = Array.from({ length: 20 }, (_, i) => ({
+      attachmentId: `${'A'.repeat(62)}${String(i).padStart(2, '0')}`,
+      kind: 'pdf',
+      name: `${'Kiln log '.repeat(22)}.pdf`,
+    }));
+    const full = share({ kind: 'recipe', source: 'https://x.test/r', files });
+    const shared = db.batch();
+    shared.set(db.doc(path()), full);
+    shared.set(db.doc('users/owner/notes/n1'), { shareId: ID }, { merge: true });
+    await assertSucceeds(shared.commit());
+    const updated = db.batch();
+    updated.set(db.doc(path()), { ...full, updatedAt: now() }, { merge: true });
+    await assertSucceeds(updated.commit());
+  });
+
+  it('only the owner gives a copy its files, or changes them (#374)', async () => {
+    const files = [{ attachmentId: 'a1', kind: 'image' }];
+    await assertFails(intruder().doc(path()).set(share({ files })));
+    await assertFails(anonymous().doc(path()).set(share({ files })));
+    await seed(path(), share());
+    await assertFails(intruder().doc(path()).update({ files }));
+    await assertFails(anonymous().doc(path()).update({ files }));
+    await assertSucceeds(owner().doc(path()).update({ files, updatedAt: now() }));
+    await assertFails(
+      owner()
+        .doc(path())
+        .update({ files: [{ attachmentId: 'a1', kind: 'gif' }] }),
+    );
+    await assertSucceeds(
+      owner().doc(path()).update({ files: firebase.firestore.FieldValue.delete() }),
+    );
+  });
+
   it('only the owner updates one, never its owner or note', async () => {
     await seed(path(), share());
     const update = { title: 'Glaze, v2', body: 'Three parts', updatedAt: now() };

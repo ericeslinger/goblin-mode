@@ -329,6 +329,35 @@ export const SHARE_TITLE_MAX = 1000;
 export const SHARE_BODY_MAX = 200_000;
 
 /**
+ * The most files a public copy names, the largest PDF it shares and the
+ * most bytes of files it holds in all (2026-12-02, Eric, #374; DESIGN.md,
+ * Sharing a public copy, Part 2). A photo has no cap of its own: the
+ * copy re-encodes it to at most 2400 px. The byte caps are the copy
+ * step's to keep (packages/functions); the rules hold the count.
+ */
+export const SHARE_FILES_MAX = 20;
+export const SHARE_FILE_PDF_MAX_BYTES = 10 * 1024 * 1024;
+export const SHARE_BYTES_MAX = 50 * 1024 * 1024;
+/** The longest attachment id and PDF name a shared file holds. */
+export const SHARE_FILE_ID_MAX = 64;
+export const SHARE_FILE_NAME_MAX = 200;
+
+/**
+ * A photo or PDF a public copy shares (2026-12-02, Eric, #374): the copy
+ * body names file n (1-based, its place in `Share.files`) as
+ * `![caption](f:<n>)` or `[words](f:<n>)`, never by its attachment id.
+ * `attachmentId` is the owner's attachment the server copies from; it
+ * is never shown on the public page. `name` is a PDF's download name,
+ * from its link's words; a photo goes as `<n>.<ext>`.
+ */
+export const ShareFile = z.object({
+  attachmentId: z.string().min(1).max(SHARE_FILE_ID_MAX),
+  kind: z.enum(['image', 'pdf']),
+  name: z.string().max(SHARE_FILE_NAME_MAX).optional(),
+});
+export type ShareFile = z.infer<typeof ShareFile>;
+
+/**
  * A note's public copy, `shares/{shareId}` (2026-11-26, Eric): the first
  * data outside `users/{uid}`, still its owner's alone in the rules; it
  * is public only as the page the `publicShare` function renders from it
@@ -339,7 +368,10 @@ export const SHARE_BODY_MAX = 200_000;
  * history, reminders or assistant fields. `owner` and `noteId` let the
  * rules keep every change to the owner and let the app find its note;
  * neither is ever shown on the public page. `source` is a recipe's
- * link, when it has one.
+ * link, when it has one. `files` (2026-12-02, #374) are the photos and
+ * PDFs the body names as `f:<n>`, absent when it names none; until the
+ * server copies and serves them (part 2's later steps) the app writes
+ * none.
  */
 export const Share = z.object({
   owner: z.string().min(1),
@@ -348,6 +380,7 @@ export const Share = z.object({
   title: z.string().max(SHARE_TITLE_MAX),
   body: z.string().max(SHARE_BODY_MAX),
   source: z.string().max(4096).optional(),
+  files: z.array(ShareFile).max(SHARE_FILES_MAX).optional(),
   sharedAt: Timestamp,
   updatedAt: Timestamp,
 });

@@ -216,13 +216,14 @@ service cloud.firestore {
 
     function isValidShare(data) {
       return data.keys().hasAll(['owner', 'noteId', 'kind', 'title', 'body', 'sharedAt', 'updatedAt'])
-        && data.keys().hasOnly(['owner', 'noteId', 'kind', 'title', 'body', 'source', 'sharedAt', 'updatedAt'])
+        && data.keys().hasOnly(['owner', 'noteId', 'kind', 'title', 'body', 'source', 'files', 'sharedAt', 'updatedAt'])
         && data.owner is string
         && data.noteId is string
         && (data.kind is string && data.kind in ['note', 'recipe'])
         && data.title is string
         && data.body is string
         && (!('source' in data) || data.source is string)
+        && (!('files' in data) || data.files is list)
         && data.sharedAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -533,7 +534,53 @@ service cloud.firestore {
         && data.noteId.size() >= 1 && data.noteId.size() <= 128
         && data.title.size() <= 1000
         && data.body.size() <= 200000
-        && (!('source' in data) || data.source.size() <= 4096);
+        && (!('source' in data) || data.source.size() <= 4096)
+        && (!('files' in data) || isShareFiles(data.files));
+    }
+
+    // A public copy's photos and PDFs (2026-12-02, Eric, #374; DESIGN.md,
+    // Sharing a public copy, Part 2): at most 20 (SHARE_FILES_MAX), each
+    // a `ShareFile`. The rules language has no loop, so the list is read
+    // index by index, as a habit's choices are. The rules count at most
+    // 1,000 expressions a request, and twenty generated validators with
+    // their bounds passed it at ten files; so each file gets the checks
+    // that fit, written here and held to the schema by
+    // packages/schema/src/rules/share-rules.spec.ts: its keys, its
+    // attachment id a string of 1 to 64 (SHARE_FILE_ID_MAX) and its kind.
+    // A PDF's name, its type and its 200 (SHARE_FILE_NAME_MAX), is left
+    // to the server, which is to read each file through `ShareFile`
+    // before it copies or serves one (part 2's copy step and page); so
+    // are the bytes. A write of twenty files in the app's batch is a
+    // rules test, so a field that tips it over fails there first.
+    function isShareFiles(f) {
+      let n = f.size();
+      return n <= 20
+        && (n <= 0 || isShareFile(f[0]))
+        && (n <= 1 || isShareFile(f[1]))
+        && (n <= 2 || isShareFile(f[2]))
+        && (n <= 3 || isShareFile(f[3]))
+        && (n <= 4 || isShareFile(f[4]))
+        && (n <= 5 || isShareFile(f[5]))
+        && (n <= 6 || isShareFile(f[6]))
+        && (n <= 7 || isShareFile(f[7]))
+        && (n <= 8 || isShareFile(f[8]))
+        && (n <= 9 || isShareFile(f[9]))
+        && (n <= 10 || isShareFile(f[10]))
+        && (n <= 11 || isShareFile(f[11]))
+        && (n <= 12 || isShareFile(f[12]))
+        && (n <= 13 || isShareFile(f[13]))
+        && (n <= 14 || isShareFile(f[14]))
+        && (n <= 15 || isShareFile(f[15]))
+        && (n <= 16 || isShareFile(f[16]))
+        && (n <= 17 || isShareFile(f[17]))
+        && (n <= 18 || isShareFile(f[18]))
+        && (n <= 19 || isShareFile(f[19]));
+    }
+
+    function isShareFile(e) {
+      return e.keys().hasOnly(['attachmentId', 'kind', 'name'])
+        && e.attachmentId.matches('(?s).{1,64}')
+        && e.kind in ['image', 'pdf'];
     }
 
     match /shares/{shareId} {
