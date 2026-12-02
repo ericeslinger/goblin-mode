@@ -16,6 +16,8 @@ import { claudeTranscriber } from './claude-transcriber';
 import { importLink, publicFetch } from './import';
 import { type Transcriber, transcribe } from './transcribe';
 import { processUpload } from './process';
+import { copyUploaded } from '../shares/files';
+import { shareFilesStore, sharpShareCopy } from '../shares/files-store';
 import {
   importStore,
   pdfText,
@@ -33,13 +35,19 @@ import {
  */
 const storageRegion = defineString('STORAGE_REGION', { default: 'us-central1' });
 
-/** A file landed: check its bytes, give a photo a thumbnail (#44), read a PDF's text (#45). */
+/**
+ * A file landed: check its bytes, give a photo a thumbnail (#44), read a
+ * PDF's text (#45), and copy a photo into the owner's shares that name
+ * it (2026-12-02, #374: it was still uploading when the share was
+ * written). That copy is one photo, so the thumbnailer's memory fits it.
+ */
 export const attachmentUploaded = onObjectFinalized(
   { memory: '512MiB', region: storageRegion },
   async (event) => {
     const bucket = getStorage().bucket(event.data.bucket);
+    const db = getFirestore();
     const outcome = await processUpload(
-      storageStore(bucket, getFirestore()),
+      storageStore(bucket, db),
       sharpThumbnail,
       event.data.name,
       event.data.contentType,
@@ -48,6 +56,21 @@ export const attachmentUploaded = onObjectFinalized(
       pdfText,
     );
     if (outcome !== 'skipped') logger.info('attachmentUploaded', { outcome });
+    if (outcome === 'thumbnailed' || outcome === 'kept') {
+      // Apart from the work above, so neither can fail the other.
+      try {
+        const shares = await copyUploaded(
+          shareFilesStore(bucket, db),
+          sharpShareCopy,
+          process.env['OWNER_UID'] || undefined,
+          event.data.name,
+          (message, detail) => logger.warn(message, detail),
+        );
+        if (shares) logger.info('attachmentUploaded: shares', { shares });
+      } catch (err) {
+        logger.error('attachmentUploaded: a share copy failed', { err: String(err) });
+      }
+    }
   },
 );
 

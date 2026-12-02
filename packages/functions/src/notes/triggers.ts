@@ -1,4 +1,5 @@
 import { getFirestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions/v2';
 import { onDocumentDeleted, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -16,6 +17,8 @@ import {
   sweepShares,
 } from './share-stop';
 import { firestoreTrashStore, sweepTrash } from './trash';
+import { removeShareCopies, sweepShareCopies } from '../shares/files';
+import { copySweepStore, shareFilesStore } from '../shares/files-store';
 
 const NOTE = 'users/{uid}/notes/{noteId}';
 
@@ -127,6 +130,14 @@ export const trashSweep = onSchedule(
     } catch (err) {
       logger.error('trashSweep: shares', { err: String(err) });
     }
+    // And the copies of photos whose share is gone (2026-12-02, #374),
+    // the backstop for a shareDeleted that failed.
+    try {
+      const copies = await sweepShareCopies(copySweepStore(getStorage().bucket(), db));
+      if (copies.removed) logger.info('trashSweep: share copies', copies);
+    } catch (err) {
+      logger.error('trashSweep: share copies', { err: String(err) });
+    }
     const report = await sweepTrash(firestoreTrashStore(db), Date.now());
     if (report.due) logger.info('trashSweep', report);
   },
@@ -134,12 +145,21 @@ export const trashSweep = onSchedule(
 
 /**
  * A share's document deleted (2026-11-26): its note forgets the id, if
- * it still names it (share-stop.ts, forgetDeletedShare).
+ * it still names it (share-stop.ts, forgetDeletedShare), and since
+ * 2026-12-02 (#374) its copied photos are removed (shares/files.ts).
+ * Each is tried whatever the other does.
  */
 export const shareDeleted = onDocumentDeleted('shares/{shareId}', async (event) => {
-  await forgetDeletedShare(
-    firestoreShareStore(getFirestore()),
-    event.params.shareId,
-    event.data?.data(),
-  );
+  const { shareId } = event.params;
+  const db = getFirestore();
+  const [forgot, removed] = await Promise.allSettled([
+    forgetDeletedShare(firestoreShareStore(db), shareId, event.data?.data()),
+    removeShareCopies(shareFilesStore(getStorage().bucket(), db), shareId),
+  ]);
+  if (removed.status === 'rejected') {
+    logger.error('shareDeleted: copies not removed; the daily sweep will', {
+      err: String(removed.reason),
+    });
+  }
+  if (forgot.status === 'rejected') throw forgot.reason;
 });

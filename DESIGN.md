@@ -8030,13 +8030,69 @@ field that tips the count over fails there. Storage has no rule for
 `shares/`: the catch-all denies it to every client, the owner
 included, and a storage rules test proves it.
 
-*Still to come.* Step 2, the copy step: a trigger on the share's
-write copies and cleans each file into Storage, and `shareDeleted`
-and the sweep delete copies. Step 3, `/s/<id>/f/<n>` in `publicShare`
-and the Worker, and the page drawing `<img>`. Step 4, the app: sharing
-sends `files`, and the back of the note and Settings say what goes,
-what waits on an upload and what was left out. Step 5, PDFs as
-downloads. Until step 4 no photo or file is shared.
+*The copy step (2026-12-02, step 2).* Built and proved by specs, but
+idle: the app writes no `files` until step 4 and nothing serves a copy
+until step 3, so no photo is copied or shown yet. In
+`packages/functions/src/shares` (`files.ts`, `files-store.ts`,
+`triggers.ts`):
+
+- `shareWritten`, a trigger on every write to `shares/{shareId}`,
+  copies file n into `shares/{shareId}/f/<n>`. It returns at once for
+  a deletion (`shareDeleted`'s, below) and for a share that named no
+  files before or after the write, which is every share today. 1 GiB,
+  300 s, one share at a time an instance, in us-central1 with the
+  other Firestore triggers; not measured.
+- It acts only for a share whose `owner` is `OWNER_UID`, and copies
+  only from that owner's own attachments: the record at
+  `users/{owner}/attachments/{attachmentId}`, of kind `image`, whose
+  `path` is a file in that attachment's own folder. Anything else is
+  not copied, and a copy made of it before goes.
+- `files` is read as the rules cannot: each entry through `ShareFile`
+  on its own, and an attachment id must be one path segment. A refused
+  entry is that file left out; the rest keep their numbers, which are
+  the body's `f:<n>`. A `files` that is not a list names none.
+- A JPEG, PNG or WebP is turned upright, made at most 2,400 px on its
+  longer side and re-encoded by sharp with no `withMetadata`, so the
+  copy has no EXIF, XMP, IPTC or ICC profile: no location. JPEG, or
+  WebP for a photo with transparency. A GIF is copied as it is, as
+  agreed: GIF has no EXIF, though one can hold an XMP block, which
+  would go with it. HEIC is left out, as is anything whose bytes are
+  not a photo. A `pdf` entry is left out until step 5.
+- The copies stop at `SHARE_BYTES_MAX` in all, earlier files first;
+  `files` past `SHARE_FILES_MAX` are not read.
+- Idempotent: each copy carries `attachmentId` and the original's
+  `sourceGeneration` in its object metadata, and is made again only
+  when the share names another attachment at n or the original is a
+  new generation; a copy the share no longer names is removed. A copy
+  whose original is gone stays, as the copy keeps what was shared
+  until Update.
+- Triggers come at least once and in any order, so the share is read
+  afresh, not taken from the event, and read again at the end: if it
+  changed meanwhile (an Update, or a stop) the pass runs again from
+  what it says now, up to three times; a share gone by then has its
+  copies removed.
+- Nothing is written to the share's document, so a copy never wakes
+  the trigger again. Step 3 learns that file n is there, and its
+  generation for the address, from the object itself.
+- A photo still uploading when the share was written:
+  `attachmentUploaded`, once it has checked the file and made its
+  thumbnail, reads the owner's shares (equality on `owner`, the
+  automatic index, as the sweep does; a single user has few) and, for
+  each that names the attachment, copies that one photo, from the
+  upload's own path while its record has not reached the server. No
+  field was added to the share for this. A failure there is logged
+  and leaves the upload's own work alone.
+- Stop: `shareDeleted` removes the prefix `shares/{shareId}/`, beside
+  taking the id off the note, each tried whatever the other does. The
+  daily `trashSweep` then lists the bucket's `shares/` prefixes and
+  removes those of shares that are gone, the backstop for a
+  `shareDeleted` that failed.
+
+*Still to come.* Step 3, `/s/<id>/f/<n>` in `publicShare` and the
+Worker, and the page drawing `<img>`. Step 4, the app: sharing sends
+`files`, and the back of the note and Settings say what goes, what
+waits on an upload and what was left out. Step 5, PDFs as downloads.
+Until step 4 no photo or file is shared.
 
 ## Security
 

@@ -16,6 +16,7 @@ export { agentRun, itemAssigned, noteArrived } from './agent/triggers';
 export { noteHistory, noteTitle, shareDeleted, trashSweep } from './notes/triggers';
 export { recipeImport } from './kitchen/triggers';
 export { publicShare } from './shares/http';
+export { shareWritten } from './shares/triggers';
 export { importPastedRecipe } from './kitchen/callables';
 export {
   applyRetentionNow,

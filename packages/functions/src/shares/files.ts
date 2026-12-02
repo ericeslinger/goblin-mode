@@ -1,0 +1,373 @@
+// The copy step of a share's photos (2026-12-02, Eric, #374; DESIGN.md,
+// Sharing a public copy, Part 2). A share names the files its body shows
+// in `files`; this keeps `shares/{shareId}/f/<n>` in Storage in step with
+// them: file n (its place in `files`, counting from 1) is a copy of the
+// owner's attachment, a photo re-encoded so it carries no location or
+// other metadata. Nothing here writes to the share's document, so a copy
+// never wakes the trigger again; the page (step 3) learns a copy is there
+// from the object itself, and its generation.
+//
+// Triggers arrive at least once and in any order, so the share is read
+// afresh rather than taken from the event, every step is idempotent, and
+// a share that changed while its files were copied is copied again from
+// what it says now. Over a small interface, so it runs in specs
+// (files-store.ts is the real one).
+import {
+  MAX_ATTACHMENT_BYTES,
+  SHARE_BYTES_MAX,
+  SHARE_FILES_MAX,
+  SNIFF_BYTES,
+  ShareFile,
+  isShareId,
+  sniffType,
+} from '@mossgoblin/schema';
+import { placeOf } from '../attachments/process';
+
+/** A copy's longest side, in pixels. */
+export const SHARE_PHOTO_SIZE = 2400;
+
+/** A copy already in Storage, as its object says. */
+export interface CopyInfo {
+  size: number;
+  /** The attachment it was copied from, and that file's generation. */
+  attachmentId?: string;
+  sourceGeneration?: string;
+}
+
+export interface ShareFilesStore {
+  /**
+   * Share `id`'s document as it is now, and a version that changes with
+   * every write to it, or undefined when it is not there.
+   */
+  share(id: string): Promise<{ data: Record<string, unknown>; version: string } | undefined>;
+  /** The owner's attachment record, or undefined when it is not there. */
+  attachment(uid: string, id: string): Promise<Record<string, unknown> | undefined>;
+  /** A file's current generation and size, or undefined when it is not there. */
+  source(path: string): Promise<{ generation: string; size: number } | undefined>;
+  /** The first `n` bytes of that generation of a file. */
+  head(path: string, generation: string, n: number): Promise<Uint8Array>;
+  /** That generation of a file. */
+  read(path: string, generation: string): Promise<Uint8Array>;
+  /** The copies under `shares/{id}/f/`, by the name after `f/`. */
+  copies(id: string): Promise<Map<string, CopyInfo>>;
+  write(
+    id: string,
+    name: string,
+    bytes: Uint8Array,
+    contentType: string,
+    metadata: Record<string, string>,
+  ): Promise<void>;
+  remove(id: string, name: string): Promise<void>;
+  /** Every object under `shares/{id}/`. */
+  removeAll(id: string): Promise<void>;
+  /** The ids of the owner's shares that name attachment `attachmentId`. */
+  sharesNaming(owner: string, attachmentId: string): Promise<string[]>;
+}
+
+/** A photo made fit to share: upright, at most SHARE_PHOTO_SIZE, no metadata. */
+export type Cleaner = (
+  bytes: Uint8Array,
+  type: string,
+) => Promise<{ bytes: Uint8Array; contentType: string }>;
+
+export interface SyncReport {
+  copied: number;
+  kept: number;
+  removed: number;
+  skipped: number;
+}
+
+/** How often a share that keeps changing under the copy is read again. */
+export const SYNC_PASSES = 3;
+
+/** An attachment id that is one path segment: what Firestore's auto ids are. */
+const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * A share's files as the server trusts them: each entry parsed through
+ * `ShareFile` on its own, a refused one undefined in its place, so the
+ * rest keep their numbers. Not an array names none. The rules check
+ * each file loosely and a PDF's name not at all (PR 1's review), so
+ * nothing here takes the document's word for more than this.
+ */
+export function shareFiles(value: unknown): (ShareFile | undefined)[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, SHARE_FILES_MAX).map((entry) => {
+    const parsed = ShareFile.safeParse(entry);
+    return parsed.success && ATTACHMENT_ID.test(parsed.data.attachmentId) ? parsed.data : undefined;
+  });
+}
+
+/** Whether `path` is a file in attachment `id`'s own folder of `uid`'s. */
+export function inOwnFolder(path: unknown, uid: string, id: string): path is string {
+  if (typeof path !== 'string') return false;
+  const place = placeOf(path);
+  return (
+    !!place && place.uid === uid && place.id === id && place.name !== '.' && place.name !== '..'
+  );
+}
+
+/** A file just uploaded, for when its record has not reached the server yet. */
+export interface Uploaded {
+  attachmentId: string;
+  path: string;
+}
+
+/**
+ * Brings share `shareId`'s copies in step with its document: copies what
+ * is missing or whose original changed, keeps what is current, and
+ * removes what the share no longer names. Only for a share of the
+ * deployment's owner (`ownerUid`), and only from that owner's own
+ * attachments; a share that is gone has all its copies removed.
+ *
+ * With `only`, from an upload: only that attachment is copied anew;
+ * the others are kept or removed as ever, never re-encoded here.
+ */
+export async function syncShareFiles(
+  store: ShareFilesStore,
+  clean: Cleaner,
+  shareId: string,
+  ownerUid: string | undefined,
+  only?: Uploaded,
+  warn: (message: string, detail?: unknown) => void = () => undefined,
+): Promise<SyncReport | 'gone' | 'not-owner'> {
+  if (!isShareId(shareId)) return 'not-owner';
+  let share = await store.share(shareId);
+  for (let pass = 0; ; pass++) {
+    if (!share) {
+      await store.removeAll(shareId);
+      return 'gone';
+    }
+    if (!ownerUid || share.data['owner'] !== ownerUid) return 'not-owner';
+    const report = await syncOnce(store, clean, shareId, ownerUid, share.data, only, warn);
+    const now = await store.share(shareId);
+    if (now?.version === share.version) return report;
+    if (pass + 1 >= SYNC_PASSES) {
+      // Still changing: the trigger for the latest write copies it.
+      warn('share changed while its files were copied', { shareId });
+      return report;
+    }
+    share = now;
+  }
+}
+
+async function syncOnce(
+  store: ShareFilesStore,
+  clean: Cleaner,
+  shareId: string,
+  owner: string,
+  data: Record<string, unknown>,
+  only: Uploaded | undefined,
+  warn: (message: string, detail?: unknown) => void,
+): Promise<SyncReport> {
+  const report: SyncReport = { copied: 0, kept: 0, removed: 0, skipped: 0 };
+  const entries = shareFiles(data['files']);
+  const copies = await store.copies(shareId);
+  const keep = new Set<string>();
+  // Bytes of copies kept so far; earlier files win when the cap is
+  // reached, so a share's first photos are the ones it shows.
+  let used = 0;
+  const fits = (size: number) => used + size <= SHARE_BYTES_MAX;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const name = String(i + 1);
+    const have = copies.get(name);
+    // Refused by the schema: that file is left out, the rest kept.
+    if (!entry) {
+      report.skipped++;
+      continue;
+    }
+    // PDFs are step 5 (2026-12-02, #374): until then a `pdf` entry is
+    // left out, and copies nothing.
+    if (entry.kind !== 'image') {
+      report.skipped++;
+      continue;
+    }
+    const current = have?.attachmentId === entry.attachmentId ? have : undefined;
+    const keepCurrent = () => {
+      if (current && fits(current.size)) {
+        used += current.size;
+        keep.add(name);
+        report.kept++;
+      } else report.skipped++;
+    };
+    const source = await sourceOf(store, owner, entry.attachmentId, only, warn);
+    // Not a photo of the owner's to share: no copy, and any made before
+    // goes.
+    if (source === 'refused') {
+      report.skipped++;
+      continue;
+    }
+    // Not uploaded yet, or its record or file gone since: a copy made
+    // before stays (the link keeps what was shared until Update), and
+    // the upload's own trigger copies a new one once it lands.
+    if (source === 'waiting') {
+      keepCurrent();
+      continue;
+    }
+    if (current && current.sourceGeneration === source.generation) {
+      keepCurrent();
+      continue;
+    }
+    // From an upload, only the file that landed is copied anew.
+    if (only && only.attachmentId !== entry.attachmentId) {
+      keepCurrent();
+      continue;
+    }
+    const made = await copyOf(store, clean, source, warn);
+    if (!made) {
+      keepCurrent();
+      continue;
+    }
+    if (!fits(made.bytes.byteLength)) {
+      warn('share over its byte cap; a photo is left out', { shareId, n: name });
+      report.skipped++;
+      continue;
+    }
+    await store.write(shareId, name, made.bytes, made.contentType, {
+      attachmentId: entry.attachmentId,
+      sourceGeneration: source.generation,
+    });
+    used += made.bytes.byteLength;
+    keep.add(name);
+    report.copied++;
+  }
+  for (const name of copies.keys()) {
+    if (keep.has(name)) continue;
+    await store.remove(shareId, name);
+    report.removed++;
+  }
+  return report;
+}
+
+/**
+ * Where attachment `id`'s file is, and its generation: from its record,
+ * whose `path` must be in the attachment's own folder of the owner's,
+ * or, while the record has not reached the server, from the upload that
+ * woke this. `waiting` when there is nothing to copy yet (no record and
+ * no upload, or no file), `refused` when it is not a photo of the
+ * owner's to share.
+ */
+async function sourceOf(
+  store: ShareFilesStore,
+  owner: string,
+  id: string,
+  only: Uploaded | undefined,
+  warn: (message: string, detail?: unknown) => void,
+): Promise<{ path: string; generation: string; size: number } | 'waiting' | 'refused'> {
+  const record = await store.attachment(owner, id);
+  let path: string | undefined;
+  if (record) {
+    if (record['kind'] !== 'image') return 'refused';
+    if (record['path'] !== undefined) {
+      if (!inOwnFolder(record['path'], owner, id)) {
+        warn('an attachment names a file outside its folder; not shared', { id });
+        return 'refused';
+      }
+      path = record['path'];
+    }
+  }
+  if (!path && only?.attachmentId === id && inOwnFolder(only.path, owner, id)) path = only.path;
+  if (!path) return 'waiting';
+  const object = await store.source(path);
+  if (!object) return 'waiting';
+  if (object.size > MAX_ATTACHMENT_BYTES) return 'refused';
+  return { path, ...object };
+}
+
+/**
+ * The bytes to share for a photo: JPEG, PNG and WebP re-encoded, which
+ * leaves every piece of metadata behind (location among it); a GIF as
+ * it is, since GIF has no EXIF. HEIC, which the image library here
+ * cannot decode, and anything that is not a photo, are not shared.
+ */
+async function copyOf(
+  store: ShareFilesStore,
+  clean: Cleaner,
+  source: { path: string; generation: string },
+  warn: (message: string, detail?: unknown) => void,
+): Promise<{ bytes: Uint8Array; contentType: string } | undefined> {
+  try {
+    const type = sniffType(await store.head(source.path, source.generation, SNIFF_BYTES));
+    if (type !== 'image/jpeg' && type !== 'image/png' && type !== 'image/webp') {
+      if (type !== 'image/gif') return undefined;
+      return { bytes: await store.read(source.path, source.generation), contentType: type };
+    }
+    return await clean(await store.read(source.path, source.generation), type);
+  } catch (err) {
+    // A photo the library cannot read, or a generation replaced since:
+    // the next upload or Update copies it.
+    warn('a photo could not be copied', { path: source.path, err: String(err) });
+    return undefined;
+  }
+}
+
+/**
+ * A file landed in the owner's attachments: every share of the owner's
+ * that names it gets its copy now (the photo was still uploading when
+ * the share was written). The owner's shares are few, so they are read
+ * by the owner filter and checked here; no index or extra field needed.
+ */
+export async function copyUploaded(
+  store: ShareFilesStore,
+  clean: Cleaner,
+  ownerUid: string | undefined,
+  path: string,
+  warn: (message: string, detail?: unknown) => void = () => undefined,
+): Promise<number> {
+  const place = placeOf(path);
+  if (!ownerUid || !place || place.uid !== ownerUid || !ATTACHMENT_ID.test(place.id)) return 0;
+  const ids = await store.sharesNaming(ownerUid, place.id);
+  for (const id of ids) {
+    await syncShareFiles(store, clean, id, ownerUid, { attachmentId: place.id, path }, warn);
+  }
+  return ids.length;
+}
+
+/** Whether a share's document names attachment `id` among its files. */
+export function namesAttachment(data: Record<string, unknown> | undefined, id: string): boolean {
+  return shareFiles(data?.['files']).some((f) => f?.attachmentId === id);
+}
+
+/** A share was stopped: its copies go with it. */
+export async function removeShareCopies(store: ShareFilesStore, shareId: string): Promise<boolean> {
+  // Never a prefix that is not one share's own.
+  if (!isShareId(shareId)) return false;
+  await store.removeAll(shareId);
+  return true;
+}
+
+/** What the daily sweep of copies reads. */
+export interface CopySweepStore {
+  /** A page of the share ids that have objects under `shares/`. */
+  prefixes(pageToken: string | undefined): Promise<{ ids: string[]; next?: string }>;
+  /** Which of `ids` have a share document. */
+  existing(ids: string[]): Promise<Set<string>>;
+  removeAll(id: string): Promise<void>;
+}
+
+/**
+ * Daily, beside the share sweep: copies whose share is gone are removed,
+ * the backstop for a stop whose trigger failed. Copies of a share that
+ * is there are left to its trigger, whoever owns it.
+ */
+export async function sweepShareCopies(
+  store: CopySweepStore,
+): Promise<{ looked: number; removed: number }> {
+  let looked = 0;
+  let removed = 0;
+  let token: string | undefined;
+  do {
+    const page = await store.prefixes(token);
+    const ids = page.ids.filter(isShareId);
+    looked += ids.length;
+    const there = ids.length ? await store.existing(ids) : new Set<string>();
+    for (const id of ids) {
+      if (there.has(id)) continue;
+      await store.removeAll(id);
+      removed++;
+    }
+    token = page.next;
+  } while (token);
+  return { looked, removed };
+}
