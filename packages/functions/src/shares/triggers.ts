@@ -6,12 +6,13 @@ import { SYNC_WAITS_MS, retrying, shareFiles, syncShareFiles } from './files';
 import { shareFilesStore, sharpShareCopy } from './files-store';
 
 /**
- * A share written (2026-12-02, #374, step 2): its photos are copied into
- * `shares/{shareId}/f/<n>` and what it no longer names is removed
- * (files.ts). Its deletion is `shareDeleted`'s. Re-encoding up to
- * twenty photos of up to 25 MB, one after another: 1 GiB, as
- * transcription (whose photos are the same size), and one share at a
- * time per instance so two never share the memory; not measured. In
+ * A share written (2026-12-02, #374, step 2): its photos, and since step
+ * 5 (2026-12-03) its PDFs, are copied into `shares/{shareId}/f/<n>` and
+ * what it no longer names is removed (files.ts). Its deletion is
+ * `shareDeleted`'s. Re-encoding up to twenty photos of up to 25 MB, or
+ * reading a PDF of at most 10 MB whole, one file after another: 1 GiB,
+ * as transcription (whose photos are the same size), and one share at
+ * a time per instance so two never share the memory; not measured. In
  * us-central1 with the other Firestore triggers, reading the bucket in
  * its own region (STORAGE_REGION).
  *

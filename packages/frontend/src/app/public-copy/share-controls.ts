@@ -12,7 +12,14 @@ import {
   sameCopy,
   shareCopyReport,
 } from './share-copy';
-import { mediaLines, photos, sharedPhotos, watchMedia, withShared } from './share-media';
+import {
+  type OnLink,
+  mediaCount,
+  mediaLines,
+  onLinkOf,
+  watchMedia,
+  withShared,
+} from './share-media';
 
 /** A share's document as this device has it: its copy, or `gone` when there is none. */
 export type SharedDoc = Partial<ShareCopy> | 'gone';
@@ -20,26 +27,37 @@ export type SharedDoc = Partial<ShareCopy> | 'gone';
 /**
  * Follows share `shareId`'s document through the persistent cache, read
  * only (NotesService alone writes shares): its fields, or `gone` once
- * the server says it is not there. The back of the note and Settings
- * both watch a share this way (2026-12-02, #374). Returns how to stop.
+ * the server says it is not there, and whether this reading is the
+ * server's (`fromServer`) or only this device's cache, which can be
+ * behind a share updated on another device (2026-12-03). The back of
+ * the note and Settings both watch a share this way (2026-12-02, #374).
+ * Returns how to stop.
  */
-export function watchShare(db: Db, shareId: string, next: (doc: SharedDoc) => void): Stop {
+export function watchShare(
+  db: Db,
+  shareId: string,
+  next: (doc: SharedDoc, fromServer: boolean) => void,
+): Stop {
   return db.listenDoc(
     paths.share(shareId),
-    {},
+    // With metadata changes (review of #384): when the cached copy is
+    // the server's, the SDK says so only in a snapshot whose sole
+    // change is `fromCache`, raised only with this. Its other extra
+    // snapshots (a pending write's) carry the same data.
+    { metadata: true },
     (data, { fromCache }) => {
       // Not in the cache yet is not gone: only the server says that.
       if (data === undefined) {
-        if (!fromCache) next('gone');
+        if (!fromCache) next('gone', true);
         return;
       }
-      next(data as Partial<ShareCopy>);
+      next(data as Partial<ShareCopy>, !fromCache);
     },
     // The rules let the owner read only a share that is there and
     // theirs: one deleted since is refused, and is gone.
     (err) =>
       (err as { code?: string }).code === 'permission-denied'
-        ? next('gone')
+        ? next('gone', true)
         : console.error('share listener', err),
   );
 }
@@ -61,10 +79,9 @@ export function shareLink(origin: string, shareId: string): string {
     <h3 id="share-heading">Share a copy</h3>
     @if (note().shareId; as id) {
       <p class="shared" role="status">
-        <strong>Shared{{ onLink().length ? ' with ' + photoCount(onLink().length) : '' }}.</strong>
-        Anyone with the link can read this copy of the title and text{{
-          onLink().length ? ' and see its photos, with their location data removed' : ''
-        }}. It is not listed anywhere.
+        <strong>Shared{{ onLinkSaid() ? ' with ' + onLinkSaid() : '' }}.</strong>
+        Anyone with the link can read this copy of the title and text{{ linkAlso() }}. It is not
+        listed anywhere.
         @if (waiting()?.op === 'share') {
           It is saved on this device, and the link works once this device is back online.
         }
@@ -94,7 +111,10 @@ export function shareLink(origin: string, shareId: string): string {
         <button type="button" (click)="stop()">Stop sharing</button>
       </div>
       <p class="hint">
-        @if (changed()) {
+        @if (held()) {
+          The note has changed since it was shared. Update waits until this device has heard from
+          the server, so nothing on the link is dropped by mistake.
+        } @else if (changed()) {
           The note has changed since it was shared; the copy shows it as it was.
         } @else {
           The copy shows the note as it is now. Later edits stay here until you update it.
@@ -102,11 +122,19 @@ export function shareLink(origin: string, shareId: string): string {
       </p>
     } @else {
       <p class="hint">
-        @if (toShare(); as n) {
-          A public copy of the title, the text and its {{ photoCount(n) }}, at a link only people
-          you send it to can find. Anyone with the link can see
-          {{ n === 1 ? 'the photo' : 'the photos' }}; location data is removed from
-          {{ n === 1 ? 'it' : 'them' }}. Not its tags, links, history or anything else on this side.
+        @if (toShareSaid(); as what) {
+          A public copy of the title, the text and its {{ what }}, at a link only people you send it
+          to can find.
+          @if (toShare().photos; as n) {
+            Anyone with the link can see {{ n === 1 ? 'the photo' : 'the photos' }}; location data
+            is removed from {{ n === 1 ? 'it' : 'them' }}.
+          }
+          @if (toShare().files; as n) {
+            Anyone with the link can download {{ n === 1 ? 'the file' : 'the files' }}.
+            <strong>A PDF is shared as it is:</strong> unlike a photo, nothing inside it is removed,
+            so its author's name, any other details saved in it and any hidden layers go with it.
+          }
+          Not its tags, links, history or anything else on this side.
         } @else {
           A public copy of the title and text, at a link only people you send it to can find. Not
           its tags, links, history or anything else on this side.
@@ -124,7 +152,7 @@ export function shareLink(origin: string, shareId: string): string {
       }
     }
     @if (!stopping() && mediaSaid().length) {
-      <div class="media" role="status" aria-label="Photos">
+      <div class="media" role="status" aria-label="Photos and files">
         @for (line of mediaSaid(); track line) {
           <p class="hint">{{ line }}</p>
         }
@@ -187,6 +215,8 @@ export class ShareControls {
   private readonly origin = inject(DOCUMENT).defaultView?.location.origin ?? '';
   /** The share's document as this device has it, while the note is shared. */
   private readonly sharedDoc = signal<SharedDoc | undefined>(undefined);
+  /** Whether `sharedDoc` is the server's reading, not only the cache's. */
+  private readonly sharedFromServer = signal(false);
   protected readonly said = signal('');
   /** What was last done here, said by `message` as the server has it or not. */
   private readonly acted = signal<'update' | 'stop' | undefined>(undefined);
@@ -258,40 +288,76 @@ export class ShareControls {
   });
   /** The copy as the note stands, and what it leaves out. */
   private readonly report = computed(() => shareCopyReport(this.note(), this.media()));
-  /** How many photos sharing now would put on the link. */
-  protected readonly toShare = computed(() => this.report()?.copy.files?.length ?? 0);
+  /** The photos and PDFs sharing now would put on the link. */
+  private readonly toShareIds = computed(() => onLinkOf(this.report()?.copy.files));
+  /** How many of each. */
+  protected readonly toShare = computed(() => ({
+    photos: this.toShareIds().photos.length,
+    files: this.toShareIds().files.length,
+  }));
+  protected readonly toShareSaid = computed(() => mediaCount(this.toShare()));
   /**
-   * The photos on the link: the copy's, as the server has it; while
-   * the first write is on its way, the note's as it was shared, which
-   * is the note now.
+   * The photos and PDFs on the link: the copy's, as the server has it;
+   * while the first write is on its way, the note's as it was shared,
+   * which is the note now.
    */
-  protected readonly onLink = computed(() => {
-    if (!this.note().shareId) return [];
+  protected readonly onLink = computed((): OnLink => {
+    if (!this.note().shareId) return onLinkOf(undefined);
     const shared = this.sharedDoc();
-    if (this.unsent()) return sharedPhotos(this.report()?.copy.files);
-    return shared && shared !== 'gone' ? sharedPhotos(shared.files) : [];
+    if (this.unsent()) return this.toShareIds();
+    return onLinkOf(shared && shared !== 'gone' ? shared.files : undefined);
   });
-  /** What is said of the photos: uploading, and left out. */
+  /** "2 photos and 1 file", or empty. */
+  protected readonly onLinkSaid = computed(() =>
+    mediaCount({ photos: this.onLink().photos.length, files: this.onLink().files.length }),
+  );
+  /** What else the link gives besides the text, after "title and text". */
+  protected readonly linkAlso = computed(() => {
+    const { photos, files } = this.onLink();
+    const see = 'see its photos, with their location data removed';
+    const save =
+      files.length === 1 ? 'download its file, as it is' : 'download its files, as they are';
+    if (photos.length && files.length) return `, ${see}, and ${save}`;
+    if (photos.length) return ` and ${see}`;
+    if (files.length) return ` and ${save}`;
+    return '';
+  });
+  /** What is said of the photos and files: uploading, and left out. */
   protected readonly mediaSaid = computed(() => {
     const report = this.report();
-    // Before sharing, the photos sharing would put on the link.
-    const ids = this.note().shareId ? this.onLink() : sharedPhotos(report?.copy.files);
+    // Before sharing, what sharing would put on the link.
+    const ids = this.note().shareId ? this.onLink() : this.toShareIds();
     return mediaLines(ids, this.attachments.waiting(), report?.leftOut);
   });
   /**
    * Whether the note says something its copy does not; unknown reads as
-   * changed. Never while a photo the note shows is not known here: an
-   * Update then would leave it out for want of its record.
+   * changed. A copy the server does not have yet is the note as it was
+   * a moment ago, and is not watched: nothing to update (review of
+   * #346).
    */
-  protected readonly changed = computed(() => {
+  private readonly differs = computed(() => {
     const report = this.report();
     const shared = this.sharedDoc();
-    // A copy the server does not have yet is the note as it was a moment
-    // ago, and is not watched: nothing to update (review of #346).
     if (!report || shared === 'gone' || this.unsent()) return false;
-    if (report.leftOut.unknown) return false;
     return !sameCopy(report.copy, shared);
   });
+  /**
+   * An Update that could drop a file for want of its record is held
+   * back (2026-12-03, review of #383): one is, while an attachment the
+   * note names is not known here (its record not heard) and the copy
+   * has not been read from the server, so this device cannot tell
+   * whether that attachment is on the link. Once the server's copy is
+   * read, a file on it is known by the copy itself (`withShared`), and
+   * an unknown one is not on the link: leaving it out drops nothing,
+   * so it never holds back an Update, nor the removal of another file.
+   */
+  protected readonly held = computed(() => {
+    const left = this.report()?.leftOut;
+    const unknown = !!left && left.unknown + left.unknownFiles > 0;
+    return this.differs() && unknown && !this.sharedFromServer();
+  });
+  /** Whether Update the shared copy is offered. */
+  protected readonly changed = computed(() => this.differs() && !this.held());
   /**
    * This share's first write has not reached the server. It is not
    * watched until it has (2026-11-27): the rules refuse a read of a
@@ -306,12 +372,20 @@ export class ShareControls {
     effect((onCleanup) => {
       const id = shareId();
       const wait = this.unsent();
-      untracked(() => this.sharedDoc.set(undefined));
+      untracked(() => {
+        this.sharedDoc.set(undefined);
+        this.sharedFromServer.set(false);
+      });
       if (!id || wait) return;
-      onCleanup(watchShare(this.db, id, (doc) => this.sharedDoc.set(doc)));
+      onCleanup(
+        watchShare(this.db, id, (doc, fromServer) => {
+          this.sharedDoc.set(doc);
+          this.sharedFromServer.set(fromServer);
+        }),
+      );
     });
     // The records of the attachments the note names: which are photos
-    // the server copies. Read only, and never waited on.
+    // and PDFs the server copies. Read only, and never waited on.
     effect((onCleanup) => {
       const uid = this.auth.user()?.uid;
       const ids = this.mediaIds();
@@ -328,10 +402,6 @@ export class ShareControls {
         this.acted.set(undefined);
       });
     });
-  }
-
-  protected photoCount(n: number): string {
-    return photos(n);
   }
 
   protected share(): void {

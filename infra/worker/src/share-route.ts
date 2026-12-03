@@ -15,12 +15,24 @@
 // `sharePhotoHeaders` for the type it said, which must be a photo
 // type; never the page's headers, never anything else of the
 // function's. A 404 is the page's one 404, the same bytes.
+//
+// Since 2026-12-03 (step 5) also a shared PDF at the same address: a
+// 200 of type `application/pdf` comes back with `sharePdfHeaders`,
+// built here. Its download name is read back from the function's
+// `Content-Disposition` only when that is exactly the shape the shared
+// module writes (`shareDownloadNameOf`), and the header is then built
+// again from the name by the same pure function, which makes any text
+// safe; anything else gets `file-<n>.pdf`. So the disposition this
+// sends is always one it built, `attachment`, and only for a PDF.
 import {
   NOT_FOUND_PAGE,
   SHARE_HEADERS,
+  SHARE_PDF_TYPE,
   UNAVAILABLE_PAGE,
+  shareDownloadNameOf,
   shareFileOf,
   shareIdOf,
+  sharePdfHeaders,
   sharePhotoHeaders,
 } from '../../../packages/schema/src/share-shell';
 
@@ -56,8 +68,16 @@ export async function serveShare(
     if (!file) {
       return new Response(head ? null : upstream.body, { status: 200, headers: SHARE_HEADERS });
     }
-    const photo = sharePhotoHeaders(upstream.headers.get('content-type'));
-    if (photo) return new Response(head ? null : upstream.body, { status: 200, headers: photo });
+    const type = upstream.headers.get('content-type');
+    const headers =
+      type === SHARE_PDF_TYPE
+        ? sharePdfHeaders(
+            type,
+            shareDownloadNameOf(upstream.headers.get('content-disposition')),
+            file.n,
+          )
+        : sharePhotoHeaders(type);
+    if (headers) return new Response(head ? null : upstream.body, { status: 200, headers });
   }
   await upstream.body?.cancel();
   if (upstream.status === 404) return answer(404, NOT_FOUND_PAGE);

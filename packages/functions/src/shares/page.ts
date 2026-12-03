@@ -25,10 +25,20 @@
 // photos that pass those checks (`servedCopy`, one listing a render),
 // and every way a photo's address can fail is the one 404, the page's
 // own bytes and headers.
+//
+// Its PDFs (2026-12-03, step 5): the same address, under the same
+// checks, for a `pdf` entry whose copy is stored as a PDF of at most
+// SHARE_FILE_PDF_MAX_BYTES, served as a download (`sharePdfHeaders`:
+// `attachment`, always, named from the entry's `name`), never shown
+// on this origin. The page links it, `download`, for exactly those.
+// A `pdf` entry never serves a photo's type, nor an `image` entry a
+// PDF's.
 import { plainText } from '@mossgoblin/editor/grammar';
 import {
   NOT_FOUND_PAGE,
+  SHARE_FILE_PDF_MAX_BYTES,
   SHARE_HEADERS,
+  SHARE_PDF_TYPE,
   type ShareFile,
   UNAVAILABLE_PAGE,
   escapeHtml,
@@ -38,10 +48,11 @@ import {
   page,
   shareFileOf,
   shareIdOf,
+  sharePdfHeaders,
   sharePhotoHeaders,
 } from '@mossgoblin/schema';
 import { COPY_METADATA, shareFiles } from './files';
-import { type SharePhotos, safeHref, shareBodyHtml } from './html';
+import { type ShareFileLinks, safeHref, shareBodyHtml } from './html';
 
 /** The copy the page shows: what the share's document holds that is shown. */
 export interface PublicShare {
@@ -77,21 +88,35 @@ const GENERATION = /^[0-9]{1,24}$/;
 /**
  * The type file n is served as, when `copy` is a copy the page may
  * serve for `entry`, the share's file at n; else undefined. The one
- * check, for the page's `<img>` and the photo's own address alike.
+ * check, for the page's `<img>` or download link and the file's own
+ * address alike. The stored type must be one the entry's kind is
+ * served as: a photo's for `image`, a PDF's (and at most
+ * SHARE_FILE_PDF_MAX_BYTES) for `pdf`, never the other's.
  */
 export function servedCopy(
   entry: ShareFile | undefined,
   copy: CopyObject | undefined,
 ): string | undefined {
-  // PDFs are step 5 (#374): until then a `pdf` entry is not served.
-  if (!entry || entry.kind !== 'image' || !copy) return undefined;
+  if (!entry || !copy) return undefined;
   for (const [key, value] of Object.entries(COPY_METADATA)) {
     if (copy.metadata[key] !== value) return undefined;
   }
   if (copy.metadata['attachmentId'] !== entry.attachmentId) return undefined;
   if (!GENERATION.test(copy.generation)) return undefined;
   if (!Number.isSafeInteger(copy.size) || copy.size < 0) return undefined;
-  return sharePhotoHeaders(copy.contentType) ? copy.contentType : undefined;
+  if (entry.kind === 'pdf') {
+    return copy.contentType === SHARE_PDF_TYPE && copy.size <= SHARE_FILE_PDF_MAX_BYTES
+      ? copy.contentType
+      : undefined;
+  }
+  return entry.kind === 'image' && sharePhotoHeaders(copy.contentType)
+    ? copy.contentType
+    : undefined;
+}
+
+/** The headers file n of `entry` is served with, of `type` (`servedCopy`'s). */
+function fileHeaders(entry: ShareFile, type: string | undefined, n: number) {
+  return entry.kind === 'pdf' ? sharePdfHeaders(type, entry.name, n) : sharePhotoHeaders(type);
 }
 
 /** Reads a share's document, or undefined when it is not there. */
@@ -174,9 +199,9 @@ export function recipeJsonLd(share: PublicShare): Record<string, unknown> {
 
 /**
  * The page for a share: its title, a recipe's source, its body, and
- * the photos `photos` gives an address for (none without it).
+ * the photos and PDFs `files` gives an address for (none without it).
  */
-export function renderSharePage(given: PublicShare, photos?: SharePhotos): string {
+export function renderSharePage(given: PublicShare, files?: ShareFileLinks): string {
   // The source is checked here too, not only by loadShare: http and
   // https alone reach the link and the JSON-LD (review of #343).
   const { source: raw, ...rest } = given;
@@ -202,7 +227,7 @@ export function renderSharePage(given: PublicShare, photos?: SharePhotos): strin
       `<p class="from">From <a href="${escapeHtml(share.source)}" ` +
       `rel="noopener noreferrer nofollow">${escapeHtml(host)}</a></p>\n`;
   }
-  return page(title, main + shareBodyHtml(share.body, photos), head);
+  return page(title, main + shareBodyHtml(share.body, files), head);
 }
 
 /** An answer to a request on `/s/`: status, headers and body (none for HEAD). */
@@ -211,12 +236,13 @@ export interface ShareAnswer {
   headers: Record<string, string>;
   body: string | null;
   /**
-   * A photo's answer: the copy whose bytes are the body, that very
-   * generation of it, for http.ts to stream (on GET; HEAD sends none).
+   * A photo's or PDF's answer: the copy whose bytes are the body, that
+   * very generation of it, for http.ts to stream (on GET; HEAD sends
+   * none).
    */
   copy?: { shareId: string; name: string; generation: string; size: number };
   /**
-   * The page was drawn with its photos left out because their copies
+   * The page was drawn with its files left out because their copies
    * could not be listed (2026-12-03, review of #382); for the log.
    */
   photosUnread?: true;
@@ -225,8 +251,8 @@ export interface ShareAnswer {
 /**
  * Answers `method` on `pathname`: GET or HEAD of `/s/<id>`, an optional
  * trailing slash, with the page, the one 404, or a 503 to try again;
- * and of `/s/<id>/f/<n>`, a photo of it, with the copy or the same 404.
- * Without `copies` no photo is drawn or served.
+ * and of `/s/<id>/f/<n>`, a photo or PDF of it, with the copy or the
+ * same 404. Without `copies` no file is drawn or served.
  */
 export async function answerShare(
   method: string,
@@ -256,8 +282,8 @@ export async function answerShare(
   if (file) {
     const name = String(file.n);
     const entry = entries[file.n - 1];
-    // Nothing else is read for a number the share does not name as a photo.
-    if (!copies || entry?.kind !== 'image') return notFound;
+    // Nothing else is read for a number the share does not name.
+    if (!copies || !entry) return notFound;
     let copy: CopyObject | undefined;
     try {
       copy = await copies.stat(id, name);
@@ -265,42 +291,42 @@ export async function answerShare(
       return unavailable;
     }
     const type = servedCopy(entry, copy);
-    const photo = sharePhotoHeaders(type);
-    if (!copy || !photo) return notFound;
+    const served = type && fileHeaders(entry, type, file.n);
+    if (!copy || !served) return notFound;
     return {
       status: 200,
-      headers: { ...photo, 'content-length': String(copy.size) },
+      headers: { ...served, 'content-length': String(copy.size) },
       body: null,
       copy: { shareId: id, name, generation: copy.generation, size: copy.size },
     };
   }
 
-  let photos: SharePhotos | undefined;
+  let files: ShareFileLinks | undefined;
   let photosUnread: true | undefined;
-  if (copies && entries.some((e) => e?.kind === 'image')) {
+  if (copies && entries.some((e) => e)) {
     let listed: Map<string, CopyObject>;
     try {
       listed = await copies.list(id);
     } catch {
       // The text can still be read (review of #382, 2026-12-03): the
-      // photos are left out, each its caption as words, as a photo not
-      // copied yet is; the photo's own address answers the 503.
+      // files are left out, each its caption or words, as one not
+      // copied yet is; the file's own address answers the 503.
       listed = new Map();
       photosUnread = true;
     }
-    const served = new Map<number, string>();
+    const served = new Map<number, { kind: ShareFile['kind']; href: string }>();
     entries.forEach((entry, i) => {
       const copy = listed.get(String(i + 1));
-      if (copy && servedCopy(entry, copy)) {
-        served.set(i + 1, `/s/${id}/f/${i + 1}?v=${copy.generation}`);
+      if (entry && copy && servedCopy(entry, copy)) {
+        served.set(i + 1, { kind: entry.kind, href: `/s/${id}/f/${i + 1}?v=${copy.generation}` });
       }
     });
-    photos = (n) => served.get(n);
+    files = (n) => served.get(n);
   }
   return {
     status: 200,
     headers,
-    body: body(renderSharePage(found, photos)),
+    body: body(renderSharePage(found, files)),
     ...(photosUnread ? { photosUnread } : {}),
   };
 }

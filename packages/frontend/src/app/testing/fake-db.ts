@@ -110,6 +110,8 @@ interface Listener {
   served: boolean;
   /** What it last heard, per doc id, and its metadata. */
   last?: { docs: Map<string, string>; meta: string };
+  /** The data of the last `emit` it heard, until the store answers it again. */
+  emitted?: string;
 }
 
 const isMap = (v: unknown): v is Record<string, unknown> =>
@@ -393,6 +395,12 @@ export class FakeDb implements Db {
    * `at.query`, when given), bypassing the store: docs for a query, a
    * doc's data otherwise. Once what the store holds for one of them
    * changes, the store answers it again.
+   *
+   * As the SDK (2026-12-03, review of #384): a listener without
+   * `metadata` does not hear a snapshot whose data is the same as the
+   * last one emitted to it, whatever its `fromCache` or `pending` say;
+   * the SDK raises a change of only those with includeMetadataChanges
+   * (QueryListener.shouldRaiseEvent).
    */
   emit(
     path: string,
@@ -400,8 +408,12 @@ export class FakeDb implements Db {
     at: { query?: Query; fromCache?: boolean; pending?: boolean; changes?: number } = {},
   ): void {
     const list = Array.isArray(payload);
+    // A doc not there is `undefined`, which JSON writes as nothing.
+    const data = String(key(payload));
     for (const l of this.live(norm(path), at.query)) {
       if (!!l.query !== list) continue;
+      if (!l.opts.metadata && l.emitted === data) continue;
+      l.emitted = data;
       const meta = { fromCache: !!at.fromCache, pending: !!at.pending };
       // Answered from the store again only once what the store holds for it changes.
       l.last ??= this.view(l).seen;
@@ -530,6 +542,7 @@ export class FakeDb implements Db {
       entry.reject = reject;
     });
     this.pending.push(entry);
+    this.forget(ops);
     this.notify();
     if (this.connected) this.acknowledge();
     return done;
@@ -543,6 +556,7 @@ export class FakeDb implements Db {
       .map((o) => this.refusals.find((r) => r.match(o)))
       .find((r) => r !== undefined);
     const missing = entry.ops.find((o) => o.op === 'update' && !this.server.has(o.path));
+    this.forget(entry.ops);
     if (refused || missing) {
       this.notify();
       entry.reject(
@@ -556,6 +570,20 @@ export class FakeDb implements Db {
     for (const op of entry.ops) apply(this.server, op, ms);
     this.notify();
     entry.resolve();
+  }
+
+  /**
+   * A write under a listener, made or answered, changes what the SDK
+   * last raised to it (its snapshot with this device's writes laid
+   * over), which a canned snapshot does not model: one emitted after
+   * it is news even when it repeats the last one emitted.
+   */
+  private forget(ops: readonly Op[]): void {
+    for (const l of this.all) {
+      if (ops.some((o) => (l.query ? parentOf(o.path) === l.path : o.path === l.path))) {
+        l.emitted = undefined;
+      }
+    }
   }
 
   private live(path: string, query?: Query): Listener[] {
@@ -617,6 +645,7 @@ export class FakeDb implements Db {
     if (!always && changes === 0 && !(metaChanged && l.opts.metadata)) return;
     l.heard = true;
     l.last = seen;
+    l.emitted = undefined;
     if (l.query) {
       l.docs!(
         raw.map((d) => ({ id: d.id, data: this.shown(copy(d.data), l.opts) })),
@@ -628,6 +657,9 @@ export class FakeDb implements Db {
     }
   }
 }
+
+/** The collection a doc path is in. */
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
 
 /** A path as Firestore reads it; the fake throws its own error on `//`. */
 function norm(path: string): string {

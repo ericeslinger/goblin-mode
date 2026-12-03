@@ -128,7 +128,7 @@ describe('ShareControls (2026-11-26)', () => {
     expect(api.watched).toEqual([`shares/${SHARE}`]);
     expect(api.db.listenDoc).toHaveBeenCalledWith(
       `shares/${SHARE}`,
-      {},
+      { metadata: true },
       expect.any(Function),
       expect.any(Function),
     );
@@ -346,7 +346,7 @@ describe('ShareControls (2026-11-26)', () => {
       await fixture.whenStable();
       expect(el.querySelector('.shared')!.textContent).toContain('Shared with 1 photo.');
       expect(el.textContent).toContain('see its photos, with their location data removed');
-      const said = el.querySelector('[role="status"][aria-label="Photos"]')!;
+      const said = el.querySelector('[role="status"][aria-label="Photos and files"]')!;
       expect(said.textContent).toContain(
         '1 photo is still uploading from this device and appears on the link once it has.',
       );
@@ -354,7 +354,7 @@ describe('ShareControls (2026-11-26)', () => {
       attachments.waiting.set(new Set());
       await fixture.whenStable();
       expect(el.textContent).not.toContain('uploading');
-      expect(el.querySelector('[aria-label="Photos"]')).toBeNull();
+      expect(el.querySelector('[aria-label="Photos and files"]')).toBeNull();
     });
 
     it('leaves HEIC out, saying so, and never promises it', async () => {
@@ -397,28 +397,163 @@ describe('ShareControls (2026-11-26)', () => {
       expect(notes.updateShare).toHaveBeenCalledTimes(1);
     });
 
-    it('never offers an Update that would drop a photo for want of its record', async () => {
-      const { api, notes, button, fixture } = await render(
+    it('holds Update while only the cache has the copy, and offers it once the server confirms the same copy (reviews of #383, #384)', async () => {
+      const { el, api, notes, button, fixture } = await render(
         withPhoto({ body: 'Glaze\n![kiln](attachment:a1)\n![pot](attachment:a2)', shareId: SHARE }),
       );
-      // a1 is on the link; neither record is heard here yet.
-      api.db.emit(`shares/${SHARE}`, {
+      const copy = {
         kind: 'note',
         title: 'Glaze',
         body: '![kiln](f:1)',
         files: [{ attachmentId: 'a1', kind: 'image' }],
-      });
+      };
+      // Only this device's cache has the copy, maybe behind another
+      // device's Update; neither record is heard: a2 could be on the
+      // link, so Update is held, and the back says why.
+      api.db.emit(`shares/${SHARE}`, copy, { fromCache: true });
       await fixture.whenStable();
       expect(button('Update the shared copy')!.disabled).toBe(true);
+      expect(el.textContent).toContain('Update waits until this device has heard from');
       button('Update the shared copy')!.click();
       expect(notes.updateShare).not.toHaveBeenCalled();
-      // a2 heard as a photo: now it is a change, and a1 goes as it was.
-      api.db.emit('users/u1/attachments/a2', photo('a2'));
+      // The server confirms the same copy: in the SDK a change of
+      // `fromCache` alone, heard only by a listener with metadata
+      // changes (review of #384). a1 is on it and kept as it is, a2 is
+      // not, so leaving a2 out drops nothing. Offered, and a1 goes as
+      // it was.
+      api.db.emit(`shares/${SHARE}`, copy);
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(false);
+      expect(el.textContent).not.toContain('Update waits');
+      button('Update the shared copy')!.click();
+      const sent = media(notes.updateShare.mock.calls[0]);
+      expect([sent.get('a1'), sent.get('a2')]).toEqual(['photo', undefined]);
+    });
+
+    it('takes a record the cache holds as not there for gone once the server agrees (review of #384)', async () => {
+      const { el, api, fixture } = await render(withPhoto());
+      api.db.emit(KILN, undefined, { fromCache: true });
+      await fixture.whenStable();
+      expect(el.textContent).toContain('1 photo is not known on this device yet');
+      // The server says the same: a change of `fromCache` alone.
+      api.db.emit(KILN, undefined);
+      await fixture.whenStable();
+      expect(el.textContent).not.toContain('not known on this device');
+      expect(el.textContent).toContain('1 image is not a photo that can be shared');
+    });
+
+    it('never holds back a take-down for a photo it has not heard of (review of #383)', async () => {
+      // a1 and a2 are on the link; a1 is taken out of the note, and a3,
+      // added on another device, is not heard here.
+      const { api, notes, button, fixture } = await render(
+        withPhoto({ body: 'Glaze\n![pot](attachment:a2)\n![new](attachment:a3)', shareId: SHARE }),
+      );
+      api.db.emit(`shares/${SHARE}`, {
+        kind: 'note',
+        title: 'Glaze',
+        body: '![kiln](f:1)\n![pot](f:2)',
+        files: [
+          { attachmentId: 'a1', kind: 'image' },
+          { attachmentId: 'a2', kind: 'image' },
+        ],
+      });
       await fixture.whenStable();
       expect(button('Update the shared copy')!.disabled).toBe(false);
       button('Update the shared copy')!.click();
       const sent = media(notes.updateShare.mock.calls[0]);
-      expect([sent.get('a1'), sent.get('a2')]).toEqual(['photo', 'photo']);
+      // a2 kept though its record is unheard, a3 left out, a1 gone.
+      const { shareCopyOf } = await import('./share-copy');
+      expect(shareCopyOf(notes.find('n1')!, sent)!.files).toEqual([
+        { attachmentId: 'a2', kind: 'image' },
+      ]);
+    });
+  });
+
+  describe('PDFs (2026-12-03, #374, step 5)', () => {
+    const LOG = 'users/u1/attachments/d1';
+    const pdfRecord = (size = 2048) => ({
+      kind: 'pdf',
+      name: 'Kiln log.pdf',
+      contentType: 'application/pdf',
+      size,
+    });
+    const withPdf = (more: Partial<NoteRecord> = {}): NoteRecord => ({
+      ...glaze(),
+      body: 'Glaze\nSee [Kiln log](attachment:d1).',
+      ...more,
+    });
+    const media = (call: unknown[]) => call[1] as ShareMedia;
+
+    it('says before sharing that a PDF goes as it is, nothing inside it removed', async () => {
+      const { el, notes, api, button, fixture } = await render(withPdf());
+      expect(api.watched).toEqual([LOG]);
+      expect(el.textContent).toContain('1 file is not known on this device yet');
+      api.db.emit(LOG, pdfRecord());
+      await fixture.whenStable();
+      expect(el.textContent).toContain('A public copy of the title, the text and its 1 file');
+      expect(el.textContent).toContain('Anyone with the link can download the file.');
+      expect(el.textContent).toContain(
+        "A PDF is shared as it is: unlike a photo, nothing inside it is removed, so its author's " +
+          'name, any other details saved in it and any hidden layers go with it.',
+      );
+      expect(el.textContent).not.toContain('location data');
+      button('Share a copy')!.click();
+      expect(media(notes.share.mock.calls[0]).get('d1')).toBe('pdf');
+    });
+
+    it('says a PDF over the cap is not shared, and never promises it', async () => {
+      const { el, api, fixture } = await render(withPdf());
+      api.db.emit(LOG, pdfRecord(10 * 1024 * 1024 + 1));
+      await fixture.whenStable();
+      expect(el.textContent).toContain('1 file is over 10 MB and is not shared.');
+      expect(el.textContent).not.toContain('its 1 file');
+      expect(el.textContent).not.toContain('A PDF is shared as it is');
+    });
+
+    it('says the link holds its photos and files once shared', async () => {
+      const KILN = 'users/u1/attachments/a1';
+      const note = withPdf({
+        body: 'Glaze\n![kiln](attachment:a1)\nSee [Kiln log](attachment:d1).',
+        shareId: SHARE,
+      });
+      const { el, api, button, fixture } = await render(note);
+      api.db.emit(KILN, { kind: 'image', name: 'a1.jpg', contentType: 'image/jpeg' });
+      api.db.emit(LOG, pdfRecord());
+      api.db.emit(`shares/${SHARE}`, {
+        kind: 'note',
+        title: 'Glaze',
+        body: '![kiln](f:1)\nSee [Kiln log](f:2).',
+        files: [
+          { attachmentId: 'a1', kind: 'image' },
+          { attachmentId: 'd1', kind: 'pdf', name: 'Kiln log' },
+        ],
+      });
+      await fixture.whenStable();
+      expect(el.querySelector('.shared')!.textContent).toContain('Shared with 1 photo and 1 file.');
+      expect(el.querySelector('.shared')!.textContent).toContain(
+        'see its photos, with their location data removed, and download its file, as it is.',
+      );
+      expect(button('Update the shared copy')!.disabled).toBe(true);
+      // The link's words renamed: the name is part of the copy.
+      fixture.componentRef.setInput('note', {
+        ...note,
+        body: 'Glaze\n![kiln](attachment:a1)\nSee [Firing log](attachment:d1).',
+      });
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(false);
+    });
+
+    it('never listens to an address that is no attachment id (review of #383)', async () => {
+      const { api, el, fixture } = await render(
+        withPdf({ body: 'Glaze\n[odd](attachment:a/b) [up](attachment:..) [ok](attachment:d1)' }),
+      );
+      expect(api.watched).toEqual([LOG]);
+      api.db.emit(LOG, pdfRecord());
+      await fixture.whenStable();
+      expect(el.textContent).toContain('its 1 file');
+      expect(el.textContent).toContain(
+        '2 linked files are not PDFs that can be shared, so they show as their names only.',
+      );
     });
   });
 
@@ -525,6 +660,28 @@ describe('SharedLinks (Settings, 2026-11-26)', () => {
     );
     expect(second.textContent).not.toContain('photo');
     expect(el.textContent).toContain('with their location data removed');
+    expect(el.textContent).toContain('PDFs it links, as they are, with nothing inside');
+  });
+
+  it('says how many files each link holds beside its photos (step 5)', async () => {
+    const db = new FakeDb();
+    const attachments = new FakeAttachments();
+    attachments.waiting.set(new Set(['d1']));
+    db.put(`shares/${SHARE}`, {
+      kind: 'note',
+      title: 'Glaze',
+      body: '![kiln](f:1) [log](f:2)',
+      files: [
+        { attachmentId: 'a1', kind: 'image' },
+        { attachmentId: 'd1', kind: 'pdf', name: 'log' },
+      ],
+    });
+    const { el } = await renderList([{ ...glaze(), shareId: SHARE }], { db, attachments });
+    const [row] = [...el.querySelectorAll('li')];
+    expect(row.textContent).toContain('With 1 photo and 1 file.');
+    expect(row.textContent).toContain(
+      '1 file is still uploading from this device and appears on the link once it has.',
+    );
   });
 
   it('never reads a share whose first write is still on its way (#374)', async () => {
@@ -560,6 +717,7 @@ describe('a copy’s photos (2026-12-02, #374)', () => {
       '![old](attachment:g1)',
       '![new](attachment:u1)',
       'See [Kiln log.pdf](attachment:d1).',
+      '![typed](attachment:a/b) and [typed](attachment:..)',
     ].join('\n');
     const media = new Map<string, MediaFact>([
       ['a1', 'photo'],
@@ -575,10 +733,86 @@ describe('a copy’s photos (2026-12-02, #374)', () => {
       { attachmentId: 'a2', kind: 'image' },
     ]);
     expect(report.copy.body).toBe(
-      '![kiln](f:1)\n\n![pot](f:2)\n![kiln again](f:1)\n\n\n\nSee Kiln log.pdf.',
+      '![kiln](f:1)\n\n![pot](f:2)\n![kiln again](f:1)\n\n\n\nSee Kiln log.pdf.\n and typed',
     );
     expect(JSON.stringify(report.copy)).not.toContain('attachment:');
-    expect(report.leftOut).toEqual({ heic: 1, overCap: 0, notPhoto: 2, unknown: 1, files: 1 });
+    // An address that is no attachment id is left out, never looked up
+    // (review of #383): one image not a photo, one link not a file.
+    expect(report.leftOut).toEqual({
+      heic: 1,
+      overCap: 0,
+      notPhoto: 3,
+      unknown: 1,
+      largeFiles: 0,
+      notFile: 2,
+      unknownFiles: 0,
+    });
+  });
+
+  it('shares a PDF the body links, named by its words, and counts what it leaves out (step 5)', async () => {
+    const { shareCopyReport } = await import('./share-copy');
+    const body = [
+      'Glaze',
+      'See [Kiln *log*](attachment:d1) and [the big one](attachment:d2).',
+      '[a photo by link](attachment:a1) [unheard](attachment:d3) ![pdf as image](attachment:d4)',
+      '[](attachment:d5)',
+    ].join('\n');
+    const media = new Map<string, MediaFact>([
+      ['d1', 'pdf'],
+      ['d2', 'large-pdf'],
+      ['a1', 'photo'],
+      ['d4', 'pdf'],
+      ['d5', 'pdf'],
+    ]);
+    const report = shareCopyReport({ ...glaze(), body }, media)!;
+    expect(report.copy.files).toEqual([
+      { attachmentId: 'd1', kind: 'pdf', name: 'Kiln log' },
+      { attachmentId: 'd5', kind: 'pdf', name: '' },
+    ]);
+    expect(report.copy.body).toBe(
+      'See [Kiln *log*](f:1) and the big one.\na photo by link unheard \n[](f:2)',
+    );
+    expect(report.leftOut).toMatchObject({
+      largeFiles: 1,
+      notFile: 1,
+      unknownFiles: 1,
+      notPhoto: 1,
+    });
+  });
+
+  it('cuts a PDF’s name to what a share holds, never inside a character', async () => {
+    const { nameOf } = await import('./share-copy');
+    expect(nameOf('  Kiln log.pdf \n')).toBe('Kiln log.pdf');
+    expect(nameOf('x'.repeat(250))).toHaveLength(200);
+    const cakes = nameOf('🍰'.repeat(150));
+    expect(cakes).toBe('🍰'.repeat(100));
+    expect(nameOf(`a${'🍰'.repeat(150)}`)).toBe(`a${'🍰'.repeat(99)}`);
+  });
+
+  it('measures the longest copy with every photo and PDF shared', async () => {
+    const { shareRefusal } = await import('./share-copy');
+    const { SHARE_BODY_MAX } = await import('@mossgoblin/schema');
+    // Right at the bound as words; one character over once the links
+    // are the copy's `[words](f:<n>)`.
+    const links = Array.from({ length: 5 }, (_, i) => `[d](attachment:d${i})`).join('');
+    const words = 'x'.repeat(SHARE_BODY_MAX - 5 * '[d](f:1)'.length + 1);
+    expect(shareRefusal({ ...glaze(), body: `Glaze\n${words}${links}` }, false)).toContain(
+      'too long to share',
+    );
+  });
+
+  it('shares photos and PDFs together up to SHARE_FILES_MAX, in body order', async () => {
+    const { shareCopyReport } = await import('./share-copy');
+    const ids = Array.from({ length: 22 }, (_, i) => `a${i}`);
+    const body = [
+      'Glaze',
+      ...ids.map((id, i) => (i % 2 ? `[${id}](attachment:${id})` : `![${id}](attachment:${id})`)),
+    ].join('\n');
+    const media = new Map(ids.map((id, i) => [id, i % 2 ? ('pdf' as const) : ('photo' as const)]));
+    const report = shareCopyReport({ ...glaze(), body }, media)!;
+    expect(report.copy.files!.map((f) => f.attachmentId)).toEqual(ids.slice(0, 20));
+    expect(report.copy.files![1]).toEqual({ attachmentId: 'a1', kind: 'pdf', name: 'a1' });
+    expect(report.leftOut.overCap).toBe(2);
   });
 
   it('shares at most SHARE_FILES_MAX photos, the first the body shows', async () => {
@@ -628,24 +862,54 @@ describe('a copy’s photos (2026-12-02, #374)', () => {
     expect(mediaFact(image({ name: 'IMG_1.HEIC' }))).toBe('heic');
     expect(mediaFact(image({ name: 'kiln.jpg' }))).toBe('photo');
     expect(mediaFact(image({ name: 'kiln' }))).toBe('other');
-    expect(mediaFact({ kind: 'pdf', contentType: 'application/pdf', name: 'a.pdf' })).toBe('other');
+    expect(mediaFact({ kind: 'pdf', contentType: 'application/pdf', name: 'a.pdf' })).toBe('pdf');
     expect(mediaFact({ kind: 'link', url: 'https://x.test' })).toBe('other');
+    // PDFs (step 5): by kind and type, or a name ending .pdf with no
+    // type; over the cap by the record's size.
+    const pdf = (more: Record<string, unknown>) => ({ kind: 'pdf', name: 'a.pdf', ...more });
+    expect(mediaFact(pdf({ contentType: 'application/pdf', size: 10 * 1024 * 1024 }))).toBe('pdf');
+    expect(mediaFact(pdf({ contentType: 'application/pdf', size: 10 * 1024 * 1024 + 1 }))).toBe(
+      'large-pdf',
+    );
+    expect(mediaFact(pdf({}))).toBe('pdf');
+    expect(mediaFact(pdf({ name: 'a.txt' }))).toBe('other');
+    expect(mediaFact(pdf({ contentType: 'text/html' }))).toBe('other');
+    expect(mediaFact({ kind: 'image', contentType: 'application/pdf', name: 'a.pdf' })).toBe(
+      'other',
+    );
     expect(mediaFact(undefined)).toBe('gone');
   });
 
   it('says what the link shows and leaves out in plain words', async () => {
     const { mediaLines } = await import('./share-media');
-    expect(mediaLines(['a1'], new Set())).toEqual([]);
-    expect(mediaLines(['a1', 'a2', 'a3'], new Set(['a2', 'a3', 'zz']))).toEqual([
+    const on = (photos: string[], files: string[] = []) => ({ photos, files });
+    expect(mediaLines(on(['a1']), new Set())).toEqual([]);
+    expect(mediaLines(on(['a1', 'a2', 'a3']), new Set(['a2', 'a3', 'zz']))).toEqual([
       '2 photos are still uploading from this device and appear on the link once they have.',
     ]);
+    expect(mediaLines(on([], ['d1']), new Set(['d1']))).toEqual([
+      '1 file is still uploading from this device and appears on the link once it has.',
+    ]);
+    expect(mediaLines(on(['a1'], ['d1']), new Set(['a1', 'd1']))).toEqual([
+      '1 photo and 1 file are still uploading from this device and appear on the link once they have.',
+    ]);
     expect(
-      mediaLines([], new Set(), { heic: 2, overCap: 1, notPhoto: 1, unknown: 0, files: 1 }),
+      mediaLines(on([]), new Set(), {
+        heic: 2,
+        overCap: 1,
+        notPhoto: 1,
+        unknown: 0,
+        largeFiles: 1,
+        notFile: 1,
+        unknownFiles: 2,
+      }),
     ).toEqual([
       '2 HEIC photos cannot be shared yet.',
-      'A copy holds at most 20 photos: 1 more is left out.',
+      'A copy holds at most 20 photos and files: 1 more is left out.',
       '1 image is not a photo that can be shared, so it is left out.',
-      '1 file shows as its name only; files are not shared yet.',
+      '1 file is over 10 MB and is not shared.',
+      '2 files are not known on this device yet, so they show as their names only.',
+      '1 linked file is not a PDF that can be shared, so it shows as its name only.',
     ]);
   });
 });

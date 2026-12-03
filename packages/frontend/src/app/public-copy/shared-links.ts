@@ -5,24 +5,26 @@ import { AttachmentsService } from '../attachments/attachments.service';
 import { DB } from '../data/db';
 import { NotesService } from '../notes/notes.service';
 import { type SharedDoc, shareLink, watchShare } from './share-controls';
-import { mediaLines, photos, sharedPhotos } from './share-media';
+import { mediaCount, mediaLines, onLinkOf } from './share-media';
 
 /**
  * Settings, Shared links (2026-11-26, Eric): every note shared now, with
  * its link and Stop sharing, so what is public can always be seen. Read
  * from the notes' own `shareId`, never by listing the shares, which no
  * one may do. Since 2026-12-02 (#374) each row also says how many
- * photos its link shows, read from that share's own document, and how
- * many of them are still uploading from this device.
+ * photos its link shows, and since 2026-12-03 (step 5) how many files,
+ * read from that share's own document, and how many of them are still
+ * uploading from this device.
  */
 @Component({
   selector: 'app-shared-links',
   imports: [RouterLink],
   template: `
     <p>
-      Each note here has a public copy of its title and text, and of its photos when it shows any,
-      with their location data removed. Anyone with its link can read the copy; it is not listed
-      anywhere, and nothing leads from one to another. Stop sharing and the link answers nothing.
+      Each note here has a public copy of its title and text, of its photos when it shows any, with
+      their location data removed, and of the PDFs it links, as they are, with nothing inside them
+      removed. Anyone with its link can read the copy; it is not listed anywhere, and nothing leads
+      from one to another. Stop sharing and the link answers nothing.
     </p>
     @if (notes.shared().length) {
       <ul class="shared" aria-label="Shared notes">
@@ -151,17 +153,17 @@ export class SharedLinks {
   }
 
   /**
-   * What share `shareId`'s link shows of photos, from its document:
-   * "With 3 photos.", and how many are still uploading from this
-   * device. Empty when it shows none, or is not read yet.
+   * What share `shareId`'s link shows of photos and files, from its
+   * document: "With 3 photos and 1 file.", and how many are still
+   * uploading from this device. Empty when it shows none, or is not
+   * read yet.
    */
   protected photosSaid(shareId: string): string {
     const doc = this.docs()[shareId];
-    const ids = doc && doc !== 'gone' ? sharedPhotos(doc.files) : [];
-    if (!ids.length) return '';
-    return [`With ${photos(ids.length)}.`, ...mediaLines(ids, this.attachments.waiting())].join(
-      ' ',
-    );
+    const on = onLinkOf(doc && doc !== 'gone' ? doc.files : undefined);
+    const what = mediaCount({ photos: on.photos.length, files: on.files.length });
+    if (!what) return '';
+    return [`With ${what}.`, ...mediaLines(on, this.attachments.waiting())].join(' ');
   }
   /** The last note stopped here. */
   private readonly stopped = signal<{ noteId: string; title: string } | undefined>(undefined);

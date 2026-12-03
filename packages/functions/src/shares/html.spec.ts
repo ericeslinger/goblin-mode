@@ -72,7 +72,18 @@ const PHOTOS: Record<number, string> = {
   1: '/s/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/1?v=17',
   2: '/s/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/2?v=18',
 };
-const photos = (n: number) => PHOTOS[n];
+const photos = (n: number) => (PHOTOS[n] ? { kind: 'image' as const, href: PHOTOS[n] } : undefined);
+/** A share whose file 1 is a photo and 2 a PDF (step 5). */
+const PDF_HREF = '/s/AbCdEfGhIjKlMnOpQrStUvWxYz012-_9/f/2?v=19';
+const mixed = (n: number) =>
+  n === 1
+    ? { kind: 'image' as const, href: PHOTOS[1] }
+    : n === 2
+      ? { kind: 'pdf' as const, href: PDF_HREF }
+      : undefined;
+/** The download link the page draws for a shared PDF. */
+const download = (href: string, words: string) =>
+  `<a href="${href}" download rel="nofollow noopener">${words}</a>`;
 
 /**
  * As expectOnlyAllowed, with an `<img>` too, whose only attributes are
@@ -248,9 +259,44 @@ describe('shareBodyHtml', () => {
   });
 
   it('never lets an address the caller gives break out of its attribute', () => {
-    const html = shareBodyHtml('![x](f:1)', () => '/s/x/f/1?v=1"><script>alert(1)</script>');
+    const href = '/s/x/f/1?v=1"><script>alert(1)</script>';
+    const html = shareBodyHtml('![x](f:1)', () => ({ kind: 'image', href }));
     expect(html).not.toContain('<script');
     expect(html).toContain('src="/s/x/f/1?v=1&quot;&gt;&lt;script&gt;');
+    const pdf = shareBodyHtml('[x](f:1)', () => ({ kind: 'pdf', href }));
+    expect(pdf).not.toContain('<script');
+    expect(pdf).toContain('href="/s/x/f/1?v=1&quot;&gt;&lt;script&gt;');
+  });
+
+  it('links the share’s own PDF, `[words](f:<n>)`, as a download, its words escaped (step 5)', () => {
+    const html = shareBodyHtml('See [Kiln \\*log\\* <b>&amp;</b>](f:2) and ![kiln](f:1).', mixed);
+    expect(html).toBe(
+      `<p>See ${download(PDF_HREF, 'Kiln *log* &lt;b&gt;&amp;&lt;/b&gt;')} and ` +
+        `<img src="${PHOTOS[1]}" alt="kiln" loading="lazy">.</p>\n`,
+    );
+    // A link with no words of its own still says what it is.
+    expect(shareBodyHtml('[](f:2)', mixed)).toBe(`<p>${download(PDF_HREF, 'PDF')}</p>\n`);
+    // Formatting in its words stays formatting, inside the link.
+    expect(shareBodyHtml('[*Kiln* log](f:2)', mixed)).toBe(
+      `<p>${download(PDF_HREF, '<strong>Kiln</strong> log')}</p>\n`,
+    );
+    // A photo's number as a link, or a PDF's as an image, is words.
+    expect(shareBodyHtml('[kiln](f:1) ![log](f:2)', mixed)).toBe('<p>kiln log</p>\n');
+    // Not as the grammar writes it, or no address for it: words.
+    for (const md of [
+      '[entity](f&#58;2)',
+      '[escaped](f\\:2)',
+      '[angle](<f:2>)',
+      '[titled](f:2 "t")',
+      '[upper](F:2)',
+      '[ref][r]\n\n[r]: f:2',
+      '<f:2>',
+      '[third](f:3)',
+    ]) {
+      const out = shareBodyHtml(md, mixed);
+      expect(out, md).not.toContain('download');
+      expectOnlyAllowed(out);
+    }
   });
 
   it('draws a photo inside a list, a quote and a long body’s later stretches', () => {

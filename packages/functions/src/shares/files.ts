@@ -1,11 +1,13 @@
-// The copy step of a share's photos (2026-12-02, Eric, #374; DESIGN.md,
-// Sharing a public copy, Part 2). A share names the files its body shows
-// in `files`; this keeps `shares/{shareId}/f/<n>` in Storage in step with
-// them: file n (its place in `files`, counting from 1) is a copy of the
-// owner's attachment, a photo re-encoded so it carries no location or
-// other metadata. Nothing here writes to the share's document, so a copy
-// never wakes the trigger again; the page (step 3) learns a copy is there
-// from the object itself, and its generation.
+// The copy step of a share's photos and PDFs (2026-12-02, Eric, #374;
+// DESIGN.md, Sharing a public copy, Part 2). A share names the files its
+// body shows in `files`; this keeps `shares/{shareId}/f/<n>` in Storage in
+// step with them: file n (its place in `files`, counting from 1) is a copy
+// of the owner's attachment, a photo re-encoded so it carries no location
+// or other metadata, and since 2026-12-03 (step 5) a PDF copied byte for
+// byte, as it is, at most SHARE_FILE_PDF_MAX_BYTES. Nothing here writes to
+// the share's document, so a copy never wakes the trigger again; the page
+// (step 3) learns a copy is there from the object itself, and its
+// generation.
 //
 // Triggers arrive at least once and in any order, so the share is read
 // afresh rather than taken from the event, every step is idempotent, and
@@ -16,8 +18,12 @@ import {
   MAX_ATTACHMENT_BYTES,
   SHARE_BYTES_MAX,
   SHARE_FILES_MAX,
+  SHARE_FILE_PDF_MAX_BYTES,
+  SHARE_PDF_TYPE,
+  SHARE_PHOTO_TYPES,
   SNIFF_BYTES,
   ShareFile,
+  isShareAttachmentId,
   isShareId,
   sniffType,
 } from '@mossgoblin/schema';
@@ -40,6 +46,8 @@ export const SHARE_PHOTO_SIZE = 2400;
 /** A copy already in Storage, as its object says. */
 export interface CopyInfo {
   size: number;
+  /** Its stored type: a copy kept for an entry must be of that entry's kind. */
+  contentType?: string;
   /** The attachment it was copied from, and that file's generation. */
   attachmentId?: string;
   sourceGeneration?: string;
@@ -91,9 +99,6 @@ export interface SyncReport {
 /** How often a share that keeps changing under the copy is read again. */
 export const SYNC_PASSES = 3;
 
-/** An attachment id that is one path segment: what Firestore's auto ids are. */
-const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
 /**
  * A share's files as the server trusts them: each entry parsed through
  * `ShareFile` on its own, a refused one undefined in its place, so the
@@ -105,7 +110,9 @@ export function shareFiles(value: unknown): (ShareFile | undefined)[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, SHARE_FILES_MAX).map((entry) => {
     const parsed = ShareFile.safeParse(entry);
-    return parsed.success && ATTACHMENT_ID.test(parsed.data.attachmentId) ? parsed.data : undefined;
+    return parsed.success && isShareAttachmentId(parsed.data.attachmentId)
+      ? parsed.data
+      : undefined;
   });
 }
 
@@ -190,13 +197,12 @@ async function syncOnce(
       report.skipped++;
       continue;
     }
-    // PDFs are step 5 (2026-12-02, #374): until then a `pdf` entry is
-    // left out, and copies nothing.
-    if (entry.kind !== 'image') {
-      report.skipped++;
-      continue;
-    }
-    const current = have?.attachmentId === entry.attachmentId ? have : undefined;
+    // A copy of this attachment, of a type this entry's kind is served
+    // as: one of another kind is never kept for it.
+    const current =
+      have?.attachmentId === entry.attachmentId && fitsKind(entry.kind, have.contentType)
+        ? have
+        : undefined;
     const keepCurrent = () => {
       if (current && fits(current.size)) {
         used += current.size;
@@ -204,9 +210,9 @@ async function syncOnce(
         report.kept++;
       } else report.skipped++;
     };
-    const source = await sourceOf(store, owner, entry.attachmentId, only, warn);
-    // Not a photo of the owner's to share: no copy, and any made before
-    // goes.
+    const source = await sourceOf(store, owner, entry, only, warn);
+    // Not a photo or PDF of the owner's to share: no copy, and any made
+    // before goes.
     if (source === 'refused') {
       report.skipped++;
       continue;
@@ -227,13 +233,14 @@ async function syncOnce(
       keepCurrent();
       continue;
     }
-    const made = await copyOf(store, clean, source, warn);
+    const made =
+      entry.kind === 'pdf' ? await pdfOf(store, source) : await copyOf(store, clean, source, warn);
     if (!made) {
       keepCurrent();
       continue;
     }
     if (!fits(made.bytes.byteLength)) {
-      warn('share over its byte cap; a photo is left out', { shareId, n: name });
+      warn('share over its byte cap; a file is left out', { shareId, n: name });
       report.skipped++;
       continue;
     }
@@ -253,25 +260,32 @@ async function syncOnce(
   return report;
 }
 
+/** Whether a copy stored as `type` is one an entry of `kind` is served as. */
+function fitsKind(kind: ShareFile['kind'], type: string | undefined): boolean {
+  return kind === 'pdf' ? type === SHARE_PDF_TYPE : !!type && SHARE_PHOTO_TYPES.includes(type);
+}
+
 /**
- * Where attachment `id`'s file is, and its generation: from its record,
- * whose `path` must be in the attachment's own folder of the owner's,
- * or, while the record has not reached the server, from the upload that
- * woke this. `waiting` when there is nothing to copy yet (no record and
- * no upload, or no file), `refused` when it is not a photo of the
- * owner's to share.
+ * Where `entry`'s file is, and its generation: from its record, which
+ * must be of the entry's kind (`image` or `pdf`) and whose `path` must
+ * be in the attachment's own folder of the owner's, or, while the
+ * record has not reached the server, from the upload that woke this.
+ * `waiting` when there is nothing to copy yet (no record and no upload,
+ * or no file), `refused` when it is not a file of the owner's to share:
+ * a PDF over SHARE_FILE_PDF_MAX_BYTES among them.
  */
 async function sourceOf(
   store: ShareFilesStore,
   owner: string,
-  id: string,
+  entry: ShareFile,
   only: Uploaded | undefined,
   warn: (message: string, detail?: unknown) => void,
 ): Promise<{ path: string; generation: string; size: number } | 'waiting' | 'refused'> {
+  const id = entry.attachmentId;
   const record = await store.attachment(owner, id);
   let path: string | undefined;
   if (record) {
-    if (record['kind'] !== 'image') return 'refused';
+    if (record['kind'] !== entry.kind) return 'refused';
     if (record['path'] !== undefined) {
       if (!inOwnFolder(record['path'], owner, id)) {
         warn('an attachment names a file outside its folder; not shared', { id });
@@ -284,8 +298,33 @@ async function sourceOf(
   if (!path) return 'waiting';
   const object = await store.source(path);
   if (!object) return 'waiting';
-  if (object.size > MAX_ATTACHMENT_BYTES) return 'refused';
+  const cap = entry.kind === 'pdf' ? SHARE_FILE_PDF_MAX_BYTES : MAX_ATTACHMENT_BYTES;
+  if (object.size > cap) return 'refused';
   return { path, ...object };
+}
+
+/**
+ * The bytes to share for a PDF (2026-12-03, step 5): the file as it is,
+ * byte for byte, when its bytes are a PDF's (`%PDF-`) and it is at most
+ * SHARE_FILE_PDF_MAX_BYTES; else undefined, and it is not shared.
+ * Nothing in it is removed (its author, other metadata, hidden layers):
+ * the app says so before sharing. Read whole, at most 10 MB, which
+ * the trigger's 1 GiB and the upload hook's 512 MiB both hold. A
+ * failure to read Storage is thrown, as for a photo.
+ */
+async function pdfOf(
+  store: ShareFilesStore,
+  source: { path: string; generation: string },
+): Promise<{ bytes: Uint8Array; contentType: string } | undefined> {
+  const type = sniffType(await store.head(source.path, source.generation, SNIFF_BYTES));
+  if (type !== SHARE_PDF_TYPE) return undefined;
+  const bytes = await store.read(source.path, source.generation);
+  // The generation is pinned, so this is the size checked; read again
+  // all the same, as a file read is what is copied.
+  if (bytes.byteLength > SHARE_FILE_PDF_MAX_BYTES || sniffType(bytes) !== SHARE_PDF_TYPE) {
+    return undefined;
+  }
+  return { bytes, contentType: SHARE_PDF_TYPE };
 }
 
 /** The photos a share copies, each re-encoded by the cleaner. */
@@ -354,8 +393,8 @@ export async function retrying<T>(
 
 /**
  * A file landed in the owner's attachments: every share of the owner's
- * that names it gets its copy now (the photo was still uploading when
- * the share was written). The owner's shares are few, so they are read
+ * that names it gets its copy now (the photo or PDF was still uploading
+ * when the share was written). The owner's shares are few, so they are read
  * by the owner filter and checked here; no index or extra field needed.
  */
 export async function copyUploaded(
@@ -366,7 +405,7 @@ export async function copyUploaded(
   warn: (message: string, detail?: unknown) => void = () => undefined,
 ): Promise<number> {
   const place = placeOf(path);
-  if (!ownerUid || !place || place.uid !== ownerUid || !ATTACHMENT_ID.test(place.id)) return 0;
+  if (!ownerUid || !place || place.uid !== ownerUid || !isShareAttachmentId(place.id)) return 0;
   const ids = await store.sharesNaming(ownerUid, place.id);
   for (const id of ids) {
     await syncShareFiles(store, clean, id, ownerUid, { attachmentId: place.id, path }, warn);

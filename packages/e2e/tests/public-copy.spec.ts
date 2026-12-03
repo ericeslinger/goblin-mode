@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import type { Browser, Page } from '@playwright/test';
 import {
@@ -19,7 +20,8 @@ import { STORAGE_EMULATOR } from '../src/stack';
 // the Worker's own code, served here by the e2e static server over
 // this stack's Firestore emulator (scripts/serve-static.mjs). Since
 // 2026-12-02 (#374) the photos a note shows go with it, re-encoded
-// without their location (the last journey here).
+// without their location, and since 2026-12-03 the PDFs it links, as
+// downloads (the last two journeys here).
 
 const note = (page: Page) => page.getByRole('textbox', { name: 'New note' });
 
@@ -610,6 +612,103 @@ test.describe('a shared photo, from the app', () => {
     await letItSave(page);
     expect((await stranger.goto(link))!.status()).toBe(404);
     expect((await context.request.get(photoUrl)).status()).toBe(404);
+    await context.close();
+  });
+});
+
+// A PDF from the app (2026-12-03, #374, part 2 step 5): Eric attaches a
+// PDF to a note and shares it; the copy step copies it as it is, and a
+// stranger's page links it as a download named by the link's words,
+// with the same bytes. Taken out of the note and Update pressed, its
+// address is the 404; Stop makes the page the 404.
+test.describe('a shared PDF, from the app', () => {
+  // A mouse context: the toolbar holds Attach PDF.
+  test.use({ isMobile: false, hasTouch: false, viewport: { width: 1200, height: 800 } });
+
+  test('a PDF in a note downloads from its link as it is, until Update takes it off', async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    // Built here: a PDF's mark, and an author line nothing removes.
+    const pdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Author (Kiln journey) >> endobj\n' +
+        'trailer << /Info 1 0 R >>\n%%EOF\n',
+    );
+    const name = 'Glaze notes, crème.pdf';
+    await signInAs(page, OWNER);
+    await note(page).click();
+    await typeLines(page, ['Firing notes', 'The log is attached', '']);
+    await letItSave(page);
+    const chooser = page.waitForEvent('filechooser');
+    await page
+      .getByRole('toolbar', { name: 'Formatting' })
+      .getByRole('button', { name: 'Attach PDF' })
+      .click();
+    await (await chooser).setFiles({ name, mimeType: 'application/pdf', buffer: pdf });
+    await expect(page.getByRole('button', { name: `Open ${name}` })).toBeVisible();
+    const waiting = page.getByRole('status').filter({ hasText: 'waiting to upload' });
+    await expect(waiting).toBeHidden({ timeout: 30_000 });
+    await letItSave(page);
+
+    // Before sharing, the back says the file goes as it is.
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(
+      page.getByText('A public copy of the title, the text and its 1 file'),
+    ).toBeVisible();
+    await expect(page.getByText('nothing inside it is removed')).toBeVisible();
+    await page.getByRole('button', { name: 'Share a copy' }).click();
+    const link = await sharedLink(page);
+    const shareId = link.split('/').pop()!;
+    await letItSave(page);
+    await expect(page.locator('app-share-controls .shared')).toContainText('Shared with 1 file.');
+
+    // A stranger's page links it once the copy step has copied it.
+    const { context, stranger, refused } = await openAsStranger(browser, link);
+    // The link's words, as the note holds them.
+    const save = stranger.getByRole('link', { name });
+    await expect
+      .poll(
+        async () => {
+          await stranger.reload();
+          return save.count();
+        },
+        { timeout: 60_000, intervals: [1_000, 2_000] },
+      )
+      .toBe(1);
+    await expect(save).toHaveAttribute('download', '');
+    await expect(save).toHaveAttribute('href', new RegExp(`^/s/${shareId}/f/1\\?v=\\d+$`));
+    const download = stranger.waitForEvent('download');
+    await save.click();
+    const saved = await download;
+    expect(saved.suggestedFilename()).toBe(name);
+    expect((await readFile((await saved.path())!)).equals(pdf)).toBe(true);
+    expect(refused).toEqual([]);
+    const fileUrl = new URL(`/s/${shareId}/f/1`, link).toString();
+    const served = await context.request.get(fileUrl);
+    expect(served.headers()['content-type']).toBe('application/pdf');
+    expect(served.headers()['content-disposition']).toMatch(/^attachment; filename="/);
+
+    // Taken out of the note and Update pressed: its address is the 404.
+    await page.getByRole('button', { name: 'Front', exact: true }).click();
+    await note(page).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await typeLines(page, ['Firing notes', 'The log is attached']);
+    await expect(page.getByRole('button', { name: `Open ${name}` })).toHaveCount(0);
+    await letItSave(page);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    const update = page.getByRole('button', { name: 'Update the shared copy' });
+    await expect(update).toBeEnabled();
+    await update.click();
+    await letItSave(page);
+    await expect
+      .poll(async () => (await context.request.get(fileUrl)).status(), { timeout: 30_000 })
+      .toBe(404);
+
+    // Stopped: the page is the one 404.
+    await page.getByRole('button', { name: 'Stop sharing' }).click();
+    await letItSave(page);
+    expect((await stranger.goto(link))!.status()).toBe(404);
     await context.close();
   });
 });
