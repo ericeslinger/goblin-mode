@@ -603,9 +603,14 @@ describe('ItemsService (#162)', () => {
     expect(items.find('a')?.read).toBe(true);
     expect(items.find('b')?.saved).toBe(true);
     // Answered; another device then put it back: the next copy wins.
+    // Its writes change each item on the server (`updatedAt`), so it is
+    // a new snapshot, as the SDK raises one; `db.set` is held here, so
+    // the fake never saw this device's writes (review of #384: the fake
+    // no longer repeats a snapshot whose data is unchanged).
     await writes.settle();
     expect(items.find('a')?.read).toBe(true);
-    answer('unread', [item('a', 'f1', 1), item('b', 'f2', 2)]);
+    const back = { updatedAt: stamp(NOW_MS + 1) };
+    answer('unread', [item('a', 'f1', 1, back), item('b', 'f2', 2, back)]);
     expect(items.find('a')?.read).toBe(false);
     expect(items.find('b')?.saved).toBe(false);
     // A refused write: its mark goes at once, the shelf's copy shows.

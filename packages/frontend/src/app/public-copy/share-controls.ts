@@ -40,7 +40,11 @@ export function watchShare(
 ): Stop {
   return db.listenDoc(
     paths.share(shareId),
-    {},
+    // With metadata changes (review of #384): when the cached copy is
+    // the server's, the SDK says so only in a snapshot whose sole
+    // change is `fromCache`, raised only with this. Its other extra
+    // snapshots (a pending write's) carry the same data.
+    { metadata: true },
     (data, { fromCache }) => {
       // Not in the cache yet is not gone: only the server says that.
       if (data === undefined) {
@@ -211,7 +215,7 @@ export class ShareControls {
   private readonly origin = inject(DOCUMENT).defaultView?.location.origin ?? '';
   /** The share's document as this device has it, while the note is shared. */
   private readonly sharedDoc = signal<SharedDoc | undefined>(undefined);
-  /** Whether `sharedDoc` is the server's reading, not only this device's cache. */
+  /** Whether `sharedDoc` is the server's reading, not only the cache's. */
   private readonly sharedFromServer = signal(false);
   protected readonly said = signal('');
   /** What was last done here, said by `message` as the server has it or not. */

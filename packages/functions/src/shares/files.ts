@@ -1,12 +1,13 @@
 // The copy step of a share's photos and PDFs (2026-12-02, Eric, #374;
 // DESIGN.md, Sharing a public copy, Part 2). A share names the files its
 // body shows in `files`; this keeps `shares/{shareId}/f/<n>` in Storage in
-// step with them: file n (its place in `files`, counting from 1) is a
-// copy of the owner's attachment, a photo re-encoded so it carries no
-// location or other metadata, and since 2026-12-03 (step 5) a PDF copied
-// byte for byte, as it is, at most SHARE_FILE_PDF_MAX_BYTES. Nothing here writes to the share's document, so a copy
-// never wakes the trigger again; the page (step 3) learns a copy is there
-// from the object itself, and its generation.
+// step with them: file n (its place in `files`, counting from 1) is a copy
+// of the owner's attachment, a photo re-encoded so it carries no location
+// or other metadata, and since 2026-12-03 (step 5) a PDF copied byte for
+// byte, as it is, at most SHARE_FILE_PDF_MAX_BYTES. Nothing here writes to
+// the share's document, so a copy never wakes the trigger again; the page
+// (step 3) learns a copy is there from the object itself, and its
+// generation.
 //
 // Triggers arrive at least once and in any order, so the share is read
 // afresh rather than taken from the event, every step is idempotent, and

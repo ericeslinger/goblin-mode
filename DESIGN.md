@@ -7707,17 +7707,17 @@ themselves as `owner`, at an id of the shape above, of a valid shape
 within the bounds; `update` and `delete` only by
 `resource.data.owner`, with `owner` and `noteId` unchanged. The copy
 is public only as the page `publicShare` renders from it with the
-admin SDK and, since 2026-12-02 (Part 2), as the cleaned copies of
-the photos it names and, since 2026-12-03 (step 5), the copies of the
-PDFs it links, as they are, which `publicShare` serves at
-`/s/<id>/f/<n>` from Storage `shares/{shareId}/f/<n>`, a place no
-client may read or write. The raw document, with the owner's uid and the note id, is
-readable by no one with the link. (Changed 2026-11-26, the same
-day: the first build let anyone `get` a share by id so the Worker
-could read it over Firestore's REST API; moving the page to a
-function made that rule unneeded, and it is gone.) A share the owner
-stopped is refused, not read as missing; the app says it could not
-read it, below, rather than that it is gone.
+admin SDK and, since 2026-12-02 (Part 2), as the cleaned copies of the
+photos it names and, since 2026-12-03 (step 5), the copies of the PDFs
+it links, as they are, which `publicShare` serves at `/s/<id>/f/<n>`
+from Storage `shares/{shareId}/f/<n>`, a place no client may read or
+write. The raw document, with the owner's uid and the note id, is
+readable by no one with the link. (Changed 2026-11-26, the same day:
+the first build let anyone `get` a share by id so the Worker could
+read it over Firestore's REST API; moving the page to a function made
+that rule unneeded, and it is gone.) A share the owner stopped is
+refused, not read as missing; the app says it could not read it,
+below, rather than that it is gone.
 
 *A snapshot.* The app writes the copy through the persistent cache
 like every write. The copy holds the title and body as they were when
@@ -8073,22 +8073,22 @@ naming a file that nothing copies or serves would be a broken link.
 The page draws an `f:<n>` image as its caption and an `f:<n>` link as
 its words, as it does any address it does not link to, until step 3.
 
-*The rules for `files`.* The generated `isValidShare` types `files`
-as a list. Each file is read by index, as a habit's choices are
+*The rules for `files`.* The generated `isValidShare` types `files` as
+a list. Each file is read by index, as a habit's choices are
 (`isShareFiles`, `isShareFile` in `firestore.rules`), but not with a
 generated validator: the rules count at most 1,000 expressions a
-request, and twenty generated `ShareFile` validators with their
-bounds passed it at ten files (measured on the emulator, 2026-12-02).
-So each file gets only the checks that fit, written by hand: its keys,
-its attachment id a string of 1 to 64, and its kind;
+request, and twenty generated `ShareFile` validators with their bounds
+passed it at ten files (measured on the emulator, 2026-12-02). So each
+file gets only the checks that fit, written by hand: its keys, its
+attachment id a string of 1 to 64, and its kind;
 `packages/schema/src/rules/share-rules.spec.ts` holds them to
 `ShareFile`. A PDF's `name` is not checked in the rules; the server
 reads each file through `ShareFile` before it copies or serves one,
 and since step 5 makes the name safe before it goes in a header
-(`shareDownloadName`, PDFs, below). A rules test writes twenty named files in the app's batch, so a
-field that tips the count over fails there. Storage has no rule for
-`shares/`: the catch-all denies it to every client, the owner
-included, and a storage rules test proves it.
+(`shareDownloadName`, PDFs, below). A rules test writes twenty named
+files in the app's batch, so a field that tips the count over fails
+there. Storage has no rule for `shares/`: the catch-all denies it to
+every client, the owner included, and a storage rules test proves it.
 
 *The copy step (2026-12-02, step 2).* Built and proved by specs, and
 idle until step 4: the app wrote no `files` until then and nothing
@@ -8255,6 +8255,16 @@ every way it can fail is the page's one 404.
   then gets the Worker's 503. The app's own functions are separate
   services and are not starved. A Cloudflare rate-limiting rule on
   `/s/*` is the lever if either ever matters; none is set.
+- Slow readers (2026-12-03, review of #384, after step 5 raised the
+  timeout to 120 s, PDFs below). Each instance takes 20 requests at
+  once and there are at most ten, so two hundred slow readers, each
+  reading a 10 MB PDF as slowly as they like, can hold every slot for
+  up to two minutes each, and a real visitor then gets the Worker's
+  503; under the 30 s timeout a slot was held a quarter as long. A
+  page whose Firestore read hangs also holds its slot 120 s before
+  the 503, where it held 30. Anyone with a link to a share holding a
+  PDF can do this. The same lever answers it: a Cloudflare
+  rate-limiting rule on `/s/*`; none is set.
 - Timing: a photo's address costs one Firestore read, plus one
   Storage read once the share names a photo at n. Only someone who
   has the link can see that difference, and the page tells them as
@@ -8371,16 +8381,19 @@ each is a download on the link once the copy step has copied it.
   lands after its share was written, once its text is read (an
   outcome of `texted` copies too; it did not before); not measured,
   and 10 MB is small beside what the text extraction already reads.
-- Serving (`page.ts`). `publicShare`'s timeout is 120 s (it was 30):
-  it covers the whole response, and 10 MB to a phone on a slow link
-  can take more than a minute; a page still renders in about two
-  seconds at worst, so only a slow download uses it. The same address
-  and the same checks (`servedCopy`), now by the entry's kind: a
-  `pdf` entry is served only from a copy stored as `application/pdf`
-  of at most the cap, an `image` entry only from a photo's type;
-  never the other's. Any other way is the one 404. Headers (`sharePdfHeaders`,
-  `packages/schema/src/share-shell.ts`): a photo's, but
-  `Content-Type: application/pdf` and `Content-Disposition:
+- Serving (`page.ts`). `publicShare`'s timeout is 120 s (it was 30): it
+  covers the whole response, and 10 MB to a phone on a slow link can
+  take more than a minute. The worst page measured renders in about two
+  seconds in Node on the development container, not on Cloud Run, whose
+  256 MiB instance has a fraction of a CPU (above). The longer timeout
+  lets slow readers, or a hung Firestore read, hold a slot four times as
+  long: Serving and the page, Slow readers, above (2026-12-03, review of
+  #384). The same address and the same checks (`servedCopy`), now by the
+  entry's kind: a `pdf` entry is served only from a copy stored as
+  `application/pdf` of at most the cap, an `image` entry only from a
+  photo's type; never the other's. Any other way is the one 404. Headers
+  (`sharePdfHeaders`, `packages/schema/src/share-shell.ts`): a photo's,
+  but `Content-Type: application/pdf` and `Content-Disposition:
   attachment; filename="<plain>"; filename*=UTF-8''<encoded>`, always
   `attachment`, so a PDF is saved and never shown on the app's origin,
   where a script inside it could run (its response's own policy is
@@ -8435,13 +8448,26 @@ each is a download on the link once the copy step has copied it.
   can be behind an Update made on another device). Then this device
   cannot tell whether that attachment is on the link, and the back
   says "Update waits until this device has heard from the server, so
-  nothing on the link is dropped by mistake." Once the server's copy
-  is read, a photo or PDF on it counts as what it is while its record
-  is unheard (`withShared`), so it goes as it was, and an unknown
-  attachment is not on the link: leaving it out drops nothing, so it
-  holds nothing back, the removal of another file included. The one
-  wait left is a device that has not heard the server, which could
-  not send the Update yet either.
+  nothing on the link is dropped by mistake." The copy counts as read
+  from the server when the latest snapshot of the share's document
+  says so (`fromCache` false). Both listeners, the share's and each
+  record's, ask for metadata changes (`{ metadata: true }`, review of
+  #384, 2026-12-03): when the cached copy already equals the server's,
+  as after a restart, the SDK says the server agrees only in a
+  snapshot whose one change is `fromCache`, and raises that only with
+  metadata changes; without them Update stayed held in that common
+  case, and a record cached as not there was never heard as gone.
+  Their other extra snapshots (a pending write's, going offline) carry
+  the same data and only set the same flags again. Once the server's
+  copy is read, a photo or PDF on it counts as what it is while its
+  record is unheard (`withShared`), so it goes as it was, and an
+  unknown attachment is not on the link: leaving it out drops
+  nothing, so it holds nothing back, the removal of another file
+  included. What still holds Update back: a device that has not heard
+  the server since it opened the copy, offline with the copy in its
+  cache and an attachment it has not heard of. There the Update would
+  only wait in this device's queue until it was back online, and the
+  back says Update waits; Stop sharing is never held.
 - Ids (review of #383). An attachment id taken from a body must be
   one path segment of the auto id alphabet (`isShareAttachmentId`,
   `packages/schema/src/model.ts`, the one pattern the copy step uses

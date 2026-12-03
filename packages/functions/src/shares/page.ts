@@ -114,7 +114,7 @@ export function servedCopy(
     : undefined;
 }
 
-/** The headers file n of `entry` is served with, of `type` (from `servedCopy`). */
+/** The headers file n of `entry` is served with, of `type` (`servedCopy`'s). */
 function fileHeaders(entry: ShareFile, type: string | undefined, n: number) {
   return entry.kind === 'pdf' ? sharePdfHeaders(type, entry.name, n) : sharePhotoHeaders(type);
 }

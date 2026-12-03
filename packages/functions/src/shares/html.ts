@@ -67,7 +67,7 @@ type Node = Nodes | WikiLink;
  */
 export type ShareFileLinks = (n: number) => { kind: 'image' | 'pdf'; href: string } | undefined;
 
-/** What rendering a stretch needs besides its tree: its text, and the share's files. */
+/** What rendering a stretch needs besides its tree: its text, its files. */
 interface Context {
   source: string;
   files: ShareFileLinks;

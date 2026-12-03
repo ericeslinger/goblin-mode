@@ -71,9 +71,12 @@ function copyStream(bucket: Bucket, answer: ShareAnswer) {
  * a copy of at most 2,400 px and a PDF at most 10 MB, streamed. 120 s
  * (2026-12-03, step 5; it was 30): the timeout covers the whole
  * response, and 10 MB to a phone on a slow link can take more than a
- * minute. At most ten instances: that bounds the rate of work and
- * spend, not the total (review of #382, 2026-12-03; DESIGN.md, Sharing
- * a public copy, Part 2, step 3).
+ * minute. So two hundred slow readers (20 an instance, ten instances)
+ * can hold every slot for two minutes, and a hung Firestore read holds
+ * one 120 s (review of #384; DESIGN.md, Slow readers). At most ten
+ * instances: that bounds the rate of work and spend, not the total
+ * (review of #382, 2026-12-03; DESIGN.md, Sharing a public copy, Part
+ * 2, step 3).
  */
 export const publicShare = onRequest(
   { memory: '256MiB', timeoutSeconds: 120, concurrency: 20, maxInstances: 10 },

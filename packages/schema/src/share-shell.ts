@@ -1,13 +1,13 @@
 // The fixed parts of a shared note's public page, `/s/<shareId>`
 // (2026-11-26; DESIGN.md, Sharing a public copy): its stylesheet, its
-// security headers, its shell and its one 404, and since 2026-12-02
-// (#374, part 2, step 3) the address and headers of a shared photo,
-// `/s/<shareId>/f/<n>`, and since 2026-12-03 (step 5) of a shared PDF
-// at the same address, with its download name. Shared by the function that renders the page
-// and serves the photos (packages/functions/src/shares) and the Worker,
-// which refuses a malformed path itself, with the same 404, before
-// forwarding, and puts these headers on whatever comes back. Nothing
-// imported: the Worker reads this file on its own.
+// security headers, its shell and its one 404, and since 2026-12-02 (#374,
+// part 2, step 3) the address and headers of a shared photo,
+// `/s/<shareId>/f/<n>`, and since 2026-12-03 (step 5) of a shared PDF at
+// the same address, with its download name. Shared by the function that
+// renders the page and serves the photos (packages/functions/src/shares)
+// and the Worker, which refuses a malformed path itself, with the same
+// 404, before forwarding, and puts these headers on whatever comes back.
+// Nothing imported: the Worker reads this file on its own.
 import { SHARE_PATH, isShareId } from './shares';
 
 const ENTITIES: Record<string, string> = {
@@ -218,7 +218,7 @@ export function shareDownloadName(name: unknown, n: number): { utf8: string; asc
   return { utf8: `${base}.pdf`, ascii: `${ascii}.pdf` };
 }
 
-/** `text` as RFC 5987 writes a value: UTF-8, every byte but its attr-chars as `%XX`. */
+/** `text` as RFC 5987 writes it: UTF-8, each byte but attr-chars as `%XX`. */
 function rfc5987(text: string): string {
   return encodeURIComponent(text).replace(
     /[!'()*]/g,

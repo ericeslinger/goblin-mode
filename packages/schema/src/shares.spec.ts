@@ -283,7 +283,7 @@ describe('a shared PDF’s download name and headers (#374, step 5)', () => {
         const value = shareDownloadDisposition(name, n);
         expect(value, JSON.stringify(name)).toMatch(SAFE);
         expect(value).not.toMatch(/[\r\n\u0000\\]/);
-        // Exactly two quotes, around the plain name, and one semicolon each side of it.
+        // Two quotes, around the plain name, and a semicolon each side.
         expect(value.split('"')).toHaveLength(3);
         expect(value.split(';')).toHaveLength(3);
         // A header the platform accepts as it is.

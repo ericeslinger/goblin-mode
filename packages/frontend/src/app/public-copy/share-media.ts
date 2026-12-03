@@ -34,7 +34,10 @@ export function watchMedia(
   const stops = [...new Set(ids)].filter(isShareAttachmentId).map((id) =>
     db.listenDoc(
       `${paths.attachments(uid)}/${id}`,
-      {},
+      // A record cached as not there is `gone` only once the server
+      // agrees, which the SDK raises only with metadata changes
+      // (review of #384).
+      { metadata: true },
       (data, { fromCache }) => {
         // Not in the cache yet is not gone: only the server says that.
         if (data === undefined && fromCache) return;
@@ -73,7 +76,7 @@ function sharedOf(files: unknown, kind: PublicCopyFile['kind']): string[] {
   );
 }
 
-/** What a copy's `files` put on the link: its photos and its PDFs, by attachment id. */
+/** What a copy's `files` put on the link: its photos and PDFs, by id. */
 export interface OnLink {
   photos: string[];
   files: string[];

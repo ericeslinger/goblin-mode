@@ -128,7 +128,7 @@ describe('ShareControls (2026-11-26)', () => {
     expect(api.watched).toEqual([`shares/${SHARE}`]);
     expect(api.db.listenDoc).toHaveBeenCalledWith(
       `shares/${SHARE}`,
-      {},
+      { metadata: true },
       expect.any(Function),
       expect.any(Function),
     );
@@ -397,7 +397,7 @@ describe('ShareControls (2026-11-26)', () => {
       expect(notes.updateShare).toHaveBeenCalledTimes(1);
     });
 
-    it('never offers an Update that would drop a photo for want of its record (review of #383)', async () => {
+    it('holds Update while only the cache has the copy, and offers it once the server confirms the same copy (reviews of #383, #384)', async () => {
       const { el, api, notes, button, fixture } = await render(
         withPhoto({ body: 'Glaze\n![kiln](attachment:a1)\n![pot](attachment:a2)', shareId: SHARE }),
       );
@@ -416,8 +416,11 @@ describe('ShareControls (2026-11-26)', () => {
       expect(el.textContent).toContain('Update waits until this device has heard from');
       button('Update the shared copy')!.click();
       expect(notes.updateShare).not.toHaveBeenCalled();
-      // The server's copy: a1 is on it and kept as it is, a2 is not, so
-      // leaving a2 out drops nothing. Offered, and a1 goes as it was.
+      // The server confirms the same copy: in the SDK a change of
+      // `fromCache` alone, heard only by a listener with metadata
+      // changes (review of #384). a1 is on it and kept as it is, a2 is
+      // not, so leaving a2 out drops nothing. Offered, and a1 goes as
+      // it was.
       api.db.emit(`shares/${SHARE}`, copy);
       await fixture.whenStable();
       expect(button('Update the shared copy')!.disabled).toBe(false);
@@ -425,6 +428,18 @@ describe('ShareControls (2026-11-26)', () => {
       button('Update the shared copy')!.click();
       const sent = media(notes.updateShare.mock.calls[0]);
       expect([sent.get('a1'), sent.get('a2')]).toEqual(['photo', undefined]);
+    });
+
+    it('takes a record the cache holds as not there for gone once the server agrees (review of #384)', async () => {
+      const { el, api, fixture } = await render(withPhoto());
+      api.db.emit(KILN, undefined, { fromCache: true });
+      await fixture.whenStable();
+      expect(el.textContent).toContain('1 photo is not known on this device yet');
+      // The server says the same: a change of `fromCache` alone.
+      api.db.emit(KILN, undefined);
+      await fixture.whenStable();
+      expect(el.textContent).not.toContain('not known on this device');
+      expect(el.textContent).toContain('1 image is not a photo that can be shared');
     });
 
     it('never holds back a take-down for a photo it has not heard of (review of #383)', async () => {

@@ -36,6 +36,8 @@ class FakeStore implements ShareFilesStore {
   private gen = 100;
   /** Called after each copy is written, to change the share under it. */
   onWrite?: () => void;
+  /** Every path whose bytes were read, a head or the whole. */
+  readPaths: string[] = [];
 
   setShare(id: string, data: Record<string, unknown>) {
     const version = (this.shares.get(id)?.version ?? 0) + 1;
@@ -75,9 +77,11 @@ class FakeStore implements ShareFilesStore {
     return o.bytes;
   }
   async head(path: string, generation: string, n: number) {
+    this.readPaths.push(path);
     return this.at(path, generation).slice(0, n);
   }
   async read(path: string, generation: string) {
+    this.readPaths.push(path);
     return this.at(path, generation);
   }
   async copies(id: string) {
@@ -752,6 +756,11 @@ describe('syncShareFiles: PDFs (step 5, 2026-12-03)', () => {
     s.setShare(S, { files: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id) => pdf(id)) });
     expect(await sync(s)).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 6 });
     expect(s.names(S)).toEqual(['f/7']);
+    // The size is checked from the object's metadata before any byte
+    // is read (review of #384): the file past the cap is never read,
+    // not even its head, so a huge "PDF" never reaches memory.
+    expect(s.readPaths).not.toContain(`${dir('d3')}/big.pdf`);
+    expect(s.readPaths).toContain(`${dir('d7')}/edge.pdf`);
   });
 
   it('never keeps a copy of another kind for an entry, and a PDF named as a photo is not one', async () => {
@@ -795,7 +804,8 @@ describe('syncShareFiles: PDFs (step 5, 2026-12-03)', () => {
     const s = new FakeStore();
     s.setShare(S, { files: [pdf('d1')] });
     expect(await sync(s)).toEqual({ copied: 0, kept: 0, removed: 0, skipped: 1 });
-    // Its record has not reached the server: the upload's own path, in its folder.
+    // Its record has not reached the server: the upload's own path, in
+    // its folder.
     s.objects.set(`${dir('d1')}/menu.pdf`, { bytes: pdfBytes(), generation: 500 });
     expect(await copyUploaded(s, sharpShareCopy, OWNER, `${dir('d1')}/menu.pdf`)).toBe(1);
     expect(s.copy(S, '1')!.contentType).toBe('application/pdf');

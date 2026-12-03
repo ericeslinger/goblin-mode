@@ -382,6 +382,26 @@ describe('FakeDb listeners', () => {
     expect(byN.ids()).toEqual(['b']);
   });
 
+  it('emit, as the SDK, raises a change of only fromCache or pending to a metadata listener (review of #384)', () => {
+    const db = new FakeDb({ held: true });
+    const plain = listenOne(db, `${C}/a`);
+    const meta = listenOne(db, `${C}/a`, { metadata: true });
+    // The cache's answer, then the server confirming the same data.
+    db.emit(`${C}/a`, { n: 1 }, { fromCache: true });
+    db.emit(`${C}/a`, { n: 1 });
+    db.emit(`${C}/a`, { n: 1 }, { pending: true });
+    expect(plain.map((h) => h.meta.fromCache)).toEqual([true]);
+    expect(meta.map((h) => [h.meta.fromCache, h.meta.pending])).toEqual([
+      [true, false],
+      [false, false],
+      [false, true],
+    ]);
+    // New data is heard by both.
+    db.emit(`${C}/a`, { n: 2 });
+    expect(plain.map((h) => h.data)).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(meta).toHaveLength(4);
+  });
+
   it('fail errors the live listeners on a path, which then hear nothing more', () => {
     const db = new FakeDb();
     const l = listen(db, C);

@@ -1,5 +1,6 @@
 // The copy step's stores over Storage and Firestore, as the admin SDK,
-// and the photo cleaner (a PDF is copied as it is, with no cleaner) (files.ts says what they are for).
+// and the photo cleaner; files.ts says what they are for. A PDF is
+// copied as it is, with no cleaner.
 import { paths } from '@mossgoblin/schema';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Bucket } from '@google-cloud/storage';
