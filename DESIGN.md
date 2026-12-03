@@ -8457,17 +8457,18 @@ each is a download on the link once the copy step has copied it.
   snapshot whose one change is `fromCache`, and raises that only with
   metadata changes; without them Update stayed held in that common
   case, and a record cached as not there was never heard as gone.
-  Their other extra snapshots (a pending write's, going offline) carry
-  the same data and only set the same flags again. Once the server's
+  Their other extra snapshots carry the same data: a pending write's
+  sets the same flags again, and going offline sets the copy back to
+  read from the cache until the server is heard again. Once the server's
   copy is read, a photo or PDF on it counts as what it is while its
   record is unheard (`withShared`), so it goes as it was, and an
   unknown attachment is not on the link: leaving it out drops
   nothing, so it holds nothing back, the removal of another file
-  included. What still holds Update back: a device that has not heard
-  the server since it opened the copy, offline with the copy in its
-  cache and an attachment it has not heard of. There the Update would
-  only wait in this device's queue until it was back online, and the
-  back says Update waits; Stop sharing is never held.
+  included. What still holds Update back: a device whose latest word
+  of the copy is its cache's, offline with an attachment it has not
+  heard of. There the Update would only wait in this device's queue
+  until it was back online, and the back says Update waits; Stop
+  sharing is never held.
 - Ids (review of #383). An attachment id taken from a body must be
   one path segment of the auto id alphabet (`isShareAttachmentId`,
   `packages/schema/src/model.ts`, the one pattern the copy step uses
