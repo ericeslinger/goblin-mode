@@ -25,6 +25,12 @@ test.use({ timezoneId: 'UTC' });
 const DAY = 24 * 60 * 60 * 1000;
 
 async function noSeriousViolations(page: Page): Promise<void> {
+  // A noticed line fades in (step 8): read mid-fade, it and its Put
+  // away fail contrast, as a full run once caught (2026-12-03). The
+  // sweep is of the page at rest.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
   const { violations } = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();

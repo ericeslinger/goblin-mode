@@ -7,7 +7,9 @@ import { AuthService } from '../auth.service';
 import { ACTIVITY_QUERY } from '../claude/activity';
 import { LinksService } from '../links/links.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
+import { AttachmentsService } from '../attachments/attachments.service';
 import {
+  FakeAttachments,
   FakeAuthService,
   FakeModules,
   FakeNotes,
@@ -51,6 +53,8 @@ async function render(
       { provide: AuthService, useValue: auth },
       { provide: KeysService, useValue: keys },
       { provide: RunsService, useValue: agentRuns },
+      // The share controls read the upload queue's waiting photos (#374).
+      { provide: AttachmentsService, useValue: new FakeAttachments() },
       {
         provide: LinksService,
         useValue: {

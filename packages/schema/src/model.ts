@@ -369,9 +369,9 @@ export type ShareFile = z.infer<typeof ShareFile>;
  * rules keep every change to the owner and let the app find its note;
  * neither is ever shown on the public page. `source` is a recipe's
  * link, when it has one. `files` (2026-12-02, #374) are the photos and
- * PDFs the body names as `f:<n>`, absent when it names none; until the
- * server copies and serves them (part 2's later steps) the app writes
- * none.
+ * PDFs the body names as `f:<n>`, absent when it names none; the app
+ * writes its photos there since part 2's step 4 (2026-12-02), PDFs
+ * not yet.
  */
 export const Share = z.object({
   owner: z.string().min(1),

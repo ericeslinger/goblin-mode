@@ -32,6 +32,7 @@ import { NOW, ONLINE } from '../platform/platform';
 import { NoteKeyService } from './note-key.service';
 import { KeyWaitNotice } from './key-wait-notice';
 import { TEST_NOTE_KEY, openedWrite } from '../testing/sealed';
+import type { MediaFact } from '../public-copy/share-copy';
 import {
   type BatchWrite,
   NOTES_API,
@@ -3280,12 +3281,75 @@ describe('NotesService', () => {
               title: 'Glaze',
               body: 'Three parts',
               source: REMOVED,
+              // A merge: no photos now clears them by name (#374).
+              files: REMOVED,
               updatedAt: 'SERVER_TIME',
             },
             merge: true,
           },
         ],
       ]);
+    });
+
+    it('shares the photos it is told are photos, in the same batch (2026-12-02, #374)', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([
+        {
+          id: 'n1',
+          data: {
+            ...glaze.data,
+            body: 'Glaze\n![kiln](attachment:a1)\n![raw](attachment:h1)\nTwo parts',
+          },
+        },
+      ]);
+      const id = notes.share(
+        'n1',
+        new Map<string, MediaFact>([
+          ['a1', 'photo'],
+          ['h1', 'heic'],
+        ]),
+      )!;
+      expect(batches(api)).toEqual([
+        [
+          {
+            path: `shares/${id}`,
+            data: expect.objectContaining({
+              body: '![kiln](f:1)\n\nTwo parts',
+              files: [{ attachmentId: 'a1', kind: 'image' }],
+            }),
+          },
+          { path: 'users/u1/notes/n1', data: { shareId: id }, merge: true },
+        ],
+      ]);
+      // With no say, none: and no files field at all on a new copy.
+      push([glaze]);
+      notes.share('n1');
+      expect(batches(api).at(-1)![0].data).not.toHaveProperty('files');
+    });
+
+    it('an update writes the photos as they are now, and clears them when none are left (#374)', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const body = 'Glaze\n![kiln](attachment:a1)\nTwo parts';
+      push([{ id: 'n1', data: { ...glaze.data, body, shareId: SHARE } }]);
+      notes.updateShare('n1', new Map<string, MediaFact>([['a1', 'photo']]));
+      expect(batches(api)[0][0].data).toEqual(
+        expect.objectContaining({ files: [{ attachmentId: 'a1', kind: 'image' }] }),
+      );
+      // The photo taken out of the note: the update removes it by name,
+      // or the merge would leave it on the link.
+      push([{ id: 'n1', data: { ...glaze.data, body: 'Glaze\nTwo parts', shareId: SHARE } }]);
+      notes.updateShare('n1', new Map<string, MediaFact>([['a1', 'photo']]));
+      expect(batches(api)[1][0]).toEqual({
+        path: `shares/${SHARE}`,
+        data: expect.objectContaining({ files: REMOVED }),
+        merge: true,
+      });
+      // A HEIC photo is no photo of the copy's: cleared too.
+      push([{ id: 'n1', data: { ...glaze.data, body, shareId: SHARE } }]);
+      notes.updateShare('n1', new Map<string, MediaFact>([['a1', 'heic']]));
+      expect(batches(api)[2][0].data).toEqual(expect.objectContaining({ files: REMOVED }));
     });
 
     it('stops in one batch: the copy deleted, the note forgetting it; again is a new link', () => {

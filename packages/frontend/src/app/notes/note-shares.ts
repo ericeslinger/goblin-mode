@@ -13,7 +13,7 @@
 // here. Imports run one way: notes.service.ts to this file, never back
 // at runtime (sealing-boundary.spec.ts checks).
 import { newShareId, paths } from '@mossgoblin/schema';
-import { shareCopyOf } from '../public-copy/share-copy';
+import { type ShareMedia, shareCopyOf } from '../public-copy/share-copy';
 import type { SharesContext } from './notes-context';
 import type { BatchWrite } from './notes.service';
 
@@ -58,12 +58,15 @@ function isCopyWrite(v: unknown): v is PublicCopyWrite {
  * offline the share is made here and its link works once it syncs. A
  * new id every time, made on this device: a link once stopped never
  * comes back. Returns the id, or undefined when the note cannot be
- * shared.
+ * shared. `media` says which of the photos it shows are photos the
+ * server copies (2026-12-02, #374): those go in the copy's `files`,
+ * and the server copies them from the share's write; with none, no
+ * photo is shared.
  */
-export function share(ctx: SharesContext, id: string): string | undefined {
+export function share(ctx: SharesContext, id: string, media?: ShareMedia): string | undefined {
   const note = ctx.find(id);
   if (!ctx.uid || !note || note.shareId || ctx.shareRefusal(id)) return undefined;
-  const copy = shareCopyOf(note);
+  const copy = shareCopyOf(note, media);
   if (!copy) return undefined;
   const shareId = newShareId(ctx.random);
   const now = ctx.api.serverTime();
@@ -78,17 +81,22 @@ export function share(ctx: SharesContext, id: string): string | undefined {
 }
 
 /**
- * Writes note `id`'s title and body as they are now over its public
- * copy (Update the shared copy): never on its own, only when asked.
+ * Writes note `id`'s title, body and photos as they are now over its
+ * public copy (Update the shared copy): never on its own, only when
+ * asked. The write is a merge, so a field the copy no longer has is
+ * removed by name: a copy with no photos now clears `files` (review
+ * of step 1, #374), or a photo taken out of the note would stay on
+ * the link; the server then removes its copy.
  */
-export function updateShare(ctx: SharesContext, id: string): void {
+export function updateShare(ctx: SharesContext, id: string, media?: ShareMedia): void {
   const note = ctx.find(id);
   if (!ctx.uid || !note?.shareId || ctx.shareRefusal(id)) return;
-  const copy = shareCopyOf(note);
+  const copy = shareCopyOf(note, media);
   if (!copy) return;
   const data = {
     ...copy,
     ...(copy.source ? {} : { source: ctx.api.removeField() }),
+    ...(copy.files ? {} : { files: ctx.api.removeField() }),
     updatedAt: ctx.api.serverTime(),
   };
   shareWrite(ctx, note.shareId, id, 'update', [

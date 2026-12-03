@@ -28,9 +28,18 @@ stack playbook and the `house-style` plugin (enabled in
   and writable only by its owner in the rules; it is public only as the
   page the `publicShare` function renders at `/s/<shareId>`, and only
   for the deployment owner's (`OWNER_UID`) shares (DESIGN.md, Sharing a
-  public copy). Publishing is Eric's act in the app: no MCP tool makes,
-  changes or stops a share or returns its link. `oauth/` is
-  server-only. A rules change needs a rules test in
+  public copy). Since 2026-12-02 (#374) Storage has one place outside
+  `users/{uid}` too: `shares/{shareId}/f/<n>`, cleaned copies of the
+  photos a share names, written only by the server's copy step and
+  denied to every client in the rules; a copy is public only as the
+  photo `publicShare` serves at `/s/<shareId>/f/<n>`, under the same
+  owner check and only while the share names that same attachment at
+  n (DESIGN.md, Sharing a public copy, Part 2). The app names a photo
+  in a share only when Eric shares or updates it; a photo added to the
+  note later goes public only at Update. Originals under
+  `users/{uid}/attachments/` stay owner-only. Publishing is Eric's act
+  in the app: no MCP tool makes, changes or stops a share or returns
+  its link. `oauth/` is server-only. A rules change needs a rules test in
   `packages/rules-tests`. The `isValid*` shape validators in
   `firestore.rules` are generated from the zod schemas: change the
   schema and run `npm run rules:gen`, never edit them by hand.

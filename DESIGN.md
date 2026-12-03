@@ -6174,9 +6174,10 @@ below, 2026-12-02).
   in the app. It reads back for a milestone, a run passed and a fresh
   start only: a first-ever tick of a habit begun before the months
   read (this month and the one before) gets no `noticed`, as it gets
-  no line in the app (review of #381). Off with Notice runs, and with the module (every tool
-  refuses). The instructions say Claude may tell Eric the line once,
-  in its words or its own, and never make one up.
+  no line in the app (review of #381). Off with Notice runs, and with
+  the module (every tool refuses). The instructions say Claude may
+  tell Eric the line once, in its words or its own, and never make
+  one up.
   - *Said, and remembered, nowhere.* The server keeps no record of
     what was said: nothing is stored, so no schema, rule or rules test
     changed. So no line is avoided as a device avoids its last one
@@ -7685,7 +7686,7 @@ saying how long it is and how long a copy may be. The note records
 `shareId`, a new optional field, so the app knows it is shared and
 Settings can list what is. Since 2026-12-02 (#374) a share may also
 hold `files`, the photos and PDFs its body names (Part 2, below);
-the app writes none yet.
+since step 4 of Part 2, the same day, the app writes its photos there.
 
 *The id.* `newShareId` (`packages/schema/src/shares.ts`): 24 bytes of
 `crypto.getRandomValues`, 32 characters of base64url, 192 bits. Never
@@ -7705,8 +7706,11 @@ themselves as `owner`, at an id of the shape above, of a valid shape
 within the bounds; `update` and `delete` only by
 `resource.data.owner`, with `owner` and `noteId` unchanged. The copy
 is public only as the page `publicShare` renders from it with the
-admin SDK, so the raw document, with the owner's uid and the note id,
-is readable by no one with the link. (Changed 2026-11-26, the same
+admin SDK and, since 2026-12-02 (Part 2), as the cleaned copies of
+the photos it names, which `publicShare` serves at `/s/<id>/f/<n>`
+from Storage `shares/{shareId}/f/<n>`, a place no client may read or
+write. The raw document, with the owner's uid and the note id, is
+readable by no one with the link. (Changed 2026-11-26, the same
 day: the first build let anyone `get` a share by id so the Worker
 could read it over Firestore's REST API; moving the page to a
 function made that rule unneeded, and it is gone.) A share the owner
@@ -7840,12 +7844,13 @@ read-only; the assistant's `@goblin` at the end of a checkbox item is
 dropped, the item kept; a `✳ Mossgoblin:` line (why the assistant
 could not do an item) is dropped; its findings under `✳ Mossgoblin,
 from the web:` stay as the note shows them, plain words already; an
-attached image (`attachment:`) is dropped until part 2, and since
-2026-12-02 (#374) an attached file's link is its words: before that a
-PDF's link kept its `attachment:<id>` in the copy, which the page
-showed only as words, so no image or link carries an attachment id
-into a share any more. (An id Eric typed out as text, in code or raw
-HTML, is his words and stays.)
+attached image (`attachment:`) is dropped until part 2 (since its
+step 4, 2026-12-02, a photo the server copies is `f:<n>` instead),
+and since 2026-12-02 (#374) an attached file's link is its words:
+before that a PDF's link kept its `attachment:<id>` in the copy,
+which the page showed only as words, so no image or link carries an
+attachment id into a share any more. (An id Eric typed out as text,
+in code or raw HTML, is his words and stays.)
 Reminders are their own documents, not text in a body, so none is in
 a copy.
 Everything else stays as written, raw HTML included, and the page
@@ -7996,6 +8001,8 @@ this copy of the title and text. It is not listed anywhere.", the
 link, Copy link, Update the shared copy and Stop sharing. Settings,
 Shared links, lists every shared note with its link and Stop
 sharing, so what is public can always be seen; its row says how many.
+(Since 2026-12-02, step 4 of Part 2: what goes, and "Shared with 2
+photos", say so when the note shows photos; Part 2, The app.)
 
 **The assistant.** No MCP tool makes, updates or stops a share, and
 none returns a share link: publishing is Eric's act in the app
@@ -8018,10 +8025,11 @@ the function's process, and the journeys stop idle ones every tenth
 account reset (`packages/e2e/src/fixtures.ts`). Since 2026-12-02
 (step 3 of Part 2) a journey also seeds a share's `files` and a copy
 in the Storage emulator as admin, as the copy step would leave them
-(the app sends no photos until step 4), and reads the page, the photo
+(as the app sent no photos until step 4), and reads the page, the photo
 and its headers as a stranger, then the 404 after Stop sharing.
 
-**Part 2: photos and files (Eric, 2026-12-02, #374; being built).**
+**Part 2: photos and files (Eric, 2026-12-02, #374; on since step 4,
+the same day; PDFs to come).**
 The sketch that stood here (2026-11-26) holds, with one change: the
 copies in Storage are not owner-only but no client's at all. A share
 carries the photos and PDFs its body names as copies of their own,
@@ -8051,8 +8059,8 @@ each; any other is left out, a photo dropped and a file's link its
 words, and an autolink or a definition naming one is dropped. An
 `f:` address Eric wrote himself is its words (a photo's, its
 caption), as the page already shows it, so it is never taken for a
-file. The app says nothing is shareable yet, so it writes no `files`
-and its copies are as before but for PDF links (above): a share
+file. Until step 4 the app said nothing was shareable, so it wrote no
+`files` and its copies were as before but for PDF links (above): a share
 naming a file that nothing copies or serves would be a broken link.
 The page draws an `f:<n>` image as its caption and an `f:<n>` link as
 its words, as it does any address it does not link to, until step 3.
@@ -8073,9 +8081,9 @@ field that tips the count over fails there. Storage has no rule for
 `shares/`: the catch-all denies it to every client, the owner
 included, and a storage rules test proves it.
 
-*The copy step (2026-12-02, step 2).* Built and proved by specs, but
-idle: the app writes no `files` until step 4 and nothing serves a copy
-until step 3, so no photo is copied or shown yet. In
+*The copy step (2026-12-02, step 2).* Built and proved by specs, and
+idle until step 4: the app wrote no `files` until then and nothing
+served a copy until step 3, so no photo was copied or shown. In
 `packages/functions/src/shares` (`files.ts`, `files-store.ts`,
 `triggers.ts`):
 
@@ -8151,8 +8159,8 @@ until step 3, so no photo is copied or shown yet. In
   `shareDeleted` that failed.
 
 *Serving and the page (2026-12-02, step 3).* Built, and served for
-real, but nothing reaches it yet: the app writes no `files` until
-step 4, so no share has a copy and no page draws a photo. This is the
+real, but nothing reached it until step 4: the app wrote no `files`,
+so no share had a copy and no page drew a photo. This is the
 step that makes a copy public, so every check is on the server, and
 every way it can fail is the page's one 404.
 
@@ -8176,7 +8184,14 @@ every way it can fail is the page's one 404.
   Storage. A share or copy that cannot be read is the 503, as for the
   page. The copy is streamed at the generation that was checked, so a
   re-copy in between is never sent in its place; one gone by the time
-  it is read is the 404.
+  it is read is the 404. (Review of #382, fixed 2026-12-03 in step 4:
+  the stream's error handler sent the 404 for every read error;
+  only Storage's not-found is the 404 now, any other error before the
+  headers the 503, and one after them cuts the response off. The
+  answer is sent by `respond`, `shares/respond.ts`, which a spec
+  drives with a fake response; and a reader who goes away now closes
+  the copy's read stream too, where `pipe` had left it open until the
+  timeout.)
 - Headers (`sharePhotoHeaders`): the stored type, never the request's
   or a file name's; `Content-Disposition: inline`;
   `X-Content-Type-Options: nosniff`; `Content-Security-Policy:
@@ -8202,7 +8217,11 @@ every way it can fail is the page's one 404.
   decoded, or with a title, is not one), and only for a file that
   passes the same checks as its own address (`servedCopy`), from one
   listing of the share's copies a render, made only when `files` names
-  a photo. Any other image is its caption as words, as before. No
+  a photo. Any other image is its caption as words, as before. A
+  listing that fails draws the page all the same, every photo its
+  caption as words, as one not copied yet (review of #382, 2026-12-03,
+  step 4; it was the 503 for the whole page), and the log says so;
+  the photo's own address still answers the 503. No
   width or height: the copy step does not record them, so the
   stylesheet bounds a photo to the column (`max-width: 100%`). An
   `f:<n>` link (a PDF's) is its words until step 5.
@@ -8213,18 +8232,88 @@ every way it can fail is the page's one 404.
   for the type the function named, which must be a photo type (else
   the 503); none of the function's other headers, and never the
   page's. A 404 is the page's one 404.
-- `publicShare` has at most ten instances (not measured), so a flood
-  of requests cannot scale its cost without bound.
+- `publicShare` has at most ten instances (not measured). That bounds
+  the rate of its work and spend, not the total (review of #382,
+  2026-12-03; it said a flood could not scale its cost without
+  bound). Someone with a link can fetch its photos again and again,
+  up to the share's bytes (`SHARE_BYTES_MAX`) a view, for as long as
+  it is shared: the Worker has no rate limit and nothing caches the
+  photos, and egress is paid by the byte. Anyone, with no link, can
+  send ids of the right shape, each one Firestore read as before; a
+  flood of them can fill all ten instances' slots, and a real visitor
+  then gets the Worker's 503. The app's own functions are separate
+  services and are not starved. A Cloudflare rate-limiting rule on
+  `/s/*` is the lever if either ever matters; none is set.
 - Timing: a photo's address costs one Firestore read, plus one
   Storage read once the share names a photo at n. Only someone who
   has the link can see that difference, and the page tells them as
   much.
 
-*Still to come.* Step 4, the app: sharing sends `files`, and the back
-of the note and Settings say what goes, what waits on an upload and
-what was left out. Step 5, PDFs as downloads. A copy whose original
-was deleted stays on the link until Update, as above. Until step 4 no
-photo or file is shared.
+*The app (2026-12-02, step 4).* The step that switches photos on:
+from it, sharing a note shares the photos it shows, and they are
+public on the link once the copy step has copied them.
+
+- `shareCopyOf(note, media)` (`public-copy/share-copy.ts`) hands
+  `publicCopy` a `shareable` that says yes to an attachment shown as a
+  photo, `![caption](attachment:<id>)`, whose record says it is one the
+  copy step copies: kind `image` and a `contentType` of JPEG, PNG, WebP
+  or GIF, the type the app sniffed from the bytes when it was attached,
+  with the copy step's own `sniffType` (a record without a type, which
+  the app never writes, is read by its name's ending). Up to
+  `SHARE_FILES_MAX`, the first the body shows. Each becomes `{
+  attachmentId, kind: 'image' }` in `files`; no `attachmentIds` field
+  (step 2 queries the owner's shares instead). `shareCopyReport` also
+  counts what is left out and why: HEIC, past the cap, an image that
+  is not such a photo or whose record is gone, a photo whose record
+  this device has not heard, and a file linked by its words (a PDF
+  stays its words until step 5). A photo named only by a link is not
+  shared: it would be copied and never shown.
+- The facts come from the attachments' records, watched read only
+  through `DB` by the back of the note (`public-copy/share-media.ts`),
+  never waited on: a record not in the cache is not known until the
+  server answers, and an unknown photo is left out, saying so, never
+  taken for one. A photo the copy already shares counts as a photo
+  while its record is unheard, and Update is not offered while any
+  photo the note shows is unknown, so an Update never drops a photo
+  for want of a record.
+- Writes: Share puts `files` in the new document when there are any;
+  Update the shared copy writes them, and, being a merge, removes
+  `files` by name when the copy has none now, or a photo taken out of
+  the note would stay on the link (review of step 1). The batches are
+  otherwise as before; Stop sharing, Trash and remove delete the
+  document as before, and `shareDeleted` removes the copies.
+- `sameCopy` compares `files` (the attachment, kind and name at each
+  place), so a photo added, removed or moved is a change: Update is
+  offered, and nothing else sends it. A photo added after sharing is
+  not public until Update; nothing updates a copy on its own.
+- What is said, with the status regions the controls had. Before the
+  first share of a note with photos: "A public copy of the title, the
+  text and its 2 photos ... Anyone with the link can see the photos;
+  location data is removed from them." After: "Shared with 2 photos."
+  Below, in a status region: "1 photo is still uploading from this
+  device and appears on the link once it has" (the photos on the link
+  that are in the upload queue's waiting set, `AttachmentsService
+  .waiting`; sharing never waits on it); "1 HEIC photo cannot be
+  shared yet"; "A copy holds at most 20 photos: 2 more are left out";
+  and the rest of what is left out. Settings, Shared links, says
+  "With 2 photos." on each row whose share's document lists any, with
+  the same uploading line, read from each share's document through
+  `watchShare`, not before its first write reaches the server.
+- Sealed and held notes are as in part 1: a note locked here has no
+  copy and offers no share; one whose words wait for the key is
+  refused until they are saved. Photos are not sealed (Note
+  encryption), and are read from their records the same either way.
+- The journey (`public-copy.spec.ts`) puts a JPEG carrying an EXIF
+  block with a GPS latitude and a marked description into a note
+  through Insert image, shares it, waits for the copy step, and reads
+  the photo as a stranger: a JPEG with no `Exif` and no marker. The
+  back of the note and Settings say "with 1 photo". Taken out of the
+  note, it is still served until Update; after Update its address is
+  the 404 and its copy goes; Stop makes the page the 404. Step 3's
+  seeded journey stays, for serving alone.
+
+*Still to come.* Step 5, PDFs as downloads. A copy whose original was
+deleted stays on the link until Update, as above.
 
 ## Security
 

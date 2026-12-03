@@ -176,6 +176,22 @@ Without it a photo shows only on the device that took it, until that
 device's copy is gone; elsewhere its caption shows instead. To check:
 a photo taken on the phone shows in a browser tab on another device.
 
+A shared link's page and its photos (`publicShare`, DESIGN.md, Sharing
+a public copy) are answered on a route anyone can call, with no
+sign-in: the link is the key. The function runs as the project's
+default compute account (`<number>-compute@developer.gserviceaccount.com`)
+and reads, as that account, Firestore `shares/` and, since 2026-12-02,
+the photo copies under Storage `shares/` in the default bucket (one
+listing a page, one read a photo). A visitor never chooses the path:
+the id and the photo's number are checked before anything is read.
+A new project usually gives that account the Editor role, which
+reads both (unless an organization policy turns that grant off); if
+it does not have it, give it `roles/datastore.viewer` and, on the
+bucket, `roles/storage.objectViewer`. Without the Storage read a page
+shows each photo as its caption and the photo's address says to try
+again later; without the Firestore read every link does.
+Shares are shown only for `OWNER_UID`.
+
 Note text is always sealed (encrypted at rest) with a key for each
 gardener that the Worker derives from one master secret (DESIGN.md,
 Note encryption; always, with no switch, since 2026-11-15). **The

@@ -11,7 +11,15 @@ import { NotesService } from '../notes/notes.service';
 import { type PushState, PushService } from '../push/push.service';
 import { type ReminderRecord, RemindersService } from '../reminders/reminders.service';
 import { ReaderService } from '../reader/reader.service';
-import { FakeAuthService, FakeModules, FakeNotes, FakeReader } from '../testing/fakes';
+import { AttachmentsService } from '../attachments/attachments.service';
+import { FakeDb, provideFakeDb } from '../testing/fake-db';
+import {
+  FakeAttachments,
+  FakeAuthService,
+  FakeModules,
+  FakeNotes,
+  FakeReader,
+} from '../testing/fakes';
 import { TEST_NOTE_KEY } from '../testing/sealed';
 import { SETTINGS_PAGES } from './settings-pages';
 import { SETTINGS_ROUTES } from './settings.routes';
@@ -46,6 +54,9 @@ async function open(url: string, signedIn = true) {
     providers: [
       provideRouter([{ path: 'settings', component: SettingsShell, children: SETTINGS_ROUTES }]),
       { provide: AuthService, useValue: auth },
+      // Shared links reads each share's photos (2026-12-02, #374).
+      ...provideFakeDb(new FakeDb({ held: true })),
+      { provide: AttachmentsService, useValue: new FakeAttachments() },
       {
         provide: PushService,
         useValue: {

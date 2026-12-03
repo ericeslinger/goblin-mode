@@ -72,7 +72,7 @@ import { NOW, ONLINE, RANDOM_BYTES } from '../platform/platform';
 import { NoteKeyService } from './note-key.service';
 import { type PendingWrites, isPendingWrite, lost, nextPending } from './pending-writes';
 import { KeyWaitNotice } from './key-wait-notice';
-import { shareRefusal } from '../public-copy/share-copy';
+import { type ShareMedia, shareRefusal } from '../public-copy/share-copy';
 import { type NoteRecord, toRecord } from './note-record';
 import { OpenedTexts } from './opened-texts';
 import type { NotesContext } from './notes-context';
@@ -1825,12 +1825,12 @@ export class NotesService {
   // here: the record's signal and what is shown from it, and the
   // listener that follows another window's changes.
 
-  share(id: string): string | undefined {
-    return share(this.ctx, id);
+  share(id: string, media?: ShareMedia): string | undefined {
+    return share(this.ctx, id, media);
   }
 
-  updateShare(id: string): void {
-    updateShare(this.ctx, id);
+  updateShare(id: string, media?: ShareMedia): void {
+    updateShare(this.ctx, id, media);
   }
 
   stopShare(id: string): void {

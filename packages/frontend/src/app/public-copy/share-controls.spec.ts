@@ -1,11 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import type { User } from 'firebase/auth';
+import { AttachmentsService } from '../attachments/attachments.service';
+import { AuthService } from '../auth.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
 import { FakeDb, FakeDbError, provideFakeDb } from '../testing/fake-db';
-import { FakeNotes, noteRecord } from '../testing/fakes';
+import { FakeAttachments, FakeAuthService, FakeNotes, noteRecord } from '../testing/fakes';
 import { ShareControls, shareLink } from './share-controls';
-import type { ShareCopy } from './share-copy';
+import type { MediaFact, ShareCopy, ShareMedia } from './share-copy';
 import { SharedLinks } from './shared-links';
 
 const SHARE = 'AbCdEfGhIjKlMnOpQrStUvWxYz012-_9';
@@ -27,15 +30,22 @@ function sharesDb(db = new FakeDb({ held: true })) {
   };
 }
 
-async function render(note: NoteRecord, { online = true, db = new FakeDb({ held: true }) } = {}) {
+async function render(
+  note: NoteRecord,
+  { online = true, db = new FakeDb({ held: true }), attachments = new FakeAttachments() } = {},
+) {
   const notes = new FakeNotes();
   notes.offline = !online;
   notes.signIn([note]);
   const api = sharesDb(db);
+  const auth = new FakeAuthService();
+  auth.user.set({ uid: 'u1' } as User);
   TestBed.configureTestingModule({
     imports: [ShareControls],
     providers: [
       { provide: NotesService, useValue: notes },
+      { provide: AuthService, useValue: auth },
+      { provide: AttachmentsService, useValue: attachments },
       ...provideFakeDb(db),
       { provide: ONLINE, useValue: () => online },
     ],
@@ -51,7 +61,7 @@ async function render(note: NoteRecord, { online = true, db = new FakeDb({ held:
   };
   const button = (name: string) =>
     [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);
-  return { el, notes, api, fixture, refresh, button };
+  return { el, notes, api, fixture, refresh, button, attachments };
 }
 
 const glaze = (): NoteRecord => ({ ...noteRecord('n1', 'Glaze\nTwo parts'), title: 'Glaze' });
@@ -62,7 +72,7 @@ describe('ShareControls (2026-11-26)', () => {
     expect(el.textContent).toContain('only people you send it to can find');
     expect(el.textContent).toContain('Not its tags, links, history');
     button('Share a copy')!.click();
-    expect(notes.share).toHaveBeenCalledWith('n1');
+    expect(notes.share).toHaveBeenCalledWith('n1', expect.anything());
     await refresh();
     expect(el.textContent).toContain('Anyone with the link can read this copy');
     expect(el.textContent).toContain('It is not listed anywhere.');
@@ -148,7 +158,7 @@ describe('ShareControls (2026-11-26)', () => {
     expect(button('Update the shared copy')!.disabled).toBe(false);
     expect(el.textContent).toContain('the copy shows it as it was');
     button('Update the shared copy')!.click();
-    expect(notes.updateShare).toHaveBeenCalledWith('n1');
+    expect(notes.updateShare).toHaveBeenCalledWith('n1', expect.anything());
     await fixture.whenStable();
     expect(el.textContent).toContain('The shared copy now shows the note as it is.');
   });
@@ -292,6 +302,126 @@ describe('ShareControls (2026-11-26)', () => {
     error.mockRestore();
   });
 
+  describe('photos (2026-12-02, #374)', () => {
+    const KILN = 'users/u1/attachments/a1';
+    const photo = (id: string, contentType = 'image/jpeg') => ({
+      kind: 'image',
+      name: `${id}.jpg`,
+      contentType,
+    });
+    const withPhoto = (more: Partial<NoteRecord> = {}): NoteRecord => ({
+      ...glaze(),
+      body: 'Glaze\n![kiln](attachment:a1)\nTwo parts',
+      ...more,
+    });
+    const media = (call: unknown[]) => call[1] as ShareMedia;
+
+    it('says before sharing that its photos go public, location removed, and sends them', async () => {
+      const { el, notes, api, button, fixture } = await render(withPhoto());
+      // Its record not heard yet: not known, so not promised.
+      expect(api.watched).toEqual([KILN]);
+      expect(el.textContent).not.toContain('its 1 photo');
+      expect(el.textContent).toContain('1 photo is not known on this device yet');
+      api.db.emit(KILN, photo('a1'));
+      await fixture.whenStable();
+      expect(el.textContent).toContain('A public copy of the title, the text and its 1 photo');
+      expect(el.textContent).toContain('Anyone with the link can see the photo');
+      expect(el.textContent).toContain('location data is removed from it');
+      expect(el.textContent).not.toContain('not known on this device');
+      button('Share a copy')!.click();
+      expect(media(notes.share.mock.calls[0]).get('a1')).toBe('photo');
+    });
+
+    it('says the link shows its photos once shared, and which still upload from here', async () => {
+      const attachments = new FakeAttachments();
+      attachments.waiting.set(new Set(['a1']));
+      const { el, api, fixture } = await render(withPhoto({ shareId: SHARE }), { attachments });
+      api.db.emit(KILN, photo('a1'));
+      api.db.emit(`shares/${SHARE}`, {
+        kind: 'note',
+        title: 'Glaze',
+        body: '![kiln](f:1)\nTwo parts',
+        files: [{ attachmentId: 'a1', kind: 'image' }],
+      });
+      await fixture.whenStable();
+      expect(el.querySelector('.shared')!.textContent).toContain('Shared with 1 photo.');
+      expect(el.textContent).toContain('see its photos, with their location data removed');
+      const said = el.querySelector('[role="status"][aria-label="Photos"]')!;
+      expect(said.textContent).toContain(
+        '1 photo is still uploading from this device and appears on the link once it has.',
+      );
+      // Uploaded: said no more, and nothing waited on it.
+      attachments.waiting.set(new Set());
+      await fixture.whenStable();
+      expect(el.textContent).not.toContain('uploading');
+      expect(el.querySelector('[aria-label="Photos"]')).toBeNull();
+    });
+
+    it('leaves HEIC out, saying so, and never promises it', async () => {
+      const { el, notes, api, button, fixture } = await render(withPhoto());
+      api.db.emit(KILN, photo('a1', 'image/heic'));
+      await fixture.whenStable();
+      expect(el.textContent).toContain('1 HEIC photo cannot be shared yet.');
+      expect(el.textContent).not.toContain('its 1 photo');
+      button('Share a copy')!.click();
+      expect(media(notes.share.mock.calls[0]).get('a1')).toBe('heic');
+    });
+
+    it('offers Update when the photos change, never on its own', async () => {
+      const { el, notes, api, button, fixture } = await render(withPhoto({ shareId: SHARE }));
+      api.db.emit(KILN, photo('a1'));
+      // The copy has no photo: the one in the note is a change.
+      api.db.emit(`shares/${SHARE}`, { kind: 'note', title: 'Glaze', body: 'Two parts' });
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(false);
+      expect(el.querySelector('.shared')!.textContent).not.toContain('Shared with');
+      // The copy has it: nothing to update.
+      api.db.emit(`shares/${SHARE}`, {
+        kind: 'note',
+        title: 'Glaze',
+        body: '![kiln](f:1)\nTwo parts',
+        files: [{ attachmentId: 'a1', kind: 'image' }],
+      });
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(true);
+      // Taken out of the note: offered, and only pressing it sends it.
+      fixture.componentRef.setInput('note', {
+        ...glaze(),
+        body: 'Glaze\nTwo parts',
+        shareId: SHARE,
+      });
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(false);
+      expect(notes.updateShare).not.toHaveBeenCalled();
+      button('Update the shared copy')!.click();
+      expect(notes.updateShare).toHaveBeenCalledTimes(1);
+    });
+
+    it('never offers an Update that would drop a photo for want of its record', async () => {
+      const { api, notes, button, fixture } = await render(
+        withPhoto({ body: 'Glaze\n![kiln](attachment:a1)\n![pot](attachment:a2)', shareId: SHARE }),
+      );
+      // a1 is on the link; neither record is heard here yet.
+      api.db.emit(`shares/${SHARE}`, {
+        kind: 'note',
+        title: 'Glaze',
+        body: '![kiln](f:1)',
+        files: [{ attachmentId: 'a1', kind: 'image' }],
+      });
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(true);
+      button('Update the shared copy')!.click();
+      expect(notes.updateShare).not.toHaveBeenCalled();
+      // a2 heard as a photo: now it is a change, and a1 goes as it was.
+      api.db.emit('users/u1/attachments/a2', photo('a2'));
+      await fixture.whenStable();
+      expect(button('Update the shared copy')!.disabled).toBe(false);
+      button('Update the shared copy')!.click();
+      const sent = media(notes.updateShare.mock.calls[0]);
+      expect([sent.get('a1'), sent.get('a2')]).toEqual(['photo', 'photo']);
+    });
+  });
+
   it('copies the link, or says it when the clipboard refuses', async () => {
     const write = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -309,12 +439,20 @@ describe('ShareControls (2026-11-26)', () => {
 });
 
 describe('SharedLinks (Settings, 2026-11-26)', () => {
-  async function renderList(list: NoteRecord[]) {
+  async function renderList(
+    list: NoteRecord[],
+    { db = new FakeDb(), attachments = new FakeAttachments() } = {},
+  ) {
     const notes = new FakeNotes();
     notes.signIn(list);
     TestBed.configureTestingModule({
       imports: [SharedLinks],
-      providers: [provideRouter([]), { provide: NotesService, useValue: notes }],
+      providers: [
+        provideRouter([]),
+        { provide: NotesService, useValue: notes },
+        { provide: AttachmentsService, useValue: attachments },
+        ...provideFakeDb(db),
+      ],
     });
     const fixture = TestBed.createComponent(SharedLinks);
     await fixture.whenStable();
@@ -357,6 +495,159 @@ describe('SharedLinks (Settings, 2026-11-26)', () => {
     const { el } = await renderList([glaze()]);
     expect(el.textContent).toContain('Nothing is shared.');
   });
+
+  it('says how many photos each link shows, and which still upload from here (#374)', async () => {
+    const db = new FakeDb();
+    const attachments = new FakeAttachments();
+    attachments.waiting.set(new Set(['a2']));
+    const OTHER = 'ZZCdEfGhIjKlMnOpQrStUvWxYz012-_9';
+    db.put(`shares/${SHARE}`, {
+      kind: 'note',
+      title: 'Glaze',
+      body: '![kiln](f:1)',
+      files: [
+        { attachmentId: 'a1', kind: 'image' },
+        { attachmentId: 'a2', kind: 'image' },
+      ],
+    });
+    db.put(`shares/${OTHER}`, { kind: 'note', title: 'Kiln', body: 'Words' });
+    const { el } = await renderList(
+      [
+        { ...glaze(), shareId: SHARE },
+        { ...noteRecord('n2', 'Kiln'), shareId: OTHER },
+      ],
+      { db, attachments },
+    );
+    const [first, second] = [...el.querySelectorAll('li')];
+    expect(first.textContent).toContain('With 2 photos.');
+    expect(first.textContent).toContain(
+      '1 photo is still uploading from this device and appears on the link once it has.',
+    );
+    expect(second.textContent).not.toContain('photo');
+    expect(el.textContent).toContain('with their location data removed');
+  });
+
+  it('never reads a share whose first write is still on its way (#374)', async () => {
+    const db = new FakeDb();
+    const { notes, fixture } = await renderList([], { db });
+    notes.offline = true;
+    notes.notes.set([glaze()]);
+    notes.share('n1');
+    await fixture.whenStable();
+    expect(db.listeners().filter((l) => !l.stopped)).toEqual([]);
+    notes.sharesWaiting.set({});
+    await fixture.whenStable();
+    const id = notes.find('n1')!.shareId!;
+    expect(
+      db
+        .listeners()
+        .filter((l) => !l.stopped)
+        .map((l) => l.path),
+    ).toEqual([`shares/${id}`]);
+  });
+});
+
+describe('a copy’s photos (2026-12-02, #374)', () => {
+  it('shares each photo the server copies as file n, and counts what it leaves out', async () => {
+    const { shareCopyReport } = await import('./share-copy');
+    const body = [
+      'Glaze',
+      '![kiln](attachment:a1)',
+      '![raw](attachment:h1)',
+      '![pot](attachment:a2)',
+      '![kiln again](attachment:a1)',
+      '![scan](attachment:p1)',
+      '![old](attachment:g1)',
+      '![new](attachment:u1)',
+      'See [Kiln log.pdf](attachment:d1).',
+    ].join('\n');
+    const media = new Map<string, MediaFact>([
+      ['a1', 'photo'],
+      ['a2', 'photo'],
+      ['h1', 'heic'],
+      ['p1', 'other'],
+      ['g1', 'gone'],
+      ['d1', 'other'],
+    ]);
+    const report = shareCopyReport({ ...glaze(), body }, media)!;
+    expect(report.copy.files).toEqual([
+      { attachmentId: 'a1', kind: 'image' },
+      { attachmentId: 'a2', kind: 'image' },
+    ]);
+    expect(report.copy.body).toBe(
+      '![kiln](f:1)\n\n![pot](f:2)\n![kiln again](f:1)\n\n\n\nSee Kiln log.pdf.',
+    );
+    expect(JSON.stringify(report.copy)).not.toContain('attachment:');
+    expect(report.leftOut).toEqual({ heic: 1, overCap: 0, notPhoto: 2, unknown: 1, files: 1 });
+  });
+
+  it('shares at most SHARE_FILES_MAX photos, the first the body shows', async () => {
+    const { shareCopyReport } = await import('./share-copy');
+    const ids = Array.from({ length: 23 }, (_, i) => `a${i}`);
+    const body = ['Glaze', ...ids.map((id) => `![${id}](attachment:${id})`)].join('\n');
+    const media = new Map(ids.map((id) => [id, 'photo' as const]));
+    const report = shareCopyReport({ ...glaze(), body }, media)!;
+    expect(report.copy.files!.map((f) => f.attachmentId)).toEqual(ids.slice(0, 20));
+    expect(report.leftOut.overCap).toBe(3);
+  });
+
+  it('leaves out a photo not known here, and then writes no files field', async () => {
+    const { shareCopyOf } = await import('./share-copy');
+    const copy = shareCopyOf({ ...glaze(), body: 'Glaze\n![kiln](attachment:a1)' }, new Map());
+    expect(copy).toEqual({ kind: 'note', title: 'Glaze', body: '' });
+    expect(copy).not.toHaveProperty('files');
+  });
+
+  it('compares photos too: Update is offered when they change', async () => {
+    const { sameCopy } = await import('./share-copy');
+    const base = { kind: 'note' as const, title: 'Glaze', body: '![kiln](f:1)' };
+    const one = [{ attachmentId: 'a1', kind: 'image' as const }];
+    expect(sameCopy({ ...base, files: one }, { ...base, files: one })).toBe(true);
+    expect(sameCopy(base, base)).toBe(true);
+    expect(sameCopy(base, { ...base, files: [] })).toBe(true);
+    expect(sameCopy({ ...base, files: one }, base)).toBe(false);
+    expect(sameCopy(base, { ...base, files: one })).toBe(false);
+    expect(
+      sameCopy(
+        { ...base, files: one },
+        { ...base, files: [{ attachmentId: 'a2', kind: 'image' }] },
+      ),
+    ).toBe(false);
+  });
+
+  it('reads an attachment record as the copy step will: HEIC by its type, or its name', async () => {
+    const { mediaFact } = await import('./share-copy');
+    const image = (more: Record<string, unknown>) => ({ kind: 'image', name: 'x', ...more });
+    expect(mediaFact(image({ contentType: 'image/jpeg' }))).toBe('photo');
+    expect(mediaFact(image({ contentType: 'image/png' }))).toBe('photo');
+    expect(mediaFact(image({ contentType: 'image/webp' }))).toBe('photo');
+    expect(mediaFact(image({ contentType: 'image/gif' }))).toBe('photo');
+    expect(mediaFact(image({ contentType: 'image/heic' }))).toBe('heic');
+    expect(mediaFact(image({ contentType: 'image/heif' }))).toBe('heic');
+    expect(mediaFact(image({ contentType: 'image/svg+xml' }))).toBe('other');
+    expect(mediaFact(image({ name: 'IMG_1.HEIC' }))).toBe('heic');
+    expect(mediaFact(image({ name: 'kiln.jpg' }))).toBe('photo');
+    expect(mediaFact(image({ name: 'kiln' }))).toBe('other');
+    expect(mediaFact({ kind: 'pdf', contentType: 'application/pdf', name: 'a.pdf' })).toBe('other');
+    expect(mediaFact({ kind: 'link', url: 'https://x.test' })).toBe('other');
+    expect(mediaFact(undefined)).toBe('gone');
+  });
+
+  it('says what the link shows and leaves out in plain words', async () => {
+    const { mediaLines } = await import('./share-media');
+    expect(mediaLines(['a1'], new Set())).toEqual([]);
+    expect(mediaLines(['a1', 'a2', 'a3'], new Set(['a2', 'a3', 'zz']))).toEqual([
+      '2 photos are still uploading from this device and appear on the link once they have.',
+    ]);
+    expect(
+      mediaLines([], new Set(), { heic: 2, overCap: 1, notPhoto: 1, unknown: 0, files: 1 }),
+    ).toEqual([
+      '2 HEIC photos cannot be shared yet.',
+      'A copy holds at most 20 photos: 1 more is left out.',
+      '1 image is not a photo that can be shared, so it is left out.',
+      '1 file shows as its name only; files are not shared yet.',
+    ]);
+  });
 });
 
 describe('PublicPageRoute: /s/<id> is the Worker’s, never the app’s', () => {
@@ -396,7 +687,7 @@ describe('shareCopyOf', () => {
     expect(shareCopyOf({ ...glaze(), locked: true })).toBeUndefined();
   });
 
-  it('shares no photo or file yet, and names no attachment by its id (#374)', async () => {
+  it('with no say from the caller shares no photo or file, and names no attachment by its id (#374)', async () => {
     const { shareCopyOf } = await import('./share-copy');
     const body = 'Glaze\n![kiln](attachment:a1)\nSee [Kiln log.pdf](attachment:p1).';
     const copy = shareCopyOf({ ...glaze(), body });
