@@ -503,14 +503,34 @@ describe('a share’s photos (#374, step 3)', () => {
       list: vi.fn(async () => Promise.reject(new Error('x'))),
       stat: vi.fn(async () => Promise.reject(new Error('x'))),
     };
-    for (const path of [`/s/${ID}/f/1`, `/s/${ID}`]) {
-      const res = await answerShare('GET', path, reader({ [ID]: KILN }), OWNER, down);
-      expect(res).toEqual({
-        status: 503,
-        headers: { ...SHARE_HEADERS, 'retry-after': '60' },
-        body: UNAVAILABLE_PAGE,
-      });
+    const res = await answerShare('GET', `/s/${ID}/f/1`, reader({ [ID]: KILN }), OWNER, down);
+    expect(res).toEqual({
+      status: 503,
+      headers: { ...SHARE_HEADERS, 'retry-after': '60' },
+      body: UNAVAILABLE_PAGE,
+    });
+  });
+
+  it('draws the page with its photos as words when their copies cannot be listed (review of #382)', async () => {
+    const down: ShareCopies = {
+      list: vi.fn(async () => Promise.reject(new Error('x'))),
+      stat: vi.fn(async () => Promise.reject(new Error('x'))),
+    };
+    const res = await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, down);
+    expect(res.status).toBe(200);
+    expect(res.headers).toEqual(SHARE_HEADERS);
+    expect(res.photosUnread).toBe(true);
+    const html = res.body!;
+    expect(html).not.toContain('<img');
+    for (const caption of ['Before', 'The big jar', 'Lid', 'Glaze test', 'Kiln log']) {
+      expect(html).toContain(caption);
     }
+    // As a page whose photos are not copied yet, but for the flag.
+    const none = await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, store({}));
+    expect(none.body).toBe(html);
+    expect(none).not.toHaveProperty('photosUnread');
+    const head = await answerShare('HEAD', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, down);
+    expect(head).toEqual({ status: 200, headers: SHARE_HEADERS, body: null, photosUnread: true });
   });
 
   it('draws an <img> for exactly the photos it would serve, with their generation', async () => {

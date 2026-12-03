@@ -49,6 +49,7 @@ import { SETTINGS_API, type SettingsApi } from '../theme/theme-sync.service';
 import type { ProposalRecord } from '../claude/proposals.service';
 import type { NoteRecord, NotesService, PublicCopyWrite } from '../notes/notes.service';
 import type { Transcription } from '../attachments/attachments.service';
+import type { ShareMedia } from '../public-copy/share-copy';
 
 export function fakeFirebase(usingEmulators: boolean): FirebaseHandles {
   return {
@@ -160,13 +161,13 @@ export class FakeNotes {
     this.sharesWaiting.update((w) => ({ ...w, [shareId]: { ...w[shareId], failed: true } }));
   }
   shareRefusal = vi.fn((_id: string): string | undefined => undefined);
-  share = vi.fn((id: string) => {
+  share = vi.fn((id: string, _media?: ShareMedia) => {
     const shareId = `S${String(++this.n).padStart(31, '0')}`;
     this.notes.update((list) => list.map((n) => (n.id === id ? { ...n, shareId } : n)));
     this.waitFor(shareId, id, 'share');
     return shareId as string | undefined;
   });
-  updateShare = vi.fn((id: string) => {
+  updateShare = vi.fn((id: string, _media?: ShareMedia) => {
     const shareId = this.find(id)?.shareId;
     if (shareId) this.waitFor(shareId, id, 'update');
   });

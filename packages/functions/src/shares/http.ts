@@ -1,11 +1,11 @@
 import type { Bucket } from '@google-cloud/storage';
-import { NOT_FOUND_PAGE, SHARE_HEADERS } from '@mossgoblin/schema';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { copyPath } from './files';
 import { type CopyObject, type ShareAnswer, type ShareCopies, answerShare } from './page';
+import { respond } from './respond';
 
 /** A copy's object as page.ts reads it. */
 function copyObject(meta: {
@@ -68,9 +68,9 @@ function copyStream(bucket: Bucket, answer: ShareAnswer) {
  * photos at `/s/<id>/f/<n>`. No sign-in: the link is the key. Small
  * and short: a share's body is at most 200,000 characters, which
  * renders in well under a second, and a photo is a copy of at most
- * 2,400 px, streamed. At most ten instances, so a flood of requests
- * cannot scale its cost without bound (not measured; a page and its
- * photos are a handful of requests a view).
+ * 2,400 px, streamed. At most ten instances: that bounds the rate of
+ * work and spend, not the total (review of #382, 2026-12-03; DESIGN.md,
+ * Sharing a public copy, Part 2, step 3).
  */
 export const publicShare = onRequest(
   { memory: '256MiB', timeoutSeconds: 30, concurrency: 20, maxInstances: 10 },
@@ -88,25 +88,13 @@ export const publicShare = onRequest(
       shareCopies(bucket),
     );
     if (answer.status === 503) logger.warn('publicShare: could not read a share');
-    res.status(answer.status).set(answer.headers);
-    if (answer.copy && req.method === 'GET') {
-      const stream = copyStream(bucket, answer);
-      // Gone by the time it is read: the one 404, as any photo not
-      // there. Failing part way: cut off.
-      stream.on('error', (err) => {
-        logger.warn('publicShare: a photo could not be read', { err: String(err) });
-        if (res.headersSent) {
-          res.destroy();
-          return;
-        }
-        for (const name of Object.keys(answer.headers)) res.removeHeader(name);
-        res
-          .status(404)
-          .set({ ...SHARE_HEADERS })
-          .send(NOT_FOUND_PAGE);
-      });
-      stream.pipe(res);
-    } else if (answer.body === null) res.end();
-    else res.send(answer.body);
+    if (answer.photosUnread) logger.warn('publicShare: a page drawn without its photos');
+    respond(
+      req.method,
+      res,
+      answer,
+      () => copyStream(bucket, answer),
+      (message, detail) => logger.warn(message, detail),
+    );
   },
 );

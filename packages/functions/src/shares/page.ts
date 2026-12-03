@@ -215,6 +215,11 @@ export interface ShareAnswer {
    * generation of it, for http.ts to stream (on GET; HEAD sends none).
    */
   copy?: { shareId: string; name: string; generation: string; size: number };
+  /**
+   * The page was drawn with its photos left out because their copies
+   * could not be listed (2026-12-03, review of #382); for the log.
+   */
+  photosUnread?: true;
 }
 
 /**
@@ -271,12 +276,17 @@ export async function answerShare(
   }
 
   let photos: SharePhotos | undefined;
+  let photosUnread: true | undefined;
   if (copies && entries.some((e) => e?.kind === 'image')) {
     let listed: Map<string, CopyObject>;
     try {
       listed = await copies.list(id);
     } catch {
-      return unavailable;
+      // The text can still be read (review of #382, 2026-12-03): the
+      // photos are left out, each its caption as words, as a photo not
+      // copied yet is; the photo's own address answers the 503.
+      listed = new Map();
+      photosUnread = true;
     }
     const served = new Map<number, string>();
     entries.forEach((entry, i) => {
@@ -287,5 +297,10 @@ export async function answerShare(
     });
     photos = (n) => served.get(n);
   }
-  return { status: 200, headers, body: body(renderSharePage(found, photos)) };
+  return {
+    status: 200,
+    headers,
+    body: body(renderSharePage(found, photos)),
+    ...(photosUnread ? { photosUnread } : {}),
+  };
 }

@@ -17,7 +17,9 @@ import { STORAGE_EMULATOR } from '../src/stack';
 // with the link and no sign-in, a snapshot until Update the shared copy,
 // gone at Stop sharing, and a new link when shared again. The page is
 // the Worker's own code, served here by the e2e static server over
-// this stack's Firestore emulator (scripts/serve-static.mjs).
+// this stack's Firestore emulator (scripts/serve-static.mjs). Since
+// 2026-12-02 (#374) the photos a note shows go with it, re-encoded
+// without their location (the last journey here).
 
 const note = (page: Page) => page.getByRole('textbox', { name: 'New note' });
 
@@ -342,12 +344,13 @@ const JPEG = Buffer.from(
 
 // A shared photo (2026-12-02, #374, part 2 step 3): the page draws it
 // from `/s/<id>/f/<n>`, served by publicShare with the photo's own
-// headers, and Stop sharing takes it down with the page. The app does
-// not send photos with a share until step 4, so the copy step's work
-// is seeded here as the server would leave it: the share's `files` and
-// body, and the copy in Storage with its mark and its attachment. The
-// attachment it names has no record, so the copy step, woken by the
-// write, keeps the copy as it is.
+// headers, and Stop sharing takes it down with the page. The copy
+// step's work is seeded here as the server would leave it (the share's
+// `files` and body, and the copy in Storage with its mark and its
+// attachment), so serving is read alone, with a file the share names
+// but has no copy of; the journey below it is the whole flow from the
+// app (step 4). The attachment it names has no record, so the copy
+// step, woken by the write, keeps the copy as it is.
 test('a shared photo is shown on the page, served as a photo, and gone with the share', async ({
   page,
   browser,
@@ -453,4 +456,160 @@ test('a shared photo is shown on the page, served as a photo, and gone with the 
     .poll(() => adminObjectStatus(`shares/${shareId}/f/1`), { timeout: 30_000 })
     .toBe(404);
   await context.close();
+});
+
+/**
+ * `jpeg` with an EXIF block in front of its image data, as a phone
+ * writes one: a GPS IFD with a latitude, and a description holding
+ * `marker`, so the bytes of a copy can be searched for either.
+ */
+function withExif(jpeg: Buffer, marker: string): Buffer {
+  const text = Buffer.from(`${marker}\0`, 'latin1');
+  // Little-endian TIFF: IFD0 at 8 (2 entries), the GPS IFD at 38 (2
+  // entries), the latitude's three rationals at 68, the text at 92.
+  const tiff = Buffer.alloc(92 + text.length);
+  tiff.write('II', 0, 'latin1');
+  tiff.writeUInt16LE(42, 2);
+  tiff.writeUInt32LE(8, 4);
+  const entry = (at: number, tag: number, type: number, count: number, value: number) => {
+    tiff.writeUInt16LE(tag, at);
+    tiff.writeUInt16LE(type, at + 2);
+    tiff.writeUInt32LE(count, at + 4);
+    tiff.writeUInt32LE(value, at + 8);
+  };
+  tiff.writeUInt16LE(2, 8);
+  entry(10, 0x010e, 2, text.length, 92); // ImageDescription
+  entry(22, 0x8825, 4, 1, 38); // GPSInfo
+  tiff.writeUInt32LE(0, 34);
+  tiff.writeUInt16LE(2, 38);
+  entry(40, 0x0001, 2, 2, 0); // GPSLatitudeRef
+  tiff.write('N\0', 48, 'latin1');
+  entry(52, 0x0002, 5, 3, 68); // GPSLatitude
+  tiff.writeUInt32LE(0, 64);
+  [51, 1, 30, 1, 2644, 100].forEach((n, i) => tiff.writeUInt32LE(n, 68 + i * 4));
+  text.copy(tiff, 92);
+  const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const app1 = Buffer.alloc(4);
+  app1.writeUInt16BE(0xffe1, 0);
+  app1.writeUInt16BE(body.length + 2, 2);
+  return Buffer.concat([jpeg.subarray(0, 2), app1, body, jpeg.subarray(2)]);
+}
+
+// The whole of it from the app (2026-12-02, #374, part 2 step 4): Eric
+// puts a photo in a note and shares it; the copy step copies it, without
+// its location, and a stranger sees it on the page; the back of the note
+// and Settings say the link shows it. Taken out of the note, it stays on
+// the link until Update the shared copy, and then its address is the
+// 404. Nothing here is seeded: the photo goes up through the app and the
+// copy is the server's.
+test.describe('a shared photo, from the app', () => {
+  // A mouse context: the toolbar holds Insert image.
+  test.use({ isMobile: false, hasTouch: false, viewport: { width: 1200, height: 800 } });
+
+  test('a photo in a note is on its link without its location, until Update takes it off', async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    const marker = 'Kiln yard 51.5074 N';
+    const photoBytes = withExif(JPEG, marker);
+    expect(photoBytes.includes('Exif')).toBe(true);
+    await signInAs(page, OWNER);
+    await note(page).click();
+    await typeLines(page, ['Jar photos', 'Before the firing', '']);
+    await letItSave(page);
+    const chooser = page.waitForEvent('filechooser');
+    await page
+      .getByRole('toolbar', { name: 'Formatting' })
+      .getByRole('button', { name: 'Insert image' })
+      .click();
+    await (await chooser).setFiles({ name: 'jar.jpg', mimeType: 'image/jpeg', buffer: photoBytes });
+    await expect(page.getByRole('img', { name: 'jar' })).toBeVisible();
+    const waiting = page.getByRole('status').filter({ hasText: 'waiting to upload' });
+    await expect(waiting).toBeHidden({ timeout: 30_000 });
+    await letItSave(page);
+
+    // Before sharing, the back says plainly that the photo goes public.
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(
+      page.getByText('A public copy of the title, the text and its 1 photo'),
+    ).toBeVisible();
+    await expect(page.getByText('location data is removed from it')).toBeVisible();
+    await page.getByRole('button', { name: 'Share a copy' }).click();
+    const link = await sharedLink(page);
+    const shareId = link.split('/').pop()!;
+    await letItSave(page);
+    await expect(page.locator('app-share-controls .shared')).toContainText('Shared with 1 photo.');
+
+    // A stranger sees it once the copy step has made its copy.
+    const { context, stranger, refused } = await openAsStranger(browser, link);
+    await expect
+      .poll(
+        async () => {
+          await stranger.reload();
+          return stranger.locator('img').count();
+        },
+        { timeout: 60_000, intervals: [1_000, 2_000] },
+      )
+      .toBe(1);
+    const img = stranger.getByRole('img', { name: 'jar' });
+    await expect(img).toHaveAttribute('src', new RegExp(`^/s/${shareId}/f/1\\?v=\\d+$`));
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(8);
+    expect(refused).toEqual([]);
+    const photoUrl = new URL(`/s/${shareId}/f/1`, link).toString();
+    const photo = await context.request.get(photoUrl);
+    expect(photo.status()).toBe(200);
+    expect(photo.headers()['content-type']).toBe('image/jpeg');
+    const served = await photo.body();
+    // Re-encoded: no EXIF block, no location, nothing the phone wrote.
+    expect(served.subarray(0, 2).toString('hex')).toBe('ffd8');
+    expect(served.includes('Exif')).toBe(false);
+    expect(served.includes(marker)).toBe(false);
+    expect(served.includes('GPS')).toBe(false);
+
+    // Settings says so too.
+    await openSettings(page, 'Shared links');
+    const shared = page.getByRole('list', { name: 'Shared notes' });
+    await expect(shared).toContainText('With 1 photo.');
+    // The note's own address, from its row: it was typed at /, which
+    // opens wherever Eric left off.
+    const noteHref = (await shared.getByRole('link').first().getAttribute('href'))!;
+    expect(noteHref).toMatch(/^\/n\/\w+$/);
+
+    // Taken out of the note: still on the link, until Update.
+    await page.goto(noteHref);
+    // The note is on the page, its photo with it, before it is retyped:
+    // typed sooner, the keys landed in an editor the note then filled.
+    await expect(note(page)).toContainText('Before the firing');
+    await expect(page.getByRole('img', { name: 'jar' })).toBeVisible();
+    await note(page).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await typeLines(page, ['Jar photos', 'Before the firing']);
+    await expect(page.getByRole('img', { name: 'jar' })).toHaveCount(0);
+    await expect(note(page).locator('.cm-line')).toHaveCount(2);
+    await letItSave(page);
+    expect((await context.request.get(photoUrl)).status()).toBe(200);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    const update = page.getByRole('button', { name: 'Update the shared copy' });
+    await expect(update).toBeEnabled();
+    await update.click();
+    await expect(update).toBeDisabled();
+    await letItSave(page);
+    await expect(page.locator('app-share-controls .shared')).not.toContainText('with 1 photo');
+    await expect
+      .poll(async () => (await context.request.get(photoUrl)).status(), { timeout: 30_000 })
+      .toBe(404);
+    await stranger.reload();
+    await expect(stranger.locator('img')).toHaveCount(0);
+    await expect
+      .poll(() => adminObjectStatus(`shares/${shareId}/f/1`), { timeout: 30_000 })
+      .toBe(404);
+
+    // Stopped: the page and the photo's address are the one 404.
+    await page.getByRole('button', { name: 'Stop sharing' }).click();
+    await letItSave(page);
+    expect((await stranger.goto(link))!.status()).toBe(404);
+    expect((await context.request.get(photoUrl)).status()).toBe(404);
+    await context.close();
+  });
 });

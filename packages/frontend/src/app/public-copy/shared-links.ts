@@ -1,23 +1,28 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { AttachmentsService } from '../attachments/attachments.service';
+import { DB } from '../data/db';
 import { NotesService } from '../notes/notes.service';
-import { shareLink } from './share-controls';
+import { type SharedDoc, shareLink, watchShare } from './share-controls';
+import { mediaLines, photos, sharedPhotos } from './share-media';
 
 /**
  * Settings, Shared links (2026-11-26, Eric): every note shared now, with
  * its link and Stop sharing, so what is public can always be seen. Read
  * from the notes' own `shareId`, never by listing the shares, which no
- * one may do.
+ * one may do. Since 2026-12-02 (#374) each row also says how many
+ * photos its link shows, read from that share's own document, and how
+ * many of them are still uploading from this device.
  */
 @Component({
   selector: 'app-shared-links',
   imports: [RouterLink],
   template: `
     <p>
-      Each note here has a public copy of its title and text. Anyone with its link can read the
-      copy; it is not listed anywhere, and nothing leads from one to another. Stop sharing and the
-      link answers nothing.
+      Each note here has a public copy of its title and text, and of its photos when it shows any,
+      with their location data removed. Anyone with its link can read the copy; it is not listed
+      anywhere, and nothing leads from one to another. Stop sharing and the link answers nothing.
     </p>
     @if (notes.shared().length) {
       <ul class="shared" aria-label="Shared notes">
@@ -25,6 +30,9 @@ import { shareLink } from './share-controls';
           <li>
             <a class="title" [routerLink]="['/n', n.id]">{{ n.title || 'Untitled' }}</a>
             <span class="link">{{ link(n.shareId!) }}</span>
+            @if (photosSaid(n.shareId!); as said) {
+              <span class="photos">{{ said }}</span>
+            }
             @if (refusedStop(n.shareId!)) {
               <span class="refused" role="status"
                 >Stopping did not reach the server: this copy is still public.</span
@@ -84,6 +92,9 @@ import { shareLink } from './share-controls';
       font-size: 13px;
       overflow-wrap: anywhere;
     }
+    .photos {
+      font-size: 14px;
+    }
     .refused {
       font-size: 14px;
       font-weight: 600;
@@ -107,7 +118,51 @@ import { shareLink } from './share-controls';
 })
 export class SharedLinks {
   protected readonly notes = inject(NotesService);
+  private readonly db = inject(DB);
+  private readonly attachments = inject(AttachmentsService);
   private readonly origin = inject(DOCUMENT).defaultView?.location.origin ?? '';
+  /**
+   * The shares to watch: every shared note's, but one whose first write
+   * the server does not have yet, which the rules would refuse to read
+   * (as on the back of the note).
+   */
+  private readonly watched = computed(
+    () => {
+      const waiting = this.notes.sharesWaiting();
+      return this.notes
+        .shared()
+        .map((n) => n.shareId!)
+        .filter((id) => waiting[id]?.op !== 'share');
+    },
+    { equal: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) },
+  );
+  /** Their documents as this device has them. */
+  private readonly docs = signal<Record<string, SharedDoc>>({});
+
+  constructor() {
+    effect((onCleanup) => {
+      const ids = this.watched();
+      untracked(() => this.docs.set({}));
+      const stops = ids.map((id) =>
+        watchShare(this.db, id, (doc) => this.docs.update((all) => ({ ...all, [id]: doc }))),
+      );
+      onCleanup(() => stops.forEach((stop) => stop()));
+    });
+  }
+
+  /**
+   * What share `shareId`'s link shows of photos, from its document:
+   * "With 3 photos.", and how many are still uploading from this
+   * device. Empty when it shows none, or is not read yet.
+   */
+  protected photosSaid(shareId: string): string {
+    const doc = this.docs()[shareId];
+    const ids = doc && doc !== 'gone' ? sharedPhotos(doc.files) : [];
+    if (!ids.length) return '';
+    return [`With ${photos(ids.length)}.`, ...mediaLines(ids, this.attachments.waiting())].join(
+      ' ',
+    );
+  }
   /** The last note stopped here. */
   private readonly stopped = signal<{ noteId: string; title: string } | undefined>(undefined);
   /**

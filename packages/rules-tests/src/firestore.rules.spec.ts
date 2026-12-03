@@ -7,7 +7,7 @@ import {
 import firebase from 'firebase/compat/app';
 import 'firebase/compat/firestore';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 // Runs inside `npm run e2e`, against the e2e Firestore emulator, under its
 // own project id so it never touches journey data.
@@ -1398,6 +1398,53 @@ describe('shares: a public copy, its owner’s alone in the rules', () => {
     const updated = db.batch();
     updated.set(db.doc(path()), { ...full, updatedAt: now() }, { merge: true });
     await assertSucceeds(updated.commit());
+  });
+
+  it('takes the app’s Update batch over twenty files: the photos written, or all removed with the source (#374)', async () => {
+    // As note-shares.ts writes Update the shared copy (step 4): a merge
+    // of the copy's fields, removing by name a source and files the copy
+    // no longer has, on a share already holding twenty named files.
+    const db = owner();
+    const named = Array.from({ length: 20 }, (_, i) => ({
+      attachmentId: `${'A'.repeat(62)}${String(i).padStart(2, '0')}`,
+      kind: 'pdf',
+      name: `${'Kiln log '.repeat(22)}.pdf`,
+    }));
+    await seed(path(), share({ kind: 'recipe', source: 'https://x.test/r', files: named }));
+    const photos = Array.from({ length: 20 }, (_, i) => ({
+      attachmentId: `${'B'.repeat(62)}${String(i).padStart(2, '0')}`,
+      kind: 'image',
+    }));
+    const copy = { kind: 'recipe', title: 'Glaze recipe', body: '![jar](f:1)' };
+    const updated = db.batch();
+    updated.set(
+      db.doc(path()),
+      {
+        ...copy,
+        files: photos,
+        source: firebase.firestore.FieldValue.delete(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await assertSucceeds(updated.commit());
+    const cleared = db.batch();
+    cleared.set(
+      db.doc(path()),
+      {
+        ...copy,
+        body: 'No photos now',
+        source: firebase.firestore.FieldValue.delete(),
+        files: firebase.firestore.FieldValue.delete(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await assertSucceeds(cleared.commit());
+    const after = (await db.doc(path()).get()).data()!;
+    expect(after).not.toHaveProperty('files');
+    expect(after).not.toHaveProperty('source');
+    expect(after['owner']).toBe('owner');
   });
 
   it('only the owner gives a copy its files, or changes them (#374)', async () => {
