@@ -13,19 +13,35 @@
 // has no scripts at all; the body goes through html.ts. Nothing on it
 // names the owner, the note or any other share. Over a small interface,
 // so it runs in specs.
+//
+// Its photos (2026-12-02, #374, part 2 step 3): `/s/<id>/f/<n>` serves
+// the copy step's copy of file n (files.ts) when every check passes:
+// the share is shown here (as above), `files` read as the copy step
+// reads it (`shareFiles`) has a photo at n, and the object
+// `shares/<id>/f/<n>` is there, carries the copy step's mark, names
+// that same attachment (copies go by position, and between an Update
+// and its re-copy the object at n can be another photo), and is of a
+// type a photo is served as. The page draws an `<img>` for exactly the
+// photos that pass those checks (`servedCopy`, one listing a render),
+// and every way a photo's address can fail is the one 404, the page's
+// own bytes and headers.
 import { plainText } from '@mossgoblin/editor/grammar';
 import {
   NOT_FOUND_PAGE,
   SHARE_HEADERS,
+  type ShareFile,
   UNAVAILABLE_PAGE,
   escapeHtml,
   ingredients,
   isShareId,
   methodSteps,
   page,
+  shareFileOf,
   shareIdOf,
+  sharePhotoHeaders,
 } from '@mossgoblin/schema';
-import { safeHref, shareBodyHtml } from './html';
+import { COPY_METADATA, shareFiles } from './files';
+import { type SharePhotos, safeHref, shareBodyHtml } from './html';
 
 /** The copy the page shows: what the share's document holds that is shown. */
 export interface PublicShare {
@@ -33,6 +49,49 @@ export interface PublicShare {
   title: string;
   body: string;
   source?: string;
+  /** Its files as the copy step reads them, when it names any (step 3). */
+  files?: (ShareFile | undefined)[];
+}
+
+/** A copy in Storage, `shares/<id>/f/<n>`, as its object says. */
+export interface CopyObject {
+  /** The object's generation: the page's address for it carries it. */
+  generation: string;
+  contentType?: string;
+  size: number;
+  /** The object's custom metadata. */
+  metadata: Record<string, unknown>;
+}
+
+/** Reads a share's copies (http.ts has the real one, over the admin SDK). */
+export interface ShareCopies {
+  /** Every copy of share `id`, by its name after `f/`. */
+  list(id: string): Promise<Map<string, CopyObject>>;
+  /** Share `id`'s copy `name`, or undefined when it is not there. */
+  stat(id: string, name: string): Promise<CopyObject | undefined>;
+}
+
+/** A generation as Storage writes it: digits. */
+const GENERATION = /^[0-9]{1,24}$/;
+
+/**
+ * The type file n is served as, when `copy` is a copy the page may
+ * serve for `entry`, the share's file at n; else undefined. The one
+ * check, for the page's `<img>` and the photo's own address alike.
+ */
+export function servedCopy(
+  entry: ShareFile | undefined,
+  copy: CopyObject | undefined,
+): string | undefined {
+  // PDFs are step 5 (#374): until then a `pdf` entry is not served.
+  if (!entry || entry.kind !== 'image' || !copy) return undefined;
+  for (const [key, value] of Object.entries(COPY_METADATA)) {
+    if (copy.metadata[key] !== value) return undefined;
+  }
+  if (copy.metadata['attachmentId'] !== entry.attachmentId) return undefined;
+  if (!GENERATION.test(copy.generation)) return undefined;
+  if (!Number.isSafeInteger(copy.size) || copy.size < 0) return undefined;
+  return sharePhotoHeaders(copy.contentType) ? copy.contentType : undefined;
 }
 
 /** Reads a share's document, or undefined when it is not there. */
@@ -66,7 +125,14 @@ export async function loadShare(
   }
   const source = kind === 'recipe' && typeof doc['source'] === 'string' ? doc['source'] : '';
   const link = source && safeHref(source);
-  return { kind, title, body, ...(link && /^https?:/.test(link) ? { source: link } : {}) };
+  const files = shareFiles(doc['files']);
+  return {
+    kind,
+    title,
+    body,
+    ...(link && /^https?:/.test(link) ? { source: link } : {}),
+    ...(files.length ? { files } : {}),
+  };
 }
 
 /**
@@ -106,8 +172,11 @@ export function recipeJsonLd(share: PublicShare): Record<string, unknown> {
   };
 }
 
-/** The page for a share: its title, a recipe's source, its body. */
-export function renderSharePage(given: PublicShare): string {
+/**
+ * The page for a share: its title, a recipe's source, its body, and
+ * the photos `photos` gives an address for (none without it).
+ */
+export function renderSharePage(given: PublicShare, photos?: SharePhotos): string {
   // The source is checked here too, not only by loadShare: http and
   // https alone reach the link and the JSON-LD (review of #343).
   const { source: raw, ...rest } = given;
@@ -133,7 +202,7 @@ export function renderSharePage(given: PublicShare): string {
       `<p class="from">From <a href="${escapeHtml(share.source)}" ` +
       `rel="noopener noreferrer nofollow">${escapeHtml(host)}</a></p>\n`;
   }
-  return page(title, main + shareBodyHtml(share.body), head);
+  return page(title, main + shareBodyHtml(share.body, photos), head);
 }
 
 /** An answer to a request on `/s/`: status, headers and body (none for HEAD). */
@@ -141,31 +210,82 @@ export interface ShareAnswer {
   status: number;
   headers: Record<string, string>;
   body: string | null;
+  /**
+   * A photo's answer: the copy whose bytes are the body, that very
+   * generation of it, for http.ts to stream (on GET; HEAD sends none).
+   */
+  copy?: { shareId: string; name: string; generation: string; size: number };
 }
 
 /**
  * Answers `method` on `pathname`: GET or HEAD of `/s/<id>`, an optional
- * trailing slash, with the page, the one 404, or a 503 to try again.
+ * trailing slash, with the page, the one 404, or a 503 to try again;
+ * and of `/s/<id>/f/<n>`, a photo of it, with the copy or the same 404.
+ * Without `copies` no photo is drawn or served.
  */
 export async function answerShare(
   method: string,
   pathname: string,
   read: ShareReader,
   ownerUid: string | undefined,
+  copies?: ShareCopies,
 ): Promise<ShareAnswer> {
   const headers = { ...SHARE_HEADERS };
   if (method !== 'GET' && method !== 'HEAD') {
     return { status: 405, headers: { ...headers, allow: 'GET, HEAD' }, body: 'GET only' };
   }
   const body = (html: string) => (method === 'HEAD' ? null : html);
-  const found = await loadShare(shareIdOf(pathname) ?? '', read, ownerUid);
-  if (found === 'missing') return { status: 404, headers, body: body(NOT_FOUND_PAGE) };
-  if (found === 'unavailable') {
+  const notFound: ShareAnswer = { status: 404, headers, body: body(NOT_FOUND_PAGE) };
+  const unavailable: ShareAnswer = {
+    status: 503,
+    headers: { ...headers, 'retry-after': '60' },
+    body: body(UNAVAILABLE_PAGE),
+  };
+  const file = shareFileOf(pathname);
+  const id = file?.id ?? shareIdOf(pathname) ?? '';
+  const found = await loadShare(id, read, ownerUid);
+  if (found === 'missing') return notFound;
+  if (found === 'unavailable') return unavailable;
+  const entries = found.files ?? [];
+
+  if (file) {
+    const name = String(file.n);
+    const entry = entries[file.n - 1];
+    // Nothing else is read for a number the share does not name as a photo.
+    if (!copies || entry?.kind !== 'image') return notFound;
+    let copy: CopyObject | undefined;
+    try {
+      copy = await copies.stat(id, name);
+    } catch {
+      return unavailable;
+    }
+    const type = servedCopy(entry, copy);
+    const photo = sharePhotoHeaders(type);
+    if (!copy || !photo) return notFound;
     return {
-      status: 503,
-      headers: { ...headers, 'retry-after': '60' },
-      body: body(UNAVAILABLE_PAGE),
+      status: 200,
+      headers: { ...photo, 'content-length': String(copy.size) },
+      body: null,
+      copy: { shareId: id, name, generation: copy.generation, size: copy.size },
     };
   }
-  return { status: 200, headers, body: body(renderSharePage(found)) };
+
+  let photos: SharePhotos | undefined;
+  if (copies && entries.some((e) => e?.kind === 'image')) {
+    let listed: Map<string, CopyObject>;
+    try {
+      listed = await copies.list(id);
+    } catch {
+      return unavailable;
+    }
+    const served = new Map<number, string>();
+    entries.forEach((entry, i) => {
+      const copy = listed.get(String(i + 1));
+      if (copy && servedCopy(entry, copy)) {
+        served.set(i + 1, `/s/${id}/f/${i + 1}?v=${copy.generation}`);
+      }
+    });
+    photos = (n) => served.get(n);
+  }
+  return { status: 200, headers, body: body(renderSharePage(found, photos)) };
 }

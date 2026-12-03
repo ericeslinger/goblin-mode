@@ -1,8 +1,10 @@
 // The fixed parts of a shared note's public page, `/s/<shareId>`
 // (2026-11-26; DESIGN.md, Sharing a public copy): its stylesheet, its
-// security headers, its shell and its one 404. Shared by the function
-// that renders the page (packages/functions/src/shares) and the Worker,
-// which refuses a malformed id itself, with the same 404, before
+// security headers, its shell and its one 404, and since 2026-12-02
+// (#374, part 2, step 3) the address and headers of a shared photo,
+// `/s/<shareId>/f/<n>`. Shared by the function that renders the page
+// and serves the photos (packages/functions/src/shares) and the Worker,
+// which refuses a malformed path itself, with the same 404, before
 // forwarding, and puts these headers on whatever comes back. Nothing
 // imported: the Worker reads this file on its own.
 import { SHARE_PATH, isShareId } from './shares';
@@ -29,6 +31,26 @@ export function isSharePath(pathname: string): boolean {
 export function shareIdOf(pathname: string): string | undefined {
   const id = /^\/s\/([^/]*)\/?$/.exec(pathname)?.[1];
   return isShareId(id) ? id : undefined;
+}
+
+/**
+ * The most files a share names: `SHARE_FILES_MAX` in model.ts, which
+ * this file cannot import (a spec holds the two equal).
+ */
+export const SHARE_FILE_NUMBER_MAX = 20;
+
+/**
+ * Share `id`'s file `n` from a photo's path, `/s/<id>/f/<n>`, or
+ * undefined. Exactly that shape: no trailing slash, no other segment,
+ * n from 1 to SHARE_FILE_NUMBER_MAX written with no leading zero. The
+ * path is taken as it came (an encoded `%2F` or `%31` is no match), so
+ * nothing but a checked id and number reaches Storage.
+ */
+export function shareFileOf(pathname: string): { id: string; n: number } | undefined {
+  const m = /^\/s\/([A-Za-z0-9_-]{32})\/f\/([1-9][0-9]?)$/.exec(pathname);
+  if (!m || !isShareId(m[1])) return undefined;
+  const n = Number(m[2]);
+  return n <= SHARE_FILE_NUMBER_MAX ? { id: m[1], n } : undefined;
 }
 
 /** The page's one stylesheet: the app's default theme (Herbarium), light and dark. */
@@ -60,6 +82,7 @@ pre.plain { white-space: pre-wrap; font: inherit; overflow-x: visible; }
 hr { border: 0; border-top: 1px solid var(--rule); margin: 32px 0; }
 table { border-collapse: collapse; display: block; overflow-x: auto; }
 th, td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; }
+main img { max-width: 100%; height: auto; }
 footer { max-width: 40rem; margin: 48px auto 0; padding-top: 16px; border-top: 1px solid var(--rule);
   color: var(--quiet); font-size: 14px; }
 `.trim();
@@ -68,24 +91,69 @@ footer { max-width: 40rem; margin: 48px auto 0; padding-top: 16px; border-top: 1
  * SHARE_STYLE's CSP source, its SHA-256 in base64; a spec pins it to
  * the stylesheet, so a change to one without the other fails the gate.
  */
-export const SHARE_STYLE_HASH = "'sha256-lFDmzxdyM1PZKSxXAvEl4dhSqKXZVcuXB7qGNxfbTPA='";
+export const SHARE_STYLE_HASH = "'sha256-XS6elfBuZRiOQ+7Xwq941S1p8WJFKZmBQZ4BDxzsGfs='";
 
 /**
- * Headers for every answer on `/s/`: a policy that allows the one
- * stylesheet and nothing else (no script, no frame, no form, no base),
- * never indexed, no referrer sent on, and never cached, so Stop sharing
- * takes effect at the next load.
+ * Headers for every page on `/s/` and the one 404: a policy that allows
+ * the one stylesheet and the share's own photos, from this origin, and
+ * nothing else (no script, no frame, no form, no base, no `data:`
+ * image since 2026-12-02: nothing on the page used it), never indexed,
+ * no referrer sent on, and never cached, so Stop sharing takes effect
+ * at the next load.
  */
 export const SHARE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'content-type': 'text/html; charset=utf-8',
   'content-security-policy':
-    `default-src 'none'; style-src ${SHARE_STYLE_HASH}; img-src 'self' data:; ` +
+    `default-src 'none'; style-src ${SHARE_STYLE_HASH}; img-src 'self'; ` +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'x-robots-tag': 'noindex, nofollow',
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'cache-control': 'private, no-store',
 });
+
+/**
+ * The types a shared photo is served as (2026-12-02, #374): what the
+ * copy step writes, JPEG, WebP or GIF. A copy of any other type is not
+ * served. The type is the stored copy's, never the request's or a file
+ * name's.
+ */
+export const SHARE_PHOTO_TYPES: readonly string[] = Object.freeze([
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+/**
+ * Headers for a shared photo, `/s/<id>/f/<n>`, of `contentType`, or
+ * undefined when that is not a type a photo is served as. The bytes are
+ * never sniffed into anything else (`nosniff`), never run as a document
+ * (`sandbox`, nothing allowed), never loaded by another site
+ * (`same-origin`), never indexed, and no referrer sent on.
+ *
+ * Cached by the reader's own browser for an hour (`private`: no shared
+ * cache, no CDN and not the Worker may keep it). The page's address for
+ * it carries the copy's generation (`?v=`), so an Update that copies
+ * another photo is a new address; a browser that already holds one may
+ * show it again for up to that hour after Stop sharing, from its own
+ * cache only, and only if asked for that address directly: the page is
+ * never cached, so after Stop nothing leads to it.
+ */
+export function sharePhotoHeaders(contentType: unknown): Record<string, string> | undefined {
+  if (typeof contentType !== 'string' || !SHARE_PHOTO_TYPES.includes(contentType)) {
+    return undefined;
+  }
+  return {
+    'content-type': contentType,
+    'content-disposition': 'inline',
+    'content-security-policy': "default-src 'none'; sandbox",
+    'cross-origin-resource-policy': 'same-origin',
+    'x-content-type-options': 'nosniff',
+    'x-robots-tag': 'noindex, nofollow',
+    'referrer-policy': 'no-referrer',
+    'cache-control': 'private, max-age=3600',
+  };
+}
 
 /** A whole page: the shell around `main`, with `head` before the stylesheet. */
 export function page(title: string, main: string, head = ''): string {

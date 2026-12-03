@@ -1,8 +1,8 @@
 // The assistant's Habits tools (#324 step 3, 2026-11-21; DESIGN.md,
 // Habits): the pure parts, apart from Firestore. Reading a month log
 // leniently, finding a habit by id or name, and reading back as many
-// months as a streak or a noticed moment needs, up to a cap. The rules of what is due, a
-// period's state and the streak are the shared ones in
+// months as a streak or a noticed moment needs, up to a cap. The rules
+// of what is due, a period's state and the streak are the shared ones in
 // `packages/schema/src/habits.ts`; nothing here decides them again.
 import {
   HABIT_DAY_KEYS,

@@ -6171,7 +6171,10 @@ below, 2026-12-02).
   far enough, it reads further back for that habit alone, never before
   the month it began and to 24 months in all, counting those the
   streak read (`HABIT_STREAK_MONTHS`); past that, nothing is said, as
-  in the app. Off with Notice runs, and with the module (every tool
+  in the app. It reads back for a milestone, a run passed and a fresh
+  start only: a first-ever tick of a habit begun before the months
+  read (this month and the one before) gets no `noticed`, as it gets
+  no line in the app (review of #381). Off with Notice runs, and with the module (every tool
   refuses). The instructions say Claude may tell Eric the line once,
   in its words or its own, and never make one up.
   - *Said, and remembered, nowhere.* The server keeps no record of
@@ -7883,10 +7886,13 @@ with a fixed set of tags and attributes and every character of text
 escaped. Raw HTML is shown as text; a link's address must be absolute
 http, https or mailto, else the link is its words, with `rel="noopener
 noreferrer nofollow"`; an image is its alt text, a link to it on the
-web, since the page loads no images. Nesting past 40 levels is shown
+web, since the page loads no images but the share's own photos (Part
+2, step 3, below). Nesting past 40 levels is shown
 as text. Headers: `Content-Security-Policy: default-src 'none';
-style-src 'sha256-...'; img-src 'self' data:; base-uri 'none';
-form-action 'none'; frame-ancestors 'none'`, the style source being
+style-src 'sha256-...'; img-src 'self'; base-uri 'none';
+form-action 'none'; frame-ancestors 'none'` (`data:` images were
+allowed until 2026-12-02, when step 3 dropped them: nothing used
+them), the style source being
 the page's one stylesheet by its hash, not `'unsafe-inline'`;
 `X-Robots-Tag: noindex,
 nofollow`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options:
@@ -8009,7 +8015,11 @@ stack's functions emulator through the same route table, so the
 journey reads every page through the real `publicShare`; the Worker's
 own gate in front of it is covered by its specs. A first call starts
 the function's process, and the journeys stop idle ones every tenth
-account reset (`packages/e2e/src/fixtures.ts`).
+account reset (`packages/e2e/src/fixtures.ts`). Since 2026-12-02
+(step 3 of Part 2) a journey also seeds a share's `files` and a copy
+in the Storage emulator as admin, as the copy step would leave them
+(the app sends no photos until step 4), and reads the page, the photo
+and its headers as a stranger, then the 404 after Stop sharing.
 
 **Part 2: photos and files (Eric, 2026-12-02, #374; being built).**
 The sketch that stood here (2026-11-26) holds, with one change: the
@@ -8140,16 +8150,81 @@ until step 3, so no photo is copied or shown yet. In
   removes those of shares that are gone, the backstop for a
   `shareDeleted` that failed.
 
-*Still to come.* Step 3, `/s/<id>/f/<n>` in `publicShare` and the
-Worker, and the page drawing `<img>`. Two things it must keep (review
-of #380, 2026-12-02): a copy is by position, so between an Update and
-its re-copy the object at n can be another photo of the share; the
-page serves file n only when the object's `attachmentId` metadata is
-`files[n-1]`'s. And a copy whose original was deleted stays on the
-link until Update, as above. Step 4, the app: sharing sends
-`files`, and the back of the note and Settings say what goes, what
-waits on an upload and what was left out. Step 5, PDFs as downloads.
-Until step 4 no photo or file is shared.
+*Serving and the page (2026-12-02, step 3).* Built, and served for
+real, but nothing reaches it yet: the app writes no `files` until
+step 4, so no share has a copy and no page draws a photo. This is the
+step that makes a copy public, so every check is on the server, and
+every way it can fail is the page's one 404.
+
+- `/s/<id>/f/<n>` is a photo of the share, answered by `publicShare`
+  (`page.ts`, `http.ts`). The path is matched exactly
+  (`shareFileOf`, `packages/schema/src/share-shell.ts`): a share id,
+  `f`, and n from 1 to 20 with no leading zero, as it came, so an
+  encoded `%31` or `%2F`, a trailing slash, another segment or a
+  query reaches nothing; the query is ignored.
+- File n is served only when all of these hold: the share is one the
+  page shows (there, its `owner` is `OWNER_UID`, of a kind and shape
+  the page shows); `files`, read through `shareFiles` exactly as the
+  copy step reads it, has a photo (`kind: image`) at n (a `pdf` entry
+  is not served until step 5); the object `shares/<id>/f/<n>` is
+  there; it carries the copy step's mark (`mossgoblinShareCopy`); its
+  `attachmentId` metadata is `files[n-1]`'s, so a copy left from
+  before an Update, at the same place, is never served for the new
+  photo; and its stored type is JPEG, WebP or GIF. Anything else is
+  the one 404, the same bytes and headers as an id never shared; a
+  number the share does not name as a photo reads nothing from
+  Storage. A share or copy that cannot be read is the 503, as for the
+  page. The copy is streamed at the generation that was checked, so a
+  re-copy in between is never sent in its place; one gone by the time
+  it is read is the 404.
+- Headers (`sharePhotoHeaders`): the stored type, never the request's
+  or a file name's; `Content-Disposition: inline`;
+  `X-Content-Type-Options: nosniff`; `Content-Security-Policy:
+  default-src 'none'; sandbox`; `Cross-Origin-Resource-Policy:
+  same-origin`, so another site cannot embed it; `X-Robots-Tag:
+  noindex, nofollow`; `Referrer-Policy: no-referrer`; and
+  `Cache-Control: private, max-age=3600`. `private` keeps it out of
+  every shared cache: no CDN, proxy or the Worker keeps a copy, and
+  the Worker fetches the function with `cache: 'no-store'` besides.
+  A reader's own browser may keep it an hour. The page's address for
+  a photo carries the copy's generation (`?v=`), so after an Update
+  that copies another photo the page asks for a new address and never
+  shows the old one. After Stop sharing the page is the 404 at once
+  (it is never cached), so nothing leads to the photo; a browser that
+  held it could show it again from its own cache, for the rest of
+  that hour, only by asking for its address directly. GET and HEAD
+  only; a range is not forwarded, so a ranged request gets the whole
+  photo, a 200.
+- The page draws `<img src="/s/<id>/f/<n>?v=<generation>" alt="..."
+  loading="lazy">` for an image written exactly as the copy's grammar
+  writes it, `![caption](f:<n>)` (its source ends in `](f:<n>)`, so
+  an address that only reads as that once an entity or escape is
+  decoded, or with a title, is not one), and only for a file that
+  passes the same checks as its own address (`servedCopy`), from one
+  listing of the share's copies a render, made only when `files` names
+  a photo. Any other image is its caption as words, as before. No
+  width or height: the copy step does not record them, so the
+  stylesheet bounds a photo to the column (`max-width: 100%`). An
+  `f:<n>` link (a PDF's) is its words until step 5.
+- The Worker (`infra/worker/src/share-route.ts`) refuses a malformed
+  photo path with the one 404 itself, and forwards only the path
+  rebuilt from the checked id and n: no query, no cookie, no range. A
+  200 comes back with the function's body and only the photo headers
+  for the type the function named, which must be a photo type (else
+  the 503); none of the function's other headers, and never the
+  page's. A 404 is the page's one 404.
+- `publicShare` has at most ten instances (not measured), so a flood
+  of requests cannot scale its cost without bound.
+- Timing: a photo's address costs one Firestore read, plus one
+  Storage read once the share names a photo at n. Only someone who
+  has the link can see that difference, and the page tells them as
+  much.
+
+*Still to come.* Step 4, the app: sharing sends `files`, and the back
+of the note and Settings say what goes, what waits on an upload and
+what was left out. Step 5, PDFs as downloads. A copy whose original
+was deleted stays on the link until Update, as above. Until step 4 no
+photo or file is shared.
 
 ## Security
 

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { SHARE_FILES_MAX, Share, ShareFile, autoId } from './index';
 import {
+  SHARE_FILE_NUMBER_MAX,
+  SHARE_PHOTO_TYPES,
+  shareFileOf,
+  shareIdOf,
+  sharePhotoHeaders,
+} from './share-shell';
+import {
   SHARE_ID_LENGTH,
   SHARE_ID_PATTERN,
   isShareId,
@@ -150,5 +157,69 @@ describe('Share', () => {
     expect(ShareFile.safeParse({ ...photo, attachmentId: 'a'.repeat(65) }).success).toBe(false);
     expect(ShareFile.safeParse({ ...pdf, name: 'x'.repeat(201) }).success).toBe(false);
     expect(ShareFile.safeParse({ ...pdf, name: 'x'.repeat(200) }).success).toBe(true);
+  });
+});
+
+describe('a shared photo’s address and headers (#374, step 3)', () => {
+  const ID = 'AbCdEfGhIjKlMnOpQrStUvWxYz012-_9';
+
+  it('is /s/<id>/f/<n>, n from 1 to the files a share may name, and nothing like it', () => {
+    expect(SHARE_FILE_NUMBER_MAX).toBe(SHARE_FILES_MAX);
+    expect(shareFileOf(`/s/${ID}/f/1`)).toEqual({ id: ID, n: 1 });
+    expect(shareFileOf(`/s/${ID}/f/20`)).toEqual({ id: ID, n: 20 });
+    for (const bad of [
+      `/s/${ID}/f/0`,
+      `/s/${ID}/f/21`,
+      `/s/${ID}/f/99`,
+      `/s/${ID}/f/01`,
+      `/s/${ID}/f/1000000000000000000000`,
+      `/s/${ID}/f/1/`,
+      `/s/${ID}/f/1/..`,
+      `/s/${ID}/f/-1`,
+      `/s/${ID}/f/1.0`,
+      `/s/${ID}/f/%31`,
+      `/s/${ID}%2Ff%2F1`,
+      `/s/${ID}/f%2F1`,
+      `/s/${ID}//f/1`,
+      `/s//${ID}/f/1`,
+      `/s/${ID}/F/1`,
+      `/s/${ID}/f/`,
+      `/s/${ID}/f`,
+      `/s/${ID}x/f/1`,
+      `/s/${ID.slice(1)}/f/1`,
+      `/s/../f/1`,
+      `/s/${ID}/f/1?v=1`,
+      `/x/s/${ID}/f/1`,
+    ]) {
+      expect(shareFileOf(bad)).toBeUndefined();
+    }
+    // A photo's path is no page's.
+    expect(shareIdOf(`/s/${ID}/f/1`)).toBeUndefined();
+  });
+
+  it('serves only JPEG, WebP and GIF, with headers that keep the bytes a picture', () => {
+    expect(SHARE_PHOTO_TYPES).toEqual(['image/jpeg', 'image/webp', 'image/gif']);
+    expect(sharePhotoHeaders('image/webp')).toEqual({
+      'content-type': 'image/webp',
+      'content-disposition': 'inline',
+      'content-security-policy': "default-src 'none'; sandbox",
+      'cross-origin-resource-policy': 'same-origin',
+      'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'private, max-age=3600',
+    });
+    for (const type of [
+      'image/png',
+      'image/svg+xml',
+      'text/html',
+      'application/pdf',
+      'image/jpeg; charset=utf-8',
+      'IMAGE/JPEG',
+      '',
+      undefined,
+    ]) {
+      expect(sharePhotoHeaders(type)).toBeUndefined();
+    }
   });
 });

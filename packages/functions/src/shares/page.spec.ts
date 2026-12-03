@@ -1,13 +1,23 @@
 import { createHash } from 'node:crypto';
-import { NOT_FOUND_PAGE, SHARE_HEADERS, SHARE_STYLE, SHARE_STYLE_HASH } from '@mossgoblin/schema';
+import {
+  NOT_FOUND_PAGE,
+  SHARE_HEADERS,
+  SHARE_STYLE,
+  SHARE_STYLE_HASH,
+  UNAVAILABLE_PAGE,
+  sharePhotoHeaders,
+} from '@mossgoblin/schema';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  type CopyObject,
   type PublicShare,
+  type ShareCopies,
   answerShare,
   loadShare,
   recipeJsonLd,
   renderSharePage,
   scriptJson,
+  servedCopy,
 } from './page';
 
 const ID = 'AbCdEfGhIjKlMnOpQrStUvWxYz012-_9';
@@ -81,7 +91,7 @@ describe('answerShare', () => {
     expect(res.status).toBe(200);
     expect(res.headers).toEqual(SHARE_HEADERS);
     expect(res.headers['content-security-policy']).toBe(
-      `default-src 'none'; style-src ${SHARE_STYLE_HASH}; img-src 'self' data:; ` +
+      `default-src 'none'; style-src ${SHARE_STYLE_HASH}; img-src 'self'; ` +
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
     expect(res.headers['x-robots-tag']).toBe('noindex, nofollow');
@@ -229,5 +239,351 @@ describe('a recipe’s page', () => {
       expect(recipeJsonLd({ ...recipe, source: undefined })).not.toHaveProperty('isBasedOn');
       expect(html).not.toContain('isBasedOn');
     }
+  });
+});
+
+describe('a share’s photos (#374, step 3)', () => {
+  const GEN = '1764700000000001';
+  /** A copy as the copy step writes it: marked, naming its attachment. */
+  const copyOf = (attachmentId: string, more: Partial<CopyObject> = {}): CopyObject => ({
+    generation: GEN,
+    contentType: 'image/jpeg',
+    size: 2048,
+    ...more,
+    metadata: { mossgoblinShareCopy: 'true', attachmentId, ...more.metadata },
+  });
+  const FILES = [
+    { attachmentId: 'att1', kind: 'image' },
+    { attachmentId: 'att2', kind: 'image' },
+    { attachmentId: 'att3', kind: 'image' },
+    { attachmentId: 'pdf1', kind: 'pdf', name: 'Kiln log.pdf' },
+  ];
+  const KILN = doc({
+    kind: 'note',
+    title: 'Kiln',
+    body: 'Before\n\n![The big jar](f:1)\n\n![Lid](f:2)\n\n![Glaze test](f:3)\n\n[Kiln log](f:4)',
+    files: FILES,
+  });
+  /** Copies by `<share id>/<n>`, recording their reads. */
+  const store = (objects: Record<string, CopyObject>) => {
+    const copies = {
+      list: vi.fn(async (id: string) => {
+        const found = new Map<string, CopyObject>();
+        for (const [key, value] of Object.entries(objects)) {
+          if (key.startsWith(`${id}/`)) found.set(key.slice(id.length + 1), value);
+        }
+        return found;
+      }),
+      stat: vi.fn(async (id: string, name: string) => objects[`${id}/${name}`]),
+    };
+    return copies satisfies ShareCopies;
+  };
+  const ALL = {
+    [`${ID}/1`]: copyOf('att1'),
+    [`${ID}/2`]: copyOf('att2'),
+    [`${ID}/3`]: copyOf('att3'),
+    [`${ID}/4`]: copyOf('pdf1', { contentType: 'image/jpeg' }),
+  };
+
+  it('serves file n with the photo headers for its stored type, and no body of its own', async () => {
+    for (const type of ['image/jpeg', 'image/webp', 'image/gif']) {
+      const copies = store({ [`${ID}/2`]: copyOf('att2', { contentType: type }) });
+      for (const method of ['GET', 'HEAD']) {
+        const res = await answerShare(
+          method,
+          `/s/${ID}/f/2`,
+          reader({ [ID]: KILN }),
+          OWNER,
+          copies,
+        );
+        expect(res).toEqual({
+          status: 200,
+          headers: { ...sharePhotoHeaders(type), 'content-length': '2048' },
+          body: null,
+          copy: { shareId: ID, name: '2', generation: GEN, size: 2048 },
+        });
+      }
+    }
+    const res = await answerShare('GET', `/s/${ID}/f/1`, reader({ [ID]: KILN }), OWNER, store(ALL));
+    expect(res.headers).toMatchObject({
+      'content-type': 'image/jpeg',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
+      'cross-origin-resource-policy': 'same-origin',
+      'x-robots-tag': 'noindex, nofollow',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'private, max-age=3600',
+      'content-disposition': 'inline',
+    });
+    expect(res.headers).not.toHaveProperty('access-control-allow-origin');
+  });
+
+  it('answers every way a photo can fail with the one 404, byte for byte and header for header', async () => {
+    const stranger = { ...KILN, owner: 'someone-else' };
+    const odd = (files: unknown) => doc({ ...KILN, files });
+    const cases: [
+      string,
+      Record<string, Record<string, unknown>>,
+      Record<string, CopyObject>,
+      string,
+      string | undefined,
+    ][] = [
+      ['a share not there', {}, ALL, `/s/${ID}/f/1`, OWNER],
+      ['a stranger’s share, its copy there', { [ID]: stranger }, ALL, `/s/${ID}/f/1`, OWNER],
+      ['no owner set', { [ID]: KILN }, ALL, `/s/${ID}/f/1`, undefined],
+      [
+        'a share of a shape the page does not show',
+        { [ID]: { ...KILN, kind: 'concept' } },
+        ALL,
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'n past its files',
+        { [ID]: KILN },
+        { ...ALL, [`${ID}/5`]: copyOf('att1') },
+        `/s/${ID}/f/5`,
+        OWNER,
+      ],
+      ['n = 0', { [ID]: KILN }, ALL, `/s/${ID}/f/0`, OWNER],
+      ['n = 21', { [ID]: KILN }, ALL, `/s/${ID}/f/21`, OWNER],
+      ['a leading zero', { [ID]: KILN }, ALL, `/s/${ID}/f/01`, OWNER],
+      ['a huge n', { [ID]: KILN }, ALL, `/s/${ID}/f/${'9'.repeat(40)}`, OWNER],
+      ['a trailing slash', { [ID]: KILN }, ALL, `/s/${ID}/f/1/`, OWNER],
+      ['a dot segment', { [ID]: KILN }, ALL, `/s/${ID}/f/1/..`, OWNER],
+      ['an encoded n', { [ID]: KILN }, ALL, `/s/${ID}/f/%31`, OWNER],
+      ['an encoded slash', { [ID]: KILN }, ALL, `/s/${ID}/f%2F1`, OWNER],
+      ['a double slash', { [ID]: KILN }, ALL, `/s/${ID}//f/1`, OWNER],
+      ['a pdf entry, a copy there (step 5)', { [ID]: KILN }, ALL, `/s/${ID}/f/4`, OWNER],
+      ['no copy yet', { [ID]: KILN }, { [`${ID}/2`]: copyOf('att2') }, `/s/${ID}/f/1`, OWNER],
+      [
+        'a stale copy, of another attachment',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att2') },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a copy with no attachment named',
+        { [ID]: KILN },
+        { [`${ID}/1`]: { ...copyOf('att1'), metadata: { mossgoblinShareCopy: 'true' } } },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a copy with no mark',
+        { [ID]: KILN },
+        { [`${ID}/1`]: { ...copyOf('att1'), metadata: { attachmentId: 'att1' } } },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a copy marked otherwise',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { metadata: { mossgoblinShareCopy: 'false' } }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a PNG copy',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: 'image/png' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'an HTML copy',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: 'text/html' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'an SVG copy',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: 'image/svg+xml' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a copy with no type',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: undefined }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a type with a parameter',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: 'image/jpeg; x=y' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a generation that is not one',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { generation: '1"><x' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a size that is not one',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { size: NaN }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'an entry the schema refuses',
+        { [ID]: odd([{ attachmentId: 'a/b', kind: 'image' }]) },
+        { [`${ID}/1`]: copyOf('a/b') },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'an entry of another kind',
+        { [ID]: odd([{ attachmentId: 'att1', kind: 'video' }]) },
+        ALL,
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'files not a list',
+        { [ID]: odd({ 0: { attachmentId: 'att1', kind: 'image' } }) },
+        ALL,
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      ['no files', { [ID]: GLAZE }, ALL, `/s/${ID}/f/1`, OWNER],
+      [
+        'another share’s copy',
+        { [ID]: KILN, [OTHER]: KILN },
+        { [`${OTHER}/1`]: copyOf('att1') },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+    ];
+    for (const method of ['GET', 'HEAD']) {
+      const never = await answerShare(method, `/s/${'A'.repeat(32)}`, reader({}), OWNER, store({}));
+      expect(never).toEqual({
+        status: 404,
+        headers: SHARE_HEADERS,
+        body: method === 'GET' ? NOT_FOUND_PAGE : null,
+      });
+      for (const [name, docs, objects, path, owner] of cases) {
+        const res = await answerShare(method, path, reader(docs), owner, store(objects));
+        expect(res, `${method} ${name}`).toEqual(never);
+      }
+    }
+  });
+
+  it('reads Storage for a photo only once the share names one at n', async () => {
+    for (const path of [`/s/${ID}/f/4`, `/s/${ID}/f/5`, `/s/${OTHER}/f/1`]) {
+      const copies = store(ALL);
+      await answerShare('GET', path, reader({ [ID]: KILN }), OWNER, copies);
+      expect(copies.stat).not.toHaveBeenCalled();
+      expect(copies.list).not.toHaveBeenCalled();
+    }
+    // A malformed path reads nothing at all.
+    const read = reader({ [ID]: KILN });
+    const copies = store(ALL);
+    await answerShare('GET', `/s/${ID}/f/01`, read, OWNER, copies);
+    expect(read).not.toHaveBeenCalled();
+    expect(copies.stat).not.toHaveBeenCalled();
+  });
+
+  it('serves nothing without a reader of copies', async () => {
+    const res = await answerShare('GET', `/s/${ID}/f/1`, reader({ [ID]: KILN }), OWNER);
+    expect(res.status).toBe(404);
+    expect(res.body).toBe(NOT_FOUND_PAGE);
+  });
+
+  it('says to try again when a copy cannot be read', async () => {
+    const down: ShareCopies = {
+      list: vi.fn(async () => Promise.reject(new Error('x'))),
+      stat: vi.fn(async () => Promise.reject(new Error('x'))),
+    };
+    for (const path of [`/s/${ID}/f/1`, `/s/${ID}`]) {
+      const res = await answerShare('GET', path, reader({ [ID]: KILN }), OWNER, down);
+      expect(res).toEqual({
+        status: 503,
+        headers: { ...SHARE_HEADERS, 'retry-after': '60' },
+        body: UNAVAILABLE_PAGE,
+      });
+    }
+  });
+
+  it('draws an <img> for exactly the photos it would serve, with their generation', async () => {
+    const copies = store({
+      [`${ID}/1`]: copyOf('att1'),
+      [`${ID}/2`]: copyOf('att1'), // stale: another photo's copy
+      // 3: not copied yet
+      [`${ID}/4`]: copyOf('pdf1'),
+    });
+    const res = await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, copies);
+    expect(res.status).toBe(200);
+    expect(res.headers).toEqual(SHARE_HEADERS);
+    const html = res.body!;
+    expect(html.match(/<img /g)).toHaveLength(1);
+    expect(html).toContain(
+      `<p><img src="/s/${ID}/f/1?v=${GEN}" alt="The big jar" loading="lazy"></p>`,
+    );
+    expect(html).toContain('<p>Lid</p>');
+    expect(html).toContain('<p>Glaze test</p>');
+    // A PDF's link is its words until step 5.
+    expect(html).toContain('<p>Kiln log</p>');
+    expect(html).not.toMatch(/href="\//);
+    expect(html).not.toMatch(/<script/i);
+    // One listing a render; no copy read one by one.
+    expect(copies.list).toHaveBeenCalledTimes(1);
+    expect(copies.stat).not.toHaveBeenCalled();
+    // The attachment ids never reach the page.
+    for (const secret of ['att1', 'att2', 'att3', 'pdf1', 'Kiln log.pdf', OWNER]) {
+      expect(html).not.toContain(secret);
+    }
+  });
+
+  it('agrees with the photo’s own address on every copy', async () => {
+    const variants: Record<string, CopyObject> = {
+      [`${ID}/1`]: copyOf('att1'),
+      [`${ID}/2`]: copyOf('att9'),
+      [`${ID}/3`]: copyOf('att3', { contentType: 'image/png' }),
+      [`${ID}/4`]: copyOf('pdf1'),
+    };
+    const page = (
+      await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, store(variants))
+    ).body!;
+    for (const n of [1, 2, 3, 4]) {
+      const served = await answerShare(
+        'GET',
+        `/s/${ID}/f/${n}`,
+        reader({ [ID]: KILN }),
+        OWNER,
+        store(variants),
+      );
+      expect(page.includes(`/s/${ID}/f/${n}?v=`), `file ${n}`).toBe(served.status === 200);
+    }
+  });
+
+  it('draws no photo for a share whose files name none, and reads no copies for it', async () => {
+    const copies = store(ALL);
+    const res = await answerShare('GET', `/s/${ID}`, reader({ [ID]: GLAZE }), OWNER, copies);
+    expect(res.body).not.toContain('<img');
+    expect(copies.list).not.toHaveBeenCalled();
+    // An `f:` address in a body with no files is its words (a part 1 copy).
+    const old = doc({ kind: 'note', title: 'Old', body: '![typed by hand](f:1)' });
+    const page = await answerShare('GET', `/s/${ID}`, reader({ [ID]: old }), OWNER, store(ALL));
+    expect(page.body).toContain('<p>typed by hand</p>');
+    expect(page.body).not.toContain('<img');
+  });
+
+  it('reads files as the copy step does', async () => {
+    expect(await loadShare(ID, reader({ [ID]: KILN }), OWNER)).toMatchObject({ files: FILES });
+    const mixed = doc({ ...KILN, files: [{ attachmentId: 'a/b', kind: 'image' }, FILES[1]] });
+    expect(await loadShare(ID, reader({ [ID]: mixed }), OWNER)).toMatchObject({
+      files: [undefined, FILES[1]],
+    });
+    expect(servedCopy(undefined, copyOf('att1'))).toBeUndefined();
+    expect(servedCopy({ attachmentId: 'att1', kind: 'image' }, copyOf('att1'))).toBe('image/jpeg');
   });
 });

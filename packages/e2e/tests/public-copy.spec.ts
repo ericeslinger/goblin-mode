@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import type { Browser, Page } from '@playwright/test';
 import {
   FIRESTORE_EMULATOR,
@@ -9,6 +10,7 @@ import {
   typeLines,
 } from '../src/fixtures';
 import { OWNER } from '../src/personas';
+import { STORAGE_EMULATOR } from '../src/stack';
 
 // A note's public copy (2026-11-26, Eric; DESIGN.md, Sharing a public
 // copy): shared from the back of the note, read at /s/<id> by anyone
@@ -218,9 +220,15 @@ test('a shared recipe’s page carries schema.org Recipe JSON-LD', async ({ page
 });
 
 /** A document in this stack's emulator, by admin access (`Bearer owner`), as the server would. */
-async function admin(method: 'DELETE' | 'PATCH', path: string, fields?: object, mask?: string) {
+async function admin(
+  method: 'DELETE' | 'PATCH',
+  path: string,
+  fields?: object,
+  mask?: string | string[],
+) {
   const base = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents`;
-  const res = await fetch(`${base}/${path}${mask ? `?updateMask.fieldPaths=${mask}` : ''}`, {
+  const query = [mask ?? []].flat().map((f) => `updateMask.fieldPaths=${f}`);
+  const res = await fetch(`${base}/${path}${query.length ? `?${query.join('&')}` : ''}`, {
     method,
     headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
     ...(fields ? { body: JSON.stringify({ fields }) } : {}),
@@ -267,6 +275,182 @@ test('the server keeps a note and its copy in step', async ({ page, browser }) =
   );
   await expect
     .poll(async () => (await stranger.goto(again))!.status(), { timeout: 30_000 })
+    .toBe(404);
+  await context.close();
+});
+
+/** The default bucket of this stack's Storage emulator, as the functions see it. */
+const BUCKET = 'demo-mossgoblin.appspot.com';
+
+/**
+ * Writes object `name` to this stack's Storage emulator with its custom
+ * `metadata`, by admin access (`Bearer owner`), as a function would;
+ * answers its generation.
+ */
+async function adminUpload(
+  name: string,
+  bytes: Uint8Array,
+  contentType: string,
+  metadata: Record<string, string>,
+): Promise<string> {
+  const boundary = 'mossgoblin-e2e-boundary';
+  const body = new Uint8Array(
+    Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\ncontent-type: application/json; charset=utf-8\r\n\r\n` +
+          `${JSON.stringify({ name, contentType, metadata })}\r\n` +
+          `--${boundary}\r\ncontent-type: ${contentType}\r\n\r\n`,
+      ),
+      bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  );
+  const res = await fetch(
+    `http://${STORAGE_EMULATOR}/upload/storage/v1/b/${BUCKET}/o?uploadType=multipart`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer owner',
+        'content-type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    },
+  );
+  if (!res.ok) throw new Error(`upload ${name}: ${res.status} ${await res.text()}`);
+  return String(((await res.json()) as { generation?: unknown }).generation);
+}
+
+/** The status of a read of object `name`'s metadata, by admin access: 200 or 404. */
+async function adminObjectStatus(name: string): Promise<number> {
+  const res = await fetch(
+    `http://${STORAGE_EMULATOR}/storage/v1/b/${BUCKET}/o/${encodeURIComponent(name)}`,
+    { headers: { authorization: 'Bearer owner' } },
+  );
+  await res.arrayBuffer();
+  return res.status;
+}
+
+/** An 8 by 6 JPEG, as the copy step would write a photo. */
+const JPEG = Buffer.from(
+  '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0o' +
+    'MCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo' +
+    'KCgoKCgoKCj/wAARCAAGAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAA' +
+    'AAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCQ' +
+    'AAqM/9k=',
+  'base64',
+);
+
+// A shared photo (2026-12-02, #374, part 2 step 3): the page draws it
+// from `/s/<id>/f/<n>`, served by publicShare with the photo's own
+// headers, and Stop sharing takes it down with the page. The app does
+// not send photos with a share until step 4, so the copy step's work
+// is seeded here as the server would leave it: the share's `files` and
+// body, and the copy in Storage with its mark and its attachment. The
+// attachment it names has no record, so the copy step, woken by the
+// write, keeps the copy as it is.
+test('a shared photo is shown on the page, served as a photo, and gone with the share', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await signInAs(page, OWNER);
+  await note(page).click();
+  await typeLines(page, ['Jar photos', 'Before the firing']);
+  await letItSave(page);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Share a copy' }).click();
+  const link = await sharedLink(page);
+  await letItSave(page);
+  const shareId = link.split('/').pop()!;
+
+  const generation = await adminUpload(`shares/${shareId}/f/1`, JPEG, 'image/jpeg', {
+    attachmentId: 'seededPhotoOne',
+    sourceGeneration: '1',
+    mossgoblinShareCopy: 'true',
+  });
+  const file = (attachmentId: string) => ({
+    mapValue: {
+      fields: { attachmentId: { stringValue: attachmentId }, kind: { stringValue: 'image' } },
+    },
+  });
+  await admin(
+    'PATCH',
+    `shares/${shareId}`,
+    {
+      body: {
+        stringValue: 'Before the firing\n\n![The big jar](f:1)\n\n![The lid](f:2)',
+      },
+      // File 2 has no copy: its caption is words, and its address the 404.
+      files: { arrayValue: { values: [file('seededPhotoOne'), file('seededPhotoTwo')] } },
+    },
+    ['body', 'files'],
+  );
+
+  // A stranger sees the photo, loaded under the page's own policy.
+  const { context, stranger, res, refused } = await openAsStranger(browser, link);
+  expect(res.status()).toBe(200);
+  expect(res.headers()['content-security-policy']).toContain("img-src 'self';");
+  expect(res.headers()['content-security-policy']).not.toContain('data:');
+  const photoPath = `/s/${shareId}/f/1?v=${generation}`;
+  const img = stranger.getByRole('img', { name: 'The big jar' });
+  await expect(img).toHaveAttribute('src', photoPath);
+  await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(8);
+  await expect(stranger.locator('img')).toHaveCount(1);
+  await expect(stranger.locator('main')).toContainText('The lid');
+  await expect(stranger.locator('script')).toHaveCount(0);
+  expect(refused).toEqual([]);
+  const { violations } = await new AxeBuilder({ page: stranger })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(violations).toEqual([]);
+
+  // The photo's own answer: its bytes as a JPEG, kept a picture.
+  const photoUrl = new URL(photoPath, link).toString();
+  const photo = await context.request.get(photoUrl);
+  expect(photo.status()).toBe(200);
+  expect(photo.headers()).toMatchObject({
+    'content-type': 'image/jpeg',
+    'content-disposition': 'inline',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'; sandbox",
+    'cross-origin-resource-policy': 'same-origin',
+    'x-robots-tag': 'noindex, nofollow',
+    'referrer-policy': 'no-referrer',
+    'cache-control': 'private, max-age=3600',
+  });
+  expect(Buffer.compare(await photo.body(), JPEG)).toBe(0);
+  const head = await context.request.head(photoUrl);
+  expect(head.status()).toBe(200);
+  expect(head.headers()['content-type']).toBe('image/jpeg');
+
+  // Any other address near it is the one 404, as an id never shared.
+  const never = await context.request.get(new URL(`/s/${'A'.repeat(32)}`, link).toString());
+  expect(never.status()).toBe(404);
+  const notFound = await never.text();
+  for (const near of [
+    `/s/${shareId}/f/2`,
+    `/s/${shareId}/f/3`,
+    `/s/${shareId}/f/01`,
+    `/s/${shareId}/f/1/`,
+    `/s/${'A'.repeat(32)}/f/1`,
+  ]) {
+    const r = await context.request.get(new URL(near, link).toString());
+    expect(r.status(), near).toBe(404);
+    expect(await r.text()).toBe(notFound);
+  }
+
+  // Stopped: the photo's address is the 404 too, and its copy goes.
+  await openSettings(page, 'Shared links');
+  const list = page.getByRole('list', { name: 'Shared notes' });
+  const named = (await list.getByRole('listitem').getByRole('link').textContent())!.trim();
+  await list.getByRole('button', { name: `Stop sharing ${named}` }).click();
+  await expect(page.getByText('Nothing is shared.')).toBeVisible();
+  await letItSave(page);
+  const gone = await context.request.get(photoUrl);
+  expect(gone.status()).toBe(404);
+  expect(await gone.text()).toBe(notFound);
+  await expect
+    .poll(() => adminObjectStatus(`shares/${shareId}/f/1`), { timeout: 30_000 })
     .toBe(404);
   await context.close();
 });

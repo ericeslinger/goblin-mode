@@ -23,6 +23,17 @@ import {
 } from '@mossgoblin/schema';
 import { placeOf } from '../attachments/process';
 
+/**
+ * Object metadata that marks a copy this function wrote; the page
+ * serves no object without it (step 3).
+ */
+export const COPY_METADATA: Readonly<Record<string, string>> = Object.freeze({
+  mossgoblinShareCopy: 'true',
+});
+
+/** Where share `id`'s copy of file `name` (its n) is in Storage. */
+export const copyPath = (id: string, name: string) => `shares/${id}/f/${name}`;
+
 /** A copy's longest side, in pixels. */
 export const SHARE_PHOTO_SIZE = 2400;
 
@@ -288,8 +299,9 @@ const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif
  *
  * Only what says the file cannot be a copy (its bytes are no photo, or
  * the cleaner refuses them) is answered with undefined. A failure to
- * read Storage is thrown, so the run fails and is retried (review of
- * #380): a transient error is never taken for a file left out.
+ * read Storage is thrown, so the try fails and the sync is tried again
+ * (`retrying`, below): a transient error is never taken for a file
+ * left out.
  */
 async function copyOf(
   store: ShareFilesStore,
