@@ -384,6 +384,23 @@ function contextStores(
     return undefined;
   };
   const imports = new Map<string, { spec: string; name: string }>();
+  // No way round the import statement (2026-12-03, #349, the last
+  // carried guard item): keyed-store loaded by `require(...)` or a
+  // dynamic `import(...)` would hand the maker over under any name.
+  const loads = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loader =
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(callee) && callee.text === 'require');
+      const arg = node.arguments[0];
+      if (loader && !(arg && ts.isStringLiteralLike(arg) && !/keyed-store/.test(arg.text))) {
+        problems.push(`loads a module at run time: ${node.getText(sf)}`);
+      }
+    }
+    ts.forEachChild(node, loads);
+  };
+  loads(sf);
   // What the service exports (review of #372): no `export *`, and no
   // value export named keyedStore or taken from keyed-store.
   for (const st of sf.statements) {
@@ -1202,6 +1219,20 @@ describe('the sealing boundary', () => {
     for (const p of handedOn) {
       expect(contextStores(`${service}\n${p}\n`, read).problems, p).not.toEqual([]);
     }
+    // Since 2026-12-03 (#349): keyed-store loaded at run time, or a
+    // load whose module cannot be read off the page.
+    const loaded = [
+      `const k = require('./keyed-store');`,
+      `const k = await import('./keyed-store');`,
+      `void import('../notes/keyed-store').then((k) => k);`,
+      `const k = require(where);`,
+      `void import(\`./keyed-\${'store'}\`);`,
+    ];
+    for (const p of loaded) {
+      expect(contextStores(`${service}\n${p}\n`, read).problems, p).not.toEqual([]);
+    }
+    // Another module loaded lazily by its plain name is not its business.
+    expect(contextStores(`${service}\nvoid import('./note-record');\n`, read).problems).toEqual([]);
     // Its types may be handed on.
     const types = [
       `export type { KeyedStore } from './keyed-store';`,
