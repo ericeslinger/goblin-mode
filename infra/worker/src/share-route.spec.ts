@@ -2,6 +2,8 @@ import {
   NOT_FOUND_PAGE,
   SHARE_HEADERS,
   UNAVAILABLE_PAGE,
+  shareDownloadDisposition,
+  sharePdfHeaders,
   sharePhotoHeaders,
 } from '../../../packages/schema/src/share-shell';
 import { describe, expect, it, vi } from 'vitest';
@@ -168,7 +170,14 @@ describe('a shared photo, /s/<id>/f/<n> (#374, step 3)', () => {
   });
 
   it('refuses a 200 of any other type as unavailable, never passing it on', async () => {
-    for (const type of ['text/html', 'image/svg+xml', 'application/pdf', 'image/png', '']) {
+    for (const type of [
+      'text/html',
+      'image/svg+xml',
+      'application/pdf; x=y',
+      'APPLICATION/PDF',
+      'image/png',
+      '',
+    ]) {
       const res = await serveShare(
         get(PHOTO),
         fn(200, '<script>x</script>', { 'content-type': type }),
@@ -238,5 +247,78 @@ describe('a shared photo, /s/<id>/f/<n> (#374, step 3)', () => {
     const down = await serveShare(get(PHOTO), async () => Promise.reject(new Error('x')));
     expect(down.status).toBe(503);
     expect((await serveShare(get(PHOTO), undefined)).status).toBe(503);
+  });
+});
+
+describe('a shared PDF, /s/<id>/f/<n> (step 5, 2026-12-03)', () => {
+  const FILE = `/s/${ID}/f/3`;
+  const BYTES = '%PDF-1.7 bytes';
+  const pdf = (disposition?: string, more: Record<string, string> = {}) =>
+    fn(200, BYTES, {
+      'content-type': 'application/pdf',
+      ...(disposition === undefined ? {} : { 'content-disposition': disposition }),
+      ...more,
+    });
+
+  it('passes the body as a download with headers it built, the name read back from the function’s', async () => {
+    for (const name of ['Kiln log', 'Crème brûlée', '日本語', '100% "sure"; a\\b']) {
+      const sent = shareDownloadDisposition(name, 3);
+      const res = await serveShare(
+        get(FILE),
+        pdf(sent, {
+          'content-security-policy': 'default-src *',
+          'set-cookie': 'x=y',
+          'access-control-allow-origin': '*',
+          'x-powered-by': 'Express',
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(BYTES);
+      expect(Object.fromEntries(res.headers)).toEqual(sharePdfHeaders('application/pdf', name, 3));
+      expect(res.headers.get('content-disposition')).toBe(sent);
+    }
+  });
+
+  it('never passes a disposition it did not build: anything else is file-<n>.pdf', async () => {
+    const fallback = sharePdfHeaders('application/pdf', '', 3);
+    for (const disposition of [
+      undefined,
+      '',
+      'inline',
+      'inline; filename="x.pdf"',
+      'attachment; filename="x.html"',
+      `attachment; filename="x.pdf"; filename*=UTF-8''x.pdf; foo=bar`,
+      `attachment; filename="x.pdf"; filename*=UTF-8''%FF.pdf`,
+      `attachment; filename="a.pdf"; filename*=UTF-8''..%2F..%2Fx.pdf, inline`,
+    ]) {
+      const res = await serveShare(get(FILE), pdf(disposition));
+      expect(res.status, String(disposition)).toBe(200);
+      expect(Object.fromEntries(res.headers)).toEqual(fallback);
+    }
+    // A name the function should never have sent is made safe all the same.
+    const odd = `attachment; filename="a.pdf"; filename*=UTF-8''..%2F..%2Fx%0D%0Ay.pdf`;
+    const res = await serveShare(get(FILE), pdf(odd));
+    expect(res.headers.get('content-disposition')).toBe(
+      `attachment; filename="x y.pdf"; filename*=UTF-8''_.._x%20y.pdf`,
+    );
+  });
+
+  it('gives a photo no attachment, and a PDF no inline: the type decides, nothing else', async () => {
+    const photo = await serveShare(
+      get(FILE),
+      fn(200, 'jpeg', {
+        'content-type': 'image/jpeg',
+        'content-disposition': shareDownloadDisposition('x', 3),
+      }),
+    );
+    expect(photo.headers.get('content-disposition')).toBe('inline');
+    const head = await serveShare(
+      get(FILE, { method: 'HEAD' }),
+      pdf(shareDownloadDisposition('x', 3)),
+    );
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('content-disposition')).toMatch(/^attachment; /);
+    expect(head.headers.get('x-content-type-options')).toBe('nosniff');
   });
 });

@@ -65,15 +65,18 @@ function copyStream(bucket: Bucket, answer: ShareAnswer) {
 /**
  * A note's public page (2026-11-26; page.ts), proxied by the Worker at
  * `/s/*` on the app's domain, and since 2026-12-02 (#374, step 3) its
- * photos at `/s/<id>/f/<n>`. No sign-in: the link is the key. Small
- * and short: a share's body is at most 200,000 characters, which
- * renders in well under a second, and a photo is a copy of at most
- * 2,400 px, streamed. At most ten instances: that bounds the rate of
- * work and spend, not the total (review of #382, 2026-12-03; DESIGN.md,
- * Sharing a public copy, Part 2, step 3).
+ * photos at `/s/<id>/f/<n>`, and since 2026-12-03 (step 5) its PDFs.
+ * No sign-in: the link is the key. Small: a share's body is at most
+ * 200,000 characters, which renders in well under a second, a photo is
+ * a copy of at most 2,400 px and a PDF at most 10 MB, streamed. 120 s
+ * (2026-12-03, step 5; it was 30): the timeout covers the whole
+ * response, and 10 MB to a phone on a slow link can take more than a
+ * minute. At most ten instances: that bounds the rate of work and
+ * spend, not the total (review of #382, 2026-12-03; DESIGN.md, Sharing
+ * a public copy, Part 2, step 3).
  */
 export const publicShare = onRequest(
-  { memory: '256MiB', timeoutSeconds: 30, concurrency: 20, maxInstances: 10 },
+  { memory: '256MiB', timeoutSeconds: 120, concurrency: 20, maxInstances: 10 },
   async (req, res) => {
     const db = getFirestore();
     const bucket = getStorage().bucket();

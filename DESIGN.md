@@ -57,8 +57,8 @@ Everything lives under the owner's uid, so the rules are one line of
 ownership and the MCP server reads the same paths as the app. (Since
 2026-11-26, one collection lives outside it: `shares/`, a note's
 public copy, still its owner's alone in the rules, and public only as
-the page the `publicShare` function renders; Sharing a public copy,
-below.)
+the page the `publicShare` function renders and, since 2026-12-02, its
+photos and files; Sharing a public copy, below.)
 
 ```
 users/{uid}
@@ -7686,7 +7686,8 @@ saying how long it is and how long a copy may be. The note records
 `shareId`, a new optional field, so the app knows it is shared and
 Settings can list what is. Since 2026-12-02 (#374) a share may also
 hold `files`, the photos and PDFs its body names (Part 2, below);
-since step 4 of Part 2, the same day, the app writes its photos there.
+since step 4 of Part 2, the same day, the app writes its photos there,
+and since step 5 (2026-12-03) the PDFs its body links.
 
 *The id.* `newShareId` (`packages/schema/src/shares.ts`): 24 bytes of
 `crypto.getRandomValues`, 32 characters of base64url, 192 bits. Never
@@ -7707,9 +7708,10 @@ within the bounds; `update` and `delete` only by
 `resource.data.owner`, with `owner` and `noteId` unchanged. The copy
 is public only as the page `publicShare` renders from it with the
 admin SDK and, since 2026-12-02 (Part 2), as the cleaned copies of
-the photos it names, which `publicShare` serves at `/s/<id>/f/<n>`
-from Storage `shares/{shareId}/f/<n>`, a place no client may read or
-write. The raw document, with the owner's uid and the note id, is
+the photos it names and, since 2026-12-03 (step 5), the copies of the
+PDFs it links, as they are, which `publicShare` serves at
+`/s/<id>/f/<n>` from Storage `shares/{shareId}/f/<n>`, a place no
+client may read or write. The raw document, with the owner's uid and the note id, is
 readable by no one with the link. (Changed 2026-11-26, the same
 day: the first build let anyone `get` a share by id so the Worker
 could read it over Firestore's REST API; moving the page to a
@@ -7846,7 +7848,9 @@ could not do an item) is dropped; its findings under `✳ Mossgoblin,
 from the web:` stay as the note shows them, plain words already; an
 attached image (`attachment:`) is dropped until part 2 (since its
 step 4, 2026-12-02, a photo the server copies is `f:<n>` instead),
-and since 2026-12-02 (#374) an attached file's link is its words:
+and since 2026-12-02 (#374) an attached file's link is its words
+(since step 5, 2026-12-03, a PDF the server copies is `[words](f:<n>)`
+instead, a download on the page):
 before that a PDF's link kept its `attachment:<id>` in the copy,
 which the page showed only as words, so no image or link carries an
 attachment id into a share any more. (An id Eric typed out as text,
@@ -7861,7 +7865,8 @@ line break on the page, as the editor shows it.
 
 **The public page** is `/s/<shareId>`, rendered by the `publicShare`
 function (`packages/functions/src/shares`: `page.ts`, `html.ts`,
-`http.ts`; 256 MiB, 30 s, no sign-in) and forwarded to it by the
+`http.ts`; 256 MiB, 30 s (120 s since 2026-12-03, Part 2, PDFs), no
+sign-in) and forwarded to it by the
 Worker like the other function routes (`routes.json`; `/s` and `/s/*`
 are in `run_worker_first`). The Worker does the cheap part itself
 (`infra/worker/src/share-route.ts`): anything but GET or HEAD is a
@@ -7942,7 +7947,8 @@ times 10 s, `[a](b` 40,000 times 9.8 s, `![a](` 30,000 times 5.4 s;
 and, under the first guard (a cap per line and per block), 16 nested
 ordered list markers on each of 8,000 lines 32.8 s, the unordered
 twin over 100 s, 25,000 reference definitions 2.3 s, 20,000 reference
-uses 1.6 s. Past the function's 30 s, a 503.
+uses 1.6 s. Past the function's 30 s (120 s since 2026-12-03), a
+503.
 
 The renderer (`html.ts`, second review of #343) now bounds the work
 before the parser sees it, cheaply:
@@ -8002,7 +8008,9 @@ link, Copy link, Update the shared copy and Stop sharing. Settings,
 Shared links, lists every shared note with its link and Stop
 sharing, so what is public can always be seen; its row says how many.
 (Since 2026-12-02, step 4 of Part 2: what goes, and "Shared with 2
-photos", say so when the note shows photos; Part 2, The app.)
+photos", say so when the note shows photos; Part 2, The app. Since
+2026-12-03, step 5, its PDFs too: "Shared with 2 photos and 1 file";
+Part 2, PDFs.)
 
 **The assistant.** No MCP tool makes, updates or stops a share, and
 none returns a share link: publishing is Eric's act in the app
@@ -8029,7 +8037,7 @@ in the Storage emulator as admin, as the copy step would leave them
 and its headers as a stranger, then the 404 after Stop sharing.
 
 **Part 2: photos and files (Eric, 2026-12-02, #374; on since step 4,
-the same day; PDFs to come).**
+the same day; PDFs since step 5, 2026-12-03, which completes it).**
 The sketch that stood here (2026-11-26) holds, with one change: the
 copies in Storage are not owner-only but no client's at all. A share
 carries the photos and PDFs its body names as copies of their own,
@@ -8075,8 +8083,9 @@ So each file gets only the checks that fit, written by hand: its keys,
 its attachment id a string of 1 to 64, and its kind;
 `packages/schema/src/rules/share-rules.spec.ts` holds them to
 `ShareFile`. A PDF's `name` is not checked in the rules; the server
-is to read each file through `ShareFile` before it copies or serves
-one. A rules test writes twenty named files in the app's batch, so a
+reads each file through `ShareFile` before it copies or serves one,
+and since step 5 makes the name safe before it goes in a header
+(`shareDownloadName`, PDFs, below). A rules test writes twenty named files in the app's batch, so a
 field that tips the count over fails there. Storage has no rule for
 `shares/`: the catch-all denies it to every client, the owner
 included, and a storage rules test proves it.
@@ -8106,9 +8115,10 @@ served a copy until step 3, so no photo was copied or shown. In
   library cannot re-encode) is left out without failing.
 - It acts only for a share whose `owner` is `OWNER_UID`, and copies
   only from that owner's own attachments: the record at
-  `users/{owner}/attachments/{attachmentId}`, of kind `image`, whose
-  `path` is a file in that attachment's own folder. Anything else is
-  not copied, and a copy made of it before goes.
+  `users/{owner}/attachments/{attachmentId}`, of kind `image` (or,
+  for a `pdf` entry since step 5, of kind `pdf`), whose `path` is a
+  file in that attachment's own folder. Anything else is not copied,
+  and a copy made of it before goes.
 - `files` is read as the rules cannot: each entry through `ShareFile`
   on its own, and an attachment id must be one path segment. A refused
   entry is that file left out; the rest keep their numbers, which are
@@ -8118,7 +8128,7 @@ served a copy until step 3, so no photo was copied or shown. In
   copy has no EXIF, XMP, IPTC or ICC profile: no location. JPEG, or
   WebP for a photo with transparency; a CMYK JPEG becomes sRGB. HEIC
   is left out, as is anything whose bytes are not a photo. A `pdf`
-  entry is left out until step 5.
+  entry was left out until step 5 (PDFs, below).
 - A GIF is re-encoded too (review of #380, 2026-12-02; the first build
   copied it byte for byte, and a GIF's XMP block can hold a location):
   every frame kept, each at most 2,400 px, no XMP or comment block.
@@ -8174,7 +8184,8 @@ every way it can fail is the page's one 404.
   page shows (there, its `owner` is `OWNER_UID`, of a kind and shape
   the page shows); `files`, read through `shareFiles` exactly as the
   copy step reads it, has a photo (`kind: image`) at n (a `pdf` entry
-  is not served until step 5); the object `shares/<id>/f/<n>` is
+  was not served until step 5, PDFs, below); the object
+  `shares/<id>/f/<n>` is
   there; it carries the copy step's mark (`mossgoblinShareCopy`); its
   `attachmentId` metadata is `files[n-1]`'s, so a copy left from
   before an Update, at the same place, is never served for the new
@@ -8224,7 +8235,7 @@ every way it can fail is the page's one 404.
   the photo's own address still answers the 503. No
   width or height: the copy step does not record them, so the
   stylesheet bounds a photo to the column (`max-width: 100%`). An
-  `f:<n>` link (a PDF's) is its words until step 5.
+  `f:<n>` link (a PDF's) was its words until step 5 (PDFs, below).
 - The Worker (`infra/worker/src/share-route.ts`) refuses a malformed
   photo path with the one 404 itself, and forwards only the path
   rebuilt from the checked id and n: no query, no cookie, no range. A
@@ -8266,16 +8277,17 @@ public on the link once the copy step has copied them.
   counts what is left out and why: HEIC, past the cap, an image that
   is not such a photo or whose record is gone, a photo whose record
   this device has not heard, and a file linked by its words (a PDF
-  stays its words until step 5). A photo named only by a link is not
-  shared: it would be copied and never shown.
+  stayed its words until step 5, PDFs, below). A photo named only by
+  a link is not shared: it would be copied and never shown.
 - The facts come from the attachments' records, watched read only
   through `DB` by the back of the note (`public-copy/share-media.ts`),
   never waited on: a record not in the cache is not known until the
   server answers, and an unknown photo is left out, saying so, never
   taken for one. A photo the copy already shares counts as a photo
-  while its record is unheard, and Update is not offered while any
-  photo the note shows is unknown, so an Update never drops a photo
-  for want of a record.
+  while its record is unheard. Until 2026-12-03 Update was not
+  offered while any photo the note shows was unknown; that held back
+  the removal of another photo too (review of #383), and step 5
+  narrowed it (PDFs, below, The Update rule).
 - Writes: Share puts `files` in the new document when there are any;
   Update the shared copy writes them, and, being a merge, removes
   `files` by name when the copy has none now, or a photo taken out of
@@ -8312,7 +8324,158 @@ public on the link once the copy step has copied them.
   the 404 and its copy goes; Stop makes the page the 404. Step 3's
   seeded journey stays, for serving alone.
 
-*Still to come.* Step 5, PDFs as downloads. A copy whose original was
+*PDFs (2026-12-03, step 5).* The step that completes Part 2: from
+it, sharing a note shares the PDFs its body links, as they are, and
+each is a download on the link once the copy step has copied it.
+
+- What is named (`share-copy.ts`). `shareable` says yes to an
+  attachment the body links, `[words](attachment:<id>)`, whose record
+  is a PDF: kind `pdf` (what Attach PDF writes, and what a saved link
+  becomes when its page turns out to be a PDF) and a `contentType` of
+  `application/pdf` (a record with no type, by its name's `.pdf`),
+  and whose record's `size` is at most `SHARE_FILE_PDF_MAX_BYTES`. It
+  becomes `{ attachmentId, kind: 'pdf', name }` in `files`, `name`
+  the link's words trimmed and cut to 200 (`SHARE_FILE_NAME_MAX`)
+  without halving a character, so the server's `ShareFile` never
+  refuses it. Photos and PDFs share the twenty, in the order the body
+  names them. A PDF shown as an image, or a photo named by a link, is
+  not shared. The name is part of the copy: renaming the link offers
+  Update.
+- What is said. Before the first share: "A public copy of the title,
+  the text and its 2 photos and 1 file ... Anyone with the link can
+  download the file. A PDF is shared as it is: unlike a photo,
+  nothing inside it is removed, so its author's name, any other
+  details saved in it and any hidden layers go with it." After:
+  "Shared with 2 photos and 1 file." and that the link holds them
+  "as it is". Left out, in the status region: "1 file is over 10 MB
+  and is not shared"; "1 file is not known on this device yet, so it
+  shows as its name only"; "1 linked file is not a PDF that can be
+  shared, so it shows as its name only"; "A copy holds at most 20
+  photos and files: 2 more are left out"; and a file still uploading
+  as a photo is. Settings, Shared links, says "With 2 photos and 1
+  file." and, above the list, that PDFs go as they are, with nothing
+  inside them removed.
+- The copy step (`files.ts`). A `pdf` entry is copied only from a
+  record of kind `pdf` (an `image` entry only from kind `image`),
+  whose `path` is in the attachment's own folder of the owner's, as
+  for photos; an object over `SHARE_FILE_PDF_MAX_BYTES` is refused
+  (left out, and a copy of it made before goes); its first bytes and
+  its whole bytes must sniff as a PDF (`%PDF-`). It is copied byte
+  for byte, stored as `application/pdf` with the copy step's mark and
+  its `attachmentId` and `sourceGeneration`, and counted against
+  `SHARE_BYTES_MAX` with the photos, earlier files first. A copy at n
+  is kept only when its stored type is one the entry's kind is served
+  as, so a photo's copy is never kept for a PDF or the reverse.
+  Memory: the file is read whole, at most 10 MB, in the trigger's
+  1 GiB; `attachmentUploaded` (512 MiB) now also copies a PDF that
+  lands after its share was written, once its text is read (an
+  outcome of `texted` copies too; it did not before); not measured,
+  and 10 MB is small beside what the text extraction already reads.
+- Serving (`page.ts`). `publicShare`'s timeout is 120 s (it was 30):
+  it covers the whole response, and 10 MB to a phone on a slow link
+  can take more than a minute; a page still renders in about two
+  seconds at worst, so only a slow download uses it. The same address
+  and the same checks (`servedCopy`), now by the entry's kind: a
+  `pdf` entry is served only from a copy stored as `application/pdf`
+  of at most the cap, an `image` entry only from a photo's type;
+  never the other's. Any other way is the one 404. Headers (`sharePdfHeaders`,
+  `packages/schema/src/share-shell.ts`): a photo's, but
+  `Content-Type: application/pdf` and `Content-Disposition:
+  attachment; filename="<plain>"; filename*=UTF-8''<encoded>`, always
+  `attachment`, so a PDF is saved and never shown on the app's origin,
+  where a script inside it could run (its response's own policy is
+  `sandbox` besides).
+- The download name (`shareDownloadName`, one pure function in
+  `share-shell.ts`, specced in `packages/schema/src/shares.spec.ts`).
+  From the entry's `name`, which the rules do not check and Eric's
+  words can make anything: half a surrogate pair is dropped; the rest
+  made NFC; control characters (C0, C1, CR and LF), the soft hyphen,
+  the line and paragraph separators, the marks that turn text right
+  to left (`menu<U+202E>fdp.exe`) and zero-width marks become spaces;
+  `/ \ : * ? " < > |` become `_`; runs of space one space; dots and
+  spaces trimmed from both ends, so no hidden or `..` name; one
+  `.pdf` at the end taken off and put back, so never doubled; cut to
+  100 characters, never inside one; nothing left is `file-<n>.pdf`.
+  The plain name for `filename="..."` is that name with accents
+  taken off and every run of anything but letters, digits, space and
+  `._()+,-` made `_` (no quote, backslash or semicolon can be in
+  it), or `file-<n>.pdf` when no letter or digit is left; the UTF-8
+  one goes in `filename*` with every byte but RFC 5987's attr-chars
+  as `%XX`. So the header holds only those characters whatever the
+  name holds; the spec runs 32 hostile names (CR and LF with a
+  header after them, quotes and `filename*=` inside, `..\..`, `%0D%0A`
+  as text, NUL, DEL, NEL, the right-to-left mark, lone surrogates, 200
+  characters, 150 emoji) and 300 generated ones, and checks every
+  header against one strict pattern, that `Headers` takes it as it
+  is, and that the function run on its own result gives the same.
+- The Worker (`share-route.ts`) passes nothing it did not build. A
+  200 of type `application/pdf` gets `sharePdfHeaders` built in the
+  Worker: it reads the UTF-8 name back from the function's
+  `Content-Disposition` only when that is exactly the shape the
+  shared module writes (`shareDownloadNameOf`), and builds the header
+  again from the name with the same function, which makes any text
+  safe; anything else gets `file-<n>.pdf`. Chosen over trusting the
+  function's header, or a header of the name's own: the disposition
+  sent is always the Worker's, `attachment`, and only for a PDF. A
+  photo's type still gets `inline`, whatever the function said.
+- The page (`html.ts`). A link written exactly as the copy's grammar
+  writes it, `[words](f:<n>)`, whose file the page would serve as a
+  PDF, is `<a href="/s/<id>/f/<n>?v=<generation>" download
+  rel="nofollow noopener">words</a>`, its words escaped as ever ("PDF"
+  when it has none); any other is its words, as before. A share that
+  names only PDFs lists its copies too. No script is needed, and the
+  page's policy does not stop it: a download is a navigation, which
+  `default-src 'none'` does not govern, and the address is the
+  page's own origin.
+- The Update rule (review of #383, 2026-12-03). An Update is held back
+  only when it could drop a file for want of its record: while an
+  attachment the note names is not known on this device (its record
+  not heard) and the share's document has not been read from the
+  server (not yet read, or read only from this device's cache, which
+  can be behind an Update made on another device). Then this device
+  cannot tell whether that attachment is on the link, and the back
+  says "Update waits until this device has heard from the server, so
+  nothing on the link is dropped by mistake." Once the server's copy
+  is read, a photo or PDF on it counts as what it is while its record
+  is unheard (`withShared`), so it goes as it was, and an unknown
+  attachment is not on the link: leaving it out drops nothing, so it
+  holds nothing back, the removal of another file included. The one
+  wait left is a device that has not heard the server, which could
+  not send the Update yet either.
+- Ids (review of #383). An attachment id taken from a body must be
+  one path segment of the auto id alphabet (`isShareAttachmentId`,
+  `packages/schema/src/model.ts`, the one pattern the copy step uses
+  too): `attachment:a/b`, typed by hand, made the record's listener
+  throw and held Update back for that note for good. Such an address
+  is never listened to or shared; it counts as an image that is not a
+  photo, or a link that is not a PDF, and is its words on the page.
+- What could make a PDF public unmeant, and what closes each: only
+  Share and Update write `files`, and only from the note's own body;
+  a record must say PDF and the copy step sniffs the bytes itself, so
+  a mislabelled record cannot publish anything else; only the owner's
+  record in its own folder is read, so no other account's file or
+  other attachment; nothing over 10 MB; a PDF removed from the note
+  stays until Update, as text does, and Update removes it (the
+  journey proves the 404); a PDF still uploading when shared is
+  copied when it lands, as a photo is; Stop and Trash delete the
+  copies; a browser may keep a downloaded PDF, as any download, and
+  a cached response for up to an hour (`private, max-age=3600`). Its
+  contents are not cleaned: the app says so before every first share
+  that holds one.
+- The journey (`public-copy.spec.ts`) builds a small PDF with an
+  author line, attaches it through Attach PDF as "Glaze notes,
+  crème.pdf", shares the note, and as a stranger waits for the
+  download link, clicks it, and gets a Playwright download named
+  "Glaze notes, crème.pdf" with the same bytes; taken out of the note
+  and Update pressed, the file's address is the 404; Stop makes the
+  page the 404.
+
+*Not built, by decision* (proposal of 2026-12-02, agreed by Eric):
+originals served live, download tokens or signed URLs, images as
+`data:` addresses, R2 or the Cloudflare cache, cleaning a PDF's
+metadata (it would need a PDF library on the server; a PDF goes as
+it is, and the app says so), converting HEIC, video, a gallery or
+lightbox, and any script on the page. A copy whose original was
 deleted stays on the link until Update, as above.
 
 ## Security

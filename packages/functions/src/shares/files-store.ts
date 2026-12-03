@@ -1,5 +1,5 @@
 // The copy step's stores over Storage and Firestore, as the admin SDK,
-// and the photo cleaner (files.ts says what they are for).
+// and the photo cleaner (a PDF is copied as it is, with no cleaner) (files.ts says what they are for).
 import { paths } from '@mossgoblin/schema';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Bucket } from '@google-cloud/storage';
@@ -55,6 +55,7 @@ export function shareFilesStore(bucket: Bucket, db: Firestore): ShareFilesStore 
         const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
         found.set(file.name.slice(copyPrefix(id).length), {
           size: Number(file.metadata.size ?? 0),
+          contentType: text(file.metadata.contentType),
           attachmentId: text(custom['attachmentId']),
           sourceGeneration: text(custom['sourceGeneration']),
         });

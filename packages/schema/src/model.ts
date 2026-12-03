@@ -341,6 +341,16 @@ export const SHARE_BYTES_MAX = 50 * 1024 * 1024;
 /** The longest attachment id and PDF name a shared file holds. */
 export const SHARE_FILE_ID_MAX = 64;
 export const SHARE_FILE_NAME_MAX = 200;
+/**
+ * An attachment id a share may name: one path segment of Firestore's
+ * auto id alphabet. The copy step copies no other (packages/functions,
+ * shares/files.ts), and the app neither watches nor shares one that is
+ * not (2026-12-03, review of #383: `attachment:a/b` in a body made its
+ * listener throw).
+ */
+export const SHARE_ATTACHMENT_ID = new RegExp(`^[A-Za-z0-9_-]{1,${SHARE_FILE_ID_MAX}}$`);
+export const isShareAttachmentId = (id: unknown): id is string =>
+  typeof id === 'string' && SHARE_ATTACHMENT_ID.test(id);
 
 /**
  * A photo or PDF a public copy shares (2026-12-02, Eric, #374): the copy
@@ -361,7 +371,8 @@ export type ShareFile = z.infer<typeof ShareFile>;
  * A note's public copy, `shares/{shareId}` (2026-11-26, Eric): the first
  * data outside `users/{uid}`, still its owner's alone in the rules; it
  * is public only as the page the `publicShare` function renders from it
- * for the link `/s/<shareId>`. A snapshot, not live: the title and
+ * for the link `/s/<shareId>` and, since 2026-12-02, its photos and
+ * files. A snapshot, not live: the title and
  * body as the app wrote them when Eric shared the note or last updated
  * the copy, plain (never sealed) and with the app's machinery taken out
  * (`publicCopy`). Nothing else of the note is here: no tags, links,
@@ -370,8 +381,8 @@ export type ShareFile = z.infer<typeof ShareFile>;
  * neither is ever shown on the public page. `source` is a recipe's
  * link, when it has one. `files` (2026-12-02, #374) are the photos and
  * PDFs the body names as `f:<n>`, absent when it names none; the app
- * writes its photos there since part 2's step 4 (2026-12-02), PDFs
- * not yet.
+ * writes its photos there since part 2's step 4 (2026-12-02), and the
+ * PDFs its body links since step 5 (2026-12-03).
  */
 export const Share = z.object({
   owner: z.string().min(1),

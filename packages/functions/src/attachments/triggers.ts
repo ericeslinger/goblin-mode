@@ -37,9 +37,11 @@ const storageRegion = defineString('STORAGE_REGION', { default: 'us-central1' })
 
 /**
  * A file landed: check its bytes, give a photo a thumbnail (#44), read a
- * PDF's text (#45), and copy a photo into the owner's shares that name
- * it (2026-12-02, #374: it was still uploading when the share was
- * written). That copy is one photo, so the thumbnailer's memory fits it.
+ * PDF's text (#45), and copy a photo or PDF into the owner's shares that
+ * name it (2026-12-02, #374: it was still uploading when the share was
+ * written; PDFs since step 5, 2026-12-03). That copy is one photo, or
+ * one PDF of at most 10 MB read whole once its text is read, which the
+ * thumbnailer's 512 MiB holds (not measured).
  */
 export const attachmentUploaded = onObjectFinalized(
   { memory: '512MiB', region: storageRegion },
@@ -56,7 +58,7 @@ export const attachmentUploaded = onObjectFinalized(
       pdfText,
     );
     if (outcome !== 'skipped') logger.info('attachmentUploaded', { outcome });
-    if (outcome === 'thumbnailed' || outcome === 'kept') {
+    if (outcome === 'thumbnailed' || outcome === 'texted' || outcome === 'kept') {
       // Apart from the work above, so neither can fail the other.
       try {
         const shares = await copyUploaded(

@@ -2,7 +2,8 @@
 // (2026-11-26; DESIGN.md, Sharing a public copy): its stylesheet, its
 // security headers, its shell and its one 404, and since 2026-12-02
 // (#374, part 2, step 3) the address and headers of a shared photo,
-// `/s/<shareId>/f/<n>`. Shared by the function that renders the page
+// `/s/<shareId>/f/<n>`, and since 2026-12-03 (step 5) of a shared PDF
+// at the same address, with its download name. Shared by the function that renders the page
 // and serves the photos (packages/functions/src/shares) and the Worker,
 // which refuses a malformed path itself, with the same 404, before
 // forwarding, and puts these headers on whatever comes back. Nothing
@@ -40,7 +41,7 @@ export function shareIdOf(pathname: string): string | undefined {
 export const SHARE_FILE_NUMBER_MAX = 20;
 
 /**
- * Share `id`'s file `n` from a photo's path, `/s/<id>/f/<n>`, or
+ * Share `id`'s file `n` from a file's path, `/s/<id>/f/<n>`, or
  * undefined. Exactly that shape: no trailing slash, no other segment,
  * n from 1 to SHARE_FILE_NUMBER_MAX written with no leading zero. The
  * path is taken as it came (an encoded `%2F` or `%31` is no match), so
@@ -143,15 +144,140 @@ export function sharePhotoHeaders(contentType: unknown): Record<string, string> 
   if (typeof contentType !== 'string' || !SHARE_PHOTO_TYPES.includes(contentType)) {
     return undefined;
   }
+  return { 'content-type': contentType, 'content-disposition': 'inline', ...FILE_HEADERS };
+}
+
+/** Every shared file's headers but its type and disposition. */
+const FILE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'content-security-policy': "default-src 'none'; sandbox",
+  'cross-origin-resource-policy': 'same-origin',
+  'x-content-type-options': 'nosniff',
+  'x-robots-tag': 'noindex, nofollow',
+  'referrer-policy': 'no-referrer',
+  'cache-control': 'private, max-age=3600',
+});
+
+/** The type a shared PDF is served as (2026-12-03, #374, step 5). */
+export const SHARE_PDF_TYPE = 'application/pdf';
+
+/** The most characters of a PDF's download name before its `.pdf`. */
+export const SHARE_DOWNLOAD_NAME_MAX = 100;
+
+/**
+ * What a download name may not hold: C0 and C1 controls (CR and LF
+ * among them), the soft hyphen, the line and paragraph separators, the
+ * marks that turn text right to left or hide it (a name could otherwise
+ * read as `menu<U+202E>fdp.exe`), zero-width characters and the byte order
+ * mark. Each becomes a space.
+ */
+const UNSEEN =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+/** Half of a surrogate pair with no other half: no character at all. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+/** What a file system or a path reads as more than a name. */
+const SEPARATORS = /[/\\:*?"<>|]/g;
+/** The characters the plain `filename="..."` keeps; any other run is `_`. */
+const ASCII_KEPT = /[^A-Za-z0-9 ._()+,-]+/g;
+
+/**
+ * A shared PDF's download name (2026-12-03, #374, step 5), from `name`,
+ * its link's words in the note, which can be anything Eric typed:
+ * `utf8`, the name as he wrote it made safe, and `ascii`, the same in
+ * plain letters for the header's `filename="..."`. Both end in `.pdf`
+ * (one already there is not doubled), neither starts or ends with a
+ * dot or a space, and each falls back to `file-<n>.pdf` when nothing
+ * is left. Unseen and control characters become spaces, path and
+ * reserved characters `_`, runs of space one space; the name is cut to
+ * SHARE_DOWNLOAD_NAME_MAX characters, never inside a character.
+ * Running it again on `utf8` gives the same names, which is how the
+ * Worker rebuilds the header (`shareDownloadNameOf`).
+ */
+export function shareDownloadName(name: unknown, n: number): { utf8: string; ascii: string } {
+  const fallback = Number.isSafeInteger(n) && n >= 1 && n <= 99 ? `file-${n}` : 'file';
+  const trim = (s: string) => s.replace(/^[\s.]+/, '').replace(/[\s.]+$/, '');
+  let base = (typeof name === 'string' ? name : '')
+    .replace(LONE_SURROGATE, '')
+    .normalize('NFC')
+    .replace(UNSEEN, ' ')
+    .replace(SEPARATORS, '_')
+    .replace(/\s+/g, ' ');
+  base = trim(trim(base).replace(/\.pdf$/i, ''));
+  const chars = Array.from(base);
+  if (chars.length > SHARE_DOWNLOAD_NAME_MAX) {
+    base = trim(chars.slice(0, SHARE_DOWNLOAD_NAME_MAX).join(''));
+  }
+  base ||= fallback;
+  let ascii = base
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(ASCII_KEPT, '_')
+    .slice(0, SHARE_DOWNLOAD_NAME_MAX)
+    .replace(/^[\s._]+/, '')
+    .replace(/[\s._]+$/, '');
+  if (!/[A-Za-z0-9]/.test(ascii)) ascii = fallback;
+  return { utf8: `${base}.pdf`, ascii: `${ascii}.pdf` };
+}
+
+/** `text` as RFC 5987 writes a value: UTF-8, every byte but its attr-chars as `%XX`. */
+function rfc5987(text: string): string {
+  return encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/**
+ * The `Content-Disposition` of shared PDF n named `name`: always
+ * `attachment`, so it is saved and never shown on the app's origin,
+ * with the plain name for old browsers and the UTF-8 one (RFC 6266,
+ * RFC 5987) for the rest. Whatever `name` holds, the value is only
+ * the letters, digits and marks `shareDownloadName` and `rfc5987`
+ * keep: no quote, backslash, semicolon, CR or LF can reach it.
+ */
+export function shareDownloadDisposition(name: unknown, n: number): string {
+  const { utf8, ascii } = shareDownloadName(name, n);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(utf8)}`;
+}
+
+/** Exactly what `shareDownloadDisposition` writes, its UTF-8 name captured. */
+const DISPOSITION =
+  /^attachment; filename="[A-Za-z0-9 ._()+,-]+\.pdf"; filename\*=UTF-8''((?:[A-Za-z0-9._~-]|%[0-9A-F]{2})+)$/;
+
+/**
+ * The UTF-8 name in a `Content-Disposition` of the shape
+ * `shareDownloadDisposition` writes, or undefined for any other value.
+ * The Worker reads the function's header with this and builds its own
+ * from the name (`sharePdfHeaders`), so what it sends on is always what
+ * it built, never the function's text.
+ */
+export function shareDownloadNameOf(disposition: unknown): string | undefined {
+  if (typeof disposition !== 'string') return undefined;
+  const m = DISPOSITION.exec(disposition);
+  if (!m) return undefined;
+  try {
+    return decodeURIComponent(m[1]!);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Headers for shared PDF n (2026-12-03, #374, step 5), named `name`,
+ * when `contentType` is a PDF's, else undefined. The photo's headers
+ * but for the disposition: `attachment`, always, so a PDF is saved and
+ * never rendered on the app's origin, where a script inside it could
+ * run; nothing in it is removed, and the app says so before sharing.
+ */
+export function sharePdfHeaders(
+  contentType: unknown,
+  name: unknown,
+  n: number,
+): Record<string, string> | undefined {
+  if (contentType !== SHARE_PDF_TYPE) return undefined;
   return {
-    'content-type': contentType,
-    'content-disposition': 'inline',
-    'content-security-policy': "default-src 'none'; sandbox",
-    'cross-origin-resource-policy': 'same-origin',
-    'x-content-type-options': 'nosniff',
-    'x-robots-tag': 'noindex, nofollow',
-    'referrer-policy': 'no-referrer',
-    'cache-control': 'private, max-age=3600',
+    'content-type': SHARE_PDF_TYPE,
+    'content-disposition': shareDownloadDisposition(name, n),
+    ...FILE_HEADERS,
   };
 }
 

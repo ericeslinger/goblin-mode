@@ -13,7 +13,8 @@
 // pre, code, em, strong, del, br, hr, a, img, table, thead, tbody, tr,
 // th, td. Attributes: an `a`'s href (http, https or mailto only) and
 // rel, an `img`'s src, alt and loading, an `ol`'s start, a checkbox's
-// type, checked and disabled, a cell's align. Raw HTML is shown as its
+// type, checked and disabled, a cell's align; and a shared PDF's
+// `a`, with its own href, `download` and rel. Raw HTML is shown as its
 // text.
 //
 // Images (2026-12-02, #374, part 2 step 3): the page loads only the
@@ -23,7 +24,15 @@
 // only reads as that once an entity or escape is decoded), and the
 // caller gives an address for n, which it does only for a copy it
 // would serve. Any other image is its alt text, a link to it when it
-// is on the web; an `f:` link (a PDF's, step 5) is its words.
+// is on the web.
+//
+// PDFs (2026-12-03, step 5): a link is a download of the share's own
+// PDF n only when written exactly as the copy's grammar writes it,
+// `[words](f:<n>)`, and the caller gives a PDF's address for n:
+// `<a href="/s/<id>/f/<n>?v=<generation>" download rel="nofollow
+// noopener">words</a>`, its words escaped as ever. No script is
+// needed, and the page's policy does not govern a download. Any other
+// `f:` link is its words.
 import type { Nodes, Root } from 'mdast';
 import { type WikiLink, parseNote } from '@mossgoblin/editor/grammar';
 import { escapeHtml } from '@mossgoblin/schema';
@@ -52,25 +61,30 @@ const REL = 'noopener noreferrer nofollow';
 type Node = Nodes | WikiLink;
 
 /**
- * The address the page loads file n of the share from, or undefined
- * when the share has no copy of it to serve.
+ * File n of the share as the page shows it, its kind and the address
+ * it is loaded or saved from, or undefined when the share has no copy
+ * of it to serve.
  */
-export type SharePhotos = (n: number) => string | undefined;
+export type ShareFileLinks = (n: number) => { kind: 'image' | 'pdf'; href: string } | undefined;
 
-/** What rendering a stretch needs besides its tree: its text, and the share's photos. */
+/** What rendering a stretch needs besides its tree: its text, and the share's files. */
 interface Context {
   source: string;
-  photos: SharePhotos;
+  files: ShareFileLinks;
 }
+
+/** The words of a shared PDF's link when it has none of its own. */
+const PDF_WORDS = 'PDF';
 
 /** A copy's own file address, as its grammar writes it: `f:<n>`, n from 1. */
 const FILE_ADDRESS = /^f:([1-9][0-9]?)$/;
 
 /**
- * The n of an image that is file n of the copy, or undefined. Its
- * parsed address must be `f:<n>` and its source must end in exactly
- * `(f:<n>)`: an address the grammar decoded into that (`f&#58;1`,
- * `f\:1`) or one with a title or in angle brackets is no file.
+ * The n of an image or link that is file n of the copy, or undefined.
+ * Its parsed address must be `f:<n>` and its source must end in
+ * exactly `(f:<n>)`: an address the grammar decoded into that
+ * (`f&#58;1`, `f\:1`) or one with a title or in angle brackets is no
+ * file.
  */
 function fileNumber(node: { url: string; position?: Nodes['position'] }, source: string) {
   const m = FILE_ADDRESS.exec(node.url);
@@ -188,14 +202,26 @@ function render(node: Node, depth: number, ctx: Context): string {
       return `<code>${escapeHtml(node.value)}</code>`;
     case 'break':
       return '<br>\n';
-    case 'link':
-      return link(safeHref(node.url), children(node, depth, ctx));
+    case 'link': {
+      const inner = children(node, depth, ctx);
+      // The share's own PDF, when it is one the caller serves: saved,
+      // never opened on this origin.
+      const n = fileNumber(node, ctx.source);
+      const file = n === undefined ? undefined : ctx.files(n);
+      if (file?.kind === 'pdf') {
+        return (
+          `<a href="${escapeHtml(file.href)}" download rel="nofollow noopener">` +
+          `${inner || PDF_WORDS}</a>`
+        );
+      }
+      return link(safeHref(node.url), inner);
+    }
     case 'image': {
       // The share's own photo, when it is one the caller serves.
       const n = fileNumber(node, ctx.source);
-      const src = n === undefined ? undefined : ctx.photos(n);
-      if (src) {
-        return `<img src="${escapeHtml(src)}" alt="${escapeHtml(node.alt ?? '')}" loading="lazy">`;
+      const file = n === undefined ? undefined : ctx.files(n);
+      if (file?.kind === 'image') {
+        return `<img src="${escapeHtml(file.href)}" alt="${escapeHtml(node.alt ?? '')}" loading="lazy">`;
       }
       // Any other image is not loaded; a web image is a link with its alt text.
       const alt = escapeHtml(node.alt || 'image');
@@ -456,24 +482,24 @@ function byBlock(lines: readonly string[]): Stretch[] {
   return out;
 }
 
-/** No photos: every image is its alt text. */
-const NO_PHOTOS: SharePhotos = () => undefined;
+/** No files: every image is its alt text, every `f:` link its words. */
+const NO_FILES: ShareFileLinks = () => undefined;
 
 /**
  * A note body as the public page's HTML: see the head of this file. A
  * stretch of a shape the grammar is slow on (`tooCostly`) is shown as
  * its plain text, escaped, in a preformatted block of its own; it is
  * never passed through unescaped, and the rest keeps its formatting.
- * `photos` gives the address of each file of the share the page may
- * load; without it, none is.
+ * `files` gives the address of each file of the share the page may
+ * load or link; without it, none is.
  */
-export function shareBodyHtml(markdown: string, photos: SharePhotos = NO_PHOTOS): string {
+export function shareBodyHtml(markdown: string, files: ShareFileLinks = NO_FILES): string {
   return stretches(markdown)
     .map((s) => {
       const text = s.lines.join('\n');
       if (s.plain) return `<pre class="plain">${escapeHtml(text)}</pre>\n`;
       const tree: Root = parseNote(text);
-      return blocks(tree as { children: Node[] }, 0, { source: text, photos });
+      return blocks(tree as { children: Node[] }, 0, { source: text, files });
     })
     .join('');
 }

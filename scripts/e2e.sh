@@ -23,6 +23,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# A UTF-8 locale for the browser (2026-12-03, #374): with none set, as
+# on the cloud container, headless Chromium cannot name a downloaded
+# file with a letter outside ASCII and calls it "download", so the
+# journey that downloads a shared PDF by its name failed. Only where
+# nothing is set and the machine has C.UTF-8.
+if [ -z "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ] && locale -a 2>/dev/null | grep -qix 'C\.utf-\?8'; then
+  export LC_ALL=C.UTF-8
+fi
+
 WORKERS="${E2E_WORKERS:-2}"
 if ! [[ "$WORKERS" =~ ^[1-8]$ ]]; then
   echo "error: E2E_WORKERS must be 1 to 8" >&2

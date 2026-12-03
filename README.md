@@ -176,14 +176,17 @@ Without it a photo shows only on the device that took it, until that
 device's copy is gone; elsewhere its caption shows instead. To check:
 a photo taken on the phone shows in a browser tab on another device.
 
-A shared link's page and its photos (`publicShare`, DESIGN.md, Sharing
-a public copy) are answered on a route anyone can call, with no
-sign-in: the link is the key. The function runs as the project's
+A shared link's page, its photos and (since 2026-12-03) its PDFs
+(`publicShare`, DESIGN.md, Sharing a public copy) are answered on a
+route anyone can call, with no sign-in: the link is the key. A PDF is
+shared as it is, author and all, and is always a download. The
+function runs as the project's
 default compute account (`<number>-compute@developer.gserviceaccount.com`)
 and reads, as that account, Firestore `shares/` and, since 2026-12-02,
-the photo copies under Storage `shares/` in the default bucket (one
-listing a page, one read a photo). A visitor never chooses the path:
-the id and the photo's number are checked before anything is read.
+the photo and PDF copies under Storage `shares/` in the default bucket
+(one listing a page, one read a file). A visitor never chooses the
+path: the id and the file's number are checked before anything is
+read.
 A new project usually gives that account the Editor role, which
 reads both (unless an organization policy turns that grant off); if
 it does not have it, give it `roles/datastore.viewer` and, on the

@@ -4,7 +4,9 @@ import {
   SHARE_HEADERS,
   SHARE_STYLE,
   SHARE_STYLE_HASH,
+  SHARE_FILE_PDF_MAX_BYTES,
   UNAVAILABLE_PAGE,
+  sharePdfHeaders,
   sharePhotoHeaders,
 } from '@mossgoblin/schema';
 import { describe, expect, it, vi } from 'vitest';
@@ -354,7 +356,45 @@ describe('a share’s photos (#374, step 3)', () => {
       ['an encoded n', { [ID]: KILN }, ALL, `/s/${ID}/f/%31`, OWNER],
       ['an encoded slash', { [ID]: KILN }, ALL, `/s/${ID}/f%2F1`, OWNER],
       ['a double slash', { [ID]: KILN }, ALL, `/s/${ID}//f/1`, OWNER],
-      ['a pdf entry, a copy there (step 5)', { [ID]: KILN }, ALL, `/s/${ID}/f/4`, OWNER],
+      ['a pdf entry whose copy is a photo (step 5)', { [ID]: KILN }, ALL, `/s/${ID}/f/4`, OWNER],
+      [
+        'a photo entry whose copy is a PDF (step 5)',
+        { [ID]: KILN },
+        { [`${ID}/1`]: copyOf('att1', { contentType: 'application/pdf' }) },
+        `/s/${ID}/f/1`,
+        OWNER,
+      ],
+      [
+        'a PDF copy over the cap (step 5)',
+        { [ID]: KILN },
+        {
+          [`${ID}/4`]: copyOf('pdf1', {
+            contentType: 'application/pdf',
+            size: SHARE_FILE_PDF_MAX_BYTES + 1,
+          }),
+        },
+        `/s/${ID}/f/4`,
+        OWNER,
+      ],
+      [
+        'a PDF copy of another attachment (step 5)',
+        { [ID]: KILN },
+        { [`${ID}/4`]: copyOf('att1', { contentType: 'application/pdf' }) },
+        `/s/${ID}/f/4`,
+        OWNER,
+      ],
+      [
+        'a PDF copy with no mark (step 5)',
+        { [ID]: KILN },
+        {
+          [`${ID}/4`]: {
+            ...copyOf('pdf1', { contentType: 'application/pdf' }),
+            metadata: { attachmentId: 'pdf1' },
+          },
+        },
+        `/s/${ID}/f/4`,
+        OWNER,
+      ],
       ['no copy yet', { [ID]: KILN }, { [`${ID}/2`]: copyOf('att2') }, `/s/${ID}/f/1`, OWNER],
       [
         'a stale copy, of another attachment',
@@ -477,8 +517,8 @@ describe('a share’s photos (#374, step 3)', () => {
     }
   });
 
-  it('reads Storage for a photo only once the share names one at n', async () => {
-    for (const path of [`/s/${ID}/f/4`, `/s/${ID}/f/5`, `/s/${OTHER}/f/1`]) {
+  it('reads Storage for a file only once the share names one at n', async () => {
+    for (const path of [`/s/${ID}/f/5`, `/s/${OTHER}/f/1`]) {
       const copies = store(ALL);
       await answerShare('GET', path, reader({ [ID]: KILN }), OWNER, copies);
       expect(copies.stat).not.toHaveBeenCalled();
@@ -550,7 +590,7 @@ describe('a share’s photos (#374, step 3)', () => {
     );
     expect(html).toContain('<p>Lid</p>');
     expect(html).toContain('<p>Glaze test</p>');
-    // A PDF's link is its words until step 5.
+    // A PDF entry whose copy is not a PDF is its words, never a link.
     expect(html).toContain('<p>Kiln log</p>');
     expect(html).not.toMatch(/href="\//);
     expect(html).not.toMatch(/<script/i);
@@ -570,18 +610,24 @@ describe('a share’s photos (#374, step 3)', () => {
       [`${ID}/3`]: copyOf('att3', { contentType: 'image/png' }),
       [`${ID}/4`]: copyOf('pdf1'),
     };
-    const page = (
-      await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, store(variants))
-    ).body!;
-    for (const n of [1, 2, 3, 4]) {
-      const served = await answerShare(
-        'GET',
-        `/s/${ID}/f/${n}`,
-        reader({ [ID]: KILN }),
-        OWNER,
-        store(variants),
-      );
-      expect(page.includes(`/s/${ID}/f/${n}?v=`), `file ${n}`).toBe(served.status === 200);
+    const pdfs: Record<string, CopyObject> = {
+      [`${ID}/1`]: copyOf('att1', { contentType: 'application/pdf' }),
+      [`${ID}/4`]: copyOf('pdf1', { contentType: 'application/pdf' }),
+    };
+    for (const objects of [variants, pdfs]) {
+      const page = (
+        await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, store(objects))
+      ).body!;
+      for (const n of [1, 2, 3, 4]) {
+        const served = await answerShare(
+          'GET',
+          `/s/${ID}/f/${n}`,
+          reader({ [ID]: KILN }),
+          OWNER,
+          store(objects),
+        );
+        expect(page.includes(`/s/${ID}/f/${n}?v=`), `file ${n}`).toBe(served.status === 200);
+      }
     }
   });
 
@@ -605,5 +651,91 @@ describe('a share’s photos (#374, step 3)', () => {
     });
     expect(servedCopy(undefined, copyOf('att1'))).toBeUndefined();
     expect(servedCopy({ attachmentId: 'att1', kind: 'image' }, copyOf('att1'))).toBe('image/jpeg');
+    const pdf = copyOf('pdf1', { contentType: 'application/pdf' });
+    expect(servedCopy({ attachmentId: 'pdf1', kind: 'pdf' }, pdf)).toBe('application/pdf');
+    expect(servedCopy({ attachmentId: 'pdf1', kind: 'image' }, pdf)).toBeUndefined();
+    expect(servedCopy({ attachmentId: 'pdf1', kind: 'pdf' }, copyOf('pdf1'))).toBeUndefined();
+  });
+
+  describe('a share’s PDFs (step 5, 2026-12-03)', () => {
+    const PDF = copyOf('pdf1', { contentType: 'application/pdf', size: 4096 });
+
+    it('serves a PDF entry’s copy as a download, named from its link’s words', async () => {
+      for (const method of ['GET', 'HEAD']) {
+        const res = await answerShare(
+          method,
+          `/s/${ID}/f/4`,
+          reader({ [ID]: KILN }),
+          OWNER,
+          store({ [`${ID}/4`]: PDF }),
+        );
+        expect(res).toEqual({
+          status: 200,
+          headers: {
+            ...sharePdfHeaders('application/pdf', 'Kiln log.pdf', 4),
+            'content-length': '4096',
+          },
+          body: null,
+          copy: { shareId: ID, name: '4', generation: GEN, size: 4096 },
+        });
+        expect(res.headers['content-disposition']).toBe(
+          `attachment; filename="Kiln log.pdf"; filename*=UTF-8''Kiln%20log.pdf`,
+        );
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+        expect(res.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      }
+    });
+
+    it('names it safely whatever the words, and file-<n>.pdf when there are none', async () => {
+      const named = (name: unknown) =>
+        doc({
+          ...KILN,
+          files: [FILES[0], FILES[1], FILES[2], { attachmentId: 'pdf1', kind: 'pdf', name }],
+        });
+      for (const [name, header] of [
+        [undefined, `attachment; filename="file-4.pdf"; filename*=UTF-8''file-4.pdf`],
+        ['', `attachment; filename="file-4.pdf"; filename*=UTF-8''file-4.pdf`],
+        [
+          'a\r\nSet-Cookie: x="y"',
+          `attachment; filename="a Set-Cookie_ x__y.pdf"; filename*=UTF-8''a%20Set-Cookie_%20x%3D_y_.pdf`,
+        ],
+        ['../../secret', `attachment; filename="secret.pdf"; filename*=UTF-8''_.._secret.pdf`],
+      ] as const) {
+        const res = await answerShare(
+          'GET',
+          `/s/${ID}/f/4`,
+          reader({ [ID]: named(name) }),
+          OWNER,
+          store({ [`${ID}/4`]: PDF }),
+        );
+        expect(res.headers['content-disposition'], String(name)).toBe(header);
+      }
+    });
+
+    it('links exactly the PDFs it would serve, as downloads; the name and id never shown', async () => {
+      const res = await answerShare(
+        'GET',
+        `/s/${ID}`,
+        reader({ [ID]: KILN }),
+        OWNER,
+        store({ ...ALL, [`${ID}/4`]: PDF }),
+      );
+      const html = res.body!;
+      expect(html).toContain(
+        `<p><a href="/s/${ID}/f/4?v=${GEN}" download rel="nofollow noopener">Kiln log</a></p>`,
+      );
+      expect(html.match(/<img /g)).toHaveLength(3);
+      for (const secret of ['pdf1', 'Kiln log.pdf', OWNER]) expect(html).not.toContain(secret);
+      // Not copied yet: its words.
+      const before = await answerShare('GET', `/s/${ID}`, reader({ [ID]: KILN }), OWNER, store({}));
+      expect(before.body).toContain('<p>Kiln log</p>');
+      expect(before.body).not.toContain('download');
+      // A share naming only a PDF still lists its copies.
+      const only = doc({ ...KILN, body: '[Kiln log](f:1)', files: [FILES[3]] });
+      const copies = store({ [`${ID}/1`]: PDF });
+      const page = await answerShare('GET', `/s/${ID}`, reader({ [ID]: only }), OWNER, copies);
+      expect(page.body).toContain(`<a href="/s/${ID}/f/1?v=${GEN}" download`);
+      expect(copies.list).toHaveBeenCalledTimes(1);
+    });
   });
 });

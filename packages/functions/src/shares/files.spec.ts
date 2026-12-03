@@ -1,4 +1,4 @@
-import { SHARE_BYTES_MAX, SHARE_FILES_MAX } from '@mossgoblin/schema';
+import { SHARE_BYTES_MAX, SHARE_FILES_MAX, SHARE_FILE_PDF_MAX_BYTES } from '@mossgoblin/schema';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import {
@@ -86,6 +86,7 @@ class FakeStore implements ShareFilesStore {
       if (!k.startsWith(`shares/${id}/f/`)) continue;
       found.set(k.slice(`shares/${id}/f/`.length), {
         size: o.bytes.byteLength,
+        contentType: o.contentType,
         attachmentId: o.metadata?.['attachmentId'],
         sourceGeneration: o.metadata?.['sourceGeneration'],
       });
@@ -422,7 +423,7 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     expect(await sync(t, shareCopier(300 * 100 * 3))).toMatchObject({ copied: 1 });
   });
 
-  it('leaves out HEIC, a PDF (step 5), bytes that are not a photo, and an unreadable photo', async () => {
+  it('leaves out HEIC, a PDF named as a photo, bytes that are not a photo, and an unreadable photo', async () => {
     const s = new FakeStore();
     s.put(`${dir('a1')}/p.heic`, HEIC, {});
     s.put(`${dir('a2')}/menu.pdf`, PDF, { kind: 'pdf' });
@@ -443,8 +444,9 @@ describe('syncShareFiles (2026-12-02, #374)', () => {
     const report = await syncShareFiles(s, sharpShareCopy, S, OWNER, undefined, (m) =>
       warned.push(m),
     );
-    expect(report).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 5 });
-    expect(s.names(S)).toEqual(['f/6']);
+    // The PDF as a PDF is copied (step 5); as a photo it is not.
+    expect(report).toEqual({ copied: 2, kept: 0, removed: 0, skipped: 4 });
+    expect(s.names(S)).toEqual(['f/2', 'f/6']);
     expect(warned).toContain('a photo could not be re-encoded; not shared');
   });
 
@@ -698,5 +700,109 @@ describe('sweepShareCopies', () => {
     };
     expect(await sweepShareCopies(store)).toEqual({ looked: 2, removed: 1 });
     expect(removed).toEqual([S]);
+  });
+});
+
+describe('syncShareFiles: PDFs (step 5, 2026-12-03)', () => {
+  const pdf = (attachmentId: string, name = 'menu.pdf') => ({
+    attachmentId,
+    kind: 'pdf' as const,
+    name,
+  });
+  /** A PDF of `size` bytes, with a line in it that no cleaning would keep. */
+  const pdfBytes = (size = 64) => {
+    const bytes = new Uint8Array(size);
+    bytes.set(Buffer.from('%PDF-1.7\n/Author (Eric)\n'));
+    return bytes;
+  };
+
+  it('copies a PDF byte for byte, as application/pdf, naming its attachment', async () => {
+    const s = new FakeStore();
+    const bytes = pdfBytes();
+    s.put(`${dir('d1')}/menu.pdf`, bytes, { kind: 'pdf' });
+    s.setShare(S, { files: [pdf('d1')] });
+    expect(await sync(s)).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 0 });
+    const copy = s.copy(S, '1')!;
+    expect(copy.contentType).toBe('application/pdf');
+    expect(Buffer.from(copy.bytes).equals(Buffer.from(bytes))).toBe(true);
+    expect(copy.metadata).toEqual({
+      attachmentId: 'd1',
+      sourceGeneration: String(s.objects.get(`${dir('d1')}/menu.pdf`)!.generation),
+    });
+    // Woken again: kept, not copied twice. Replaced: copied again.
+    expect(await sync(s)).toEqual({ copied: 0, kept: 1, removed: 0, skipped: 0 });
+    s.put(`${dir('d1')}/menu.pdf`, pdfBytes(80));
+    expect(await sync(s)).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 0 });
+    expect(s.copy(S, '1')!.bytes.byteLength).toBe(80);
+  });
+
+  it('copies only a PDF record of the owner’s, whose bytes are a PDF, within the cap', async () => {
+    const s = new FakeStore();
+    // A photo named as a PDF; bytes that are no PDF; one past the cap.
+    s.put(`${dir('d1')}/x.jpg`, await phonePhoto(), {});
+    s.put(`${dir('d2')}/fake.pdf`, await phonePhoto(), { kind: 'pdf' });
+    s.put(`${dir('d3')}/big.pdf`, pdfBytes(SHARE_FILE_PDF_MAX_BYTES + 1), { kind: 'pdf' });
+    // A record naming a file outside its own folder, or another owner's.
+    s.put(`${dir('d9', 'u2')}/theirs.pdf`, pdfBytes(), {});
+    s.records.set(`${OWNER}/d4`, { kind: 'pdf', path: `${dir('d9', 'u2')}/theirs.pdf` });
+    s.put(`${dir('d5', 'u2')}/theirs.pdf`, pdfBytes(), { kind: 'pdf' });
+    // A saved web page, and a PDF at exactly the cap.
+    s.records.set(`${OWNER}/d6`, { kind: 'link', url: 'https://example.com/menu.pdf' });
+    s.put(`${dir('d7')}/edge.pdf`, pdfBytes(SHARE_FILE_PDF_MAX_BYTES), { kind: 'pdf' });
+    s.setShare(S, { files: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id) => pdf(id)) });
+    expect(await sync(s)).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 6 });
+    expect(s.names(S)).toEqual(['f/7']);
+  });
+
+  it('never keeps a copy of another kind for an entry, and a PDF named as a photo is not one', async () => {
+    const s = new FakeStore();
+    s.put(`${dir('d1')}/menu.pdf`, pdfBytes(), { kind: 'pdf' });
+    s.setShare(S, { files: [pdf('d1')] });
+    await sync(s);
+    // The same attachment, now named as a photo: not copied, and the
+    // PDF's copy goes rather than be kept for a photo.
+    s.setShare(S, { files: [image('d1')] });
+    expect(await sync(s)).toEqual({ copied: 0, kept: 0, removed: 1, skipped: 1 });
+    // A copy at n stored as a photo, naming the PDF: made again as a PDF.
+    s.objects.set(`shares/${S}/f/1`, {
+      bytes: GIF,
+      generation: 1,
+      contentType: 'image/gif',
+      metadata: {
+        attachmentId: 'd1',
+        sourceGeneration: String(s.objects.get(`${dir('d1')}/menu.pdf`)!.generation),
+      },
+    });
+    s.setShare(S, { files: [pdf('d1')] });
+    expect(await sync(s)).toEqual({ copied: 1, kept: 0, removed: 0, skipped: 0 });
+    expect(s.copy(S, '1')!.contentType).toBe('application/pdf');
+  });
+
+  it('counts PDFs against the share’s byte cap with its photos, earlier files first', async () => {
+    const s = new FakeStore();
+    const big = SHARE_FILE_PDF_MAX_BYTES;
+    const ids = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'];
+    for (const id of ids) s.put(`${dir(id)}/x.pdf`, pdfBytes(big - 1024), { kind: 'pdf' });
+    s.put(`${dir('a1')}/x.gif`, GIF, {});
+    s.setShare(S, { files: [...ids.map((id) => pdf(id)), image('a1')] });
+    // Five PDFs of just under 10 MB fit in 50 MB; the sixth does not,
+    // and the small photo after it still does.
+    expect(await sync(s)).toEqual({ copied: 6, kept: 0, removed: 0, skipped: 1 });
+    expect(s.names(S)).toEqual(['f/1', 'f/2', 'f/3', 'f/4', 'f/5', 'f/7']);
+  });
+
+  it('copies a PDF that lands after the share was written, from its upload', async () => {
+    const s = new FakeStore();
+    s.setShare(S, { files: [pdf('d1')] });
+    expect(await sync(s)).toEqual({ copied: 0, kept: 0, removed: 0, skipped: 1 });
+    // Its record has not reached the server: the upload's own path, in its folder.
+    s.objects.set(`${dir('d1')}/menu.pdf`, { bytes: pdfBytes(), generation: 500 });
+    expect(await copyUploaded(s, sharpShareCopy, OWNER, `${dir('d1')}/menu.pdf`)).toBe(1);
+    expect(s.copy(S, '1')!.contentType).toBe('application/pdf');
+    // A photo's bytes uploaded for a PDF entry are not copied as one.
+    s.setShare(T, { files: [pdf('d2')] });
+    s.objects.set(`${dir('d2')}/menu.pdf`, { bytes: await phonePhoto(), generation: 501 });
+    await copyUploaded(s, sharpShareCopy, OWNER, `${dir('d2')}/menu.pdf`);
+    expect(s.names(T)).toEqual([]);
   });
 });
