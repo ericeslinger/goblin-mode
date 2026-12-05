@@ -320,6 +320,7 @@ async function noteFacts(codec: NoteCodec, snap: NoteSnap): Promise<NoteFacts | 
     // Keyed for a sealed note (2026-11-14); no key throws SealedNoteError.
     bodyHash: await codec.hashText(snap.id, body),
     title: String(d['title'] ?? ''),
+    ...(typeof d['kind'] === 'string' ? { kind: d['kind'] } : {}),
     ...(typeof d['titleSource'] === 'string' ? { titleSource: d['titleSource'] } : {}),
     archived: d['archived'] === true,
     ...(typeof d['mergedInto'] === 'string' ? { mergedInto: d['mergedInto'] } : {}),
@@ -549,7 +550,12 @@ async function putBackRun(
           locked,
         );
       }
-      if (w.newTitle !== undefined) update['title'] = w.newTitle;
+      // A title the text gives is its words' (`bodyTitle`): a heading's
+      // put over a model's is `words` from then on (2026-12-05).
+      if (w.newTitle !== undefined) {
+        update['title'] = w.newTitle;
+        update['titleSource'] = 'words';
+      }
       const next = { ...current, ...update };
       if (w.mergedInto === null) delete next['mergedInto'];
       else if (w.mergedInto !== undefined) update['mergedInto'] = next['mergedInto'] = w.mergedInto;

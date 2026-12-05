@@ -942,6 +942,10 @@ describe('shareCopyOf', () => {
     expect(withoutTitleLine('Glaze\nTwo parts', 'Glaze')).toBe('Two parts');
     expect(withoutTitleLine('# Glaze\n\nTwo parts', 'Glaze')).toBe('Two parts');
     expect(withoutTitleLine('Glazes\nTwo parts', 'Glaze')).toBe('Glazes\nTwo parts');
+    // A note named by its heading (2026-12-05): the heading, read as its title, goes.
+    expect(withoutTitleLine('# *Glaze* tests ##\n\nTwo parts', 'Glaze tests')).toBe('Two parts');
+    expect(withoutTitleLine('## Glaze tests\nTwo parts', 'Glaze tests')).toBe('Two parts');
+    expect(withoutTitleLine('# Glaze tests\nTwo parts', 'Mine')).toBe('# Glaze tests\nTwo parts');
     expect(shareCopyOf({ ...glaze(), body: 'Glaze\n[[Feldspar]] two parts' })).toEqual({
       kind: 'note',
       title: 'Glaze',

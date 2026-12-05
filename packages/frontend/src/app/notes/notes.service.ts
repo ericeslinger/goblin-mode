@@ -32,7 +32,8 @@ import {
   ProjectStatus,
   RESTORE_SUFFIX,
   autoId,
-  firstWordsTitle,
+  bodyTitle,
+  headingTitleOf,
   nameIndex,
   normalizeName,
   paths,
@@ -121,11 +122,15 @@ export const PENDING_INSTRUCTIONS_KEY = 'goblin.pendingInstructions';
 export const PENDING_SAVES_KEY = 'goblin.pendingSaves';
 /**
  * A recipe's or a concept's name typed but not yet acknowledged (#205),
- * by note id, kept the same way. One store serves both: a note is one
- * kind or the other, and the replay renames it through its own kind's
- * path, a concept's with its synonyms and stub folding.
+ * by note id, kept the same way; a plain note's since 2026-12-05. One
+ * store serves all: a note is one kind, and the replay renames it
+ * through its own kind's path, a concept's with its synonyms and stub
+ * folding.
  */
 export const PENDING_NAMES_KEY = 'goblin.pendingNames';
+
+/** The kinds Eric renames in the app (#205; plain notes, 2026-12-05). */
+const RENAMED_KINDS: readonly string[] = ['recipe', 'concept', 'text'];
 
 /**
  * What a recipe made from a share says until the shared words are read
@@ -870,10 +875,13 @@ export class NotesService {
     const now = this.api.serverTime();
     // Eric's own title stays, and so does Claude's: noteTitle replaces it
     // the next time the note is settled. A restore brings back other
-    // text, so Claude's title for the newer text goes with it.
-    const keepTitle =
-      existing?.titleSource === 'user' || (existing?.titleSource === 'llm' && !restore);
-    const title = keepTitle ? {} : { title: firstWordsTitle(body), titleSource: 'words' };
+    // text, so Claude's title for the newer text goes with it. A plain
+    // note that starts with a heading is named by it, over Claude's
+    // title (2026-12-05): `bodyTitle`, the rule every writer follows.
+    const title =
+      bodyTitle({ kind: existing?.kind ?? 'text', titleSource: existing?.titleSource }, body, {
+        restore,
+      }) ?? {};
     // A restore, or a keep (Done shopping), writes as its own writer, so
     // noteHistory keeps the text it replaces.
     const deviceId = this.deviceId() + (restore ? RESTORE_SUFFIX : keep ? KEEP_SUFFIX : '');
@@ -1029,8 +1037,8 @@ export class NotesService {
     const data = {
       kind: 'text',
       body,
-      title: firstWordsTitle(body),
-      titleSource: 'words',
+      // Its heading's or its first words, unless it is given a name below.
+      ...bodyTitle({ kind: fields.kind ?? 'text' }, body),
       links: resolveLinks(wikiLinkTargets(parseNote(body)), this.names()),
       tags: [],
       archived: false,
@@ -1528,17 +1536,56 @@ export class NotesService {
   }
 
   /**
-   * Keeps a recipe's or a concept's name on this device, synchronously,
-   * without writing it yet (#205): the field calls it on every keystroke,
-   * so a name typed when the page closes is kept though no write has
-   * started. A blank name is no name (leaving the field puts the note's
-   * back), so it keeps nothing and forgets what was kept. False for a
-   * blank name or no such note.
+   * A plain note's name, Eric's own (2026-12-05): stored `user`, so no
+   * heading, first words or titler replaces it. Any name: a plain note's
+   * need not be unique. Undefined when nothing was written.
+   */
+  private writeOwnName(id: string, title: string): Promise<void> | undefined {
+    const note = this.find(id);
+    if (!this.uid || note?.kind !== 'text' || note.locked) return undefined;
+    if (note.title === title && note.titleSource === 'user') return undefined;
+    const update = {
+      title,
+      titleSource: 'user',
+      updatedAt: this.api.serverTime(),
+      updatedBy: 'user',
+      deviceId: this.deviceId(),
+    };
+    return this.api.set(this.fb.db, paths.note(this.uid, id), update, true);
+  }
+
+  /**
+   * Name it from its text (2026-12-05): a plain note Eric named goes back
+   * to the title its text gives, its heading's or its first words, and
+   * the titler may name it at its next settle (the write moves
+   * `updatedAt`, so leaving the note settles it). A name still kept on
+   * this device for it is forgotten, so it is not written again.
+   */
+  nameFromText(id: string): void {
+    const note = this.find(id);
+    if (!this.uid || note?.kind !== 'text' || note.locked || note.titleSource !== 'user') return;
+    this.forget(PENDING_NAMES_KEY, id);
+    const update = {
+      ...bodyTitle({ kind: note.kind }, note.body),
+      updatedAt: this.api.serverTime(),
+      updatedBy: 'user',
+      deviceId: this.deviceId(),
+    };
+    this.api.set(this.fb.db, paths.note(this.uid, id), update, true).catch(report);
+  }
+
+  /**
+   * Keeps a recipe's, a concept's or (2026-12-05) a plain note's name on
+   * this device, synchronously, without writing it yet (#205): the field
+   * calls it on every keystroke, so a name typed when the page closes is
+   * kept though no write has started. A blank name is no name (leaving
+   * the field puts the note's back), so it keeps nothing and forgets what
+   * was kept. False for a blank name or no such note.
    */
   holdName(id: string, name: string): boolean {
     const note = this.find(id);
     const title = name.trim();
-    if (!this.uid || (note?.kind !== 'recipe' && note?.kind !== 'concept')) return false;
+    if (!this.uid || !note || !RENAMED_KINDS.includes(note.kind)) return false;
     // A locked note's name is not known here: nothing kept, nothing forgotten.
     if (note.locked) return false;
     if (!title) {
@@ -1557,16 +1604,22 @@ export class NotesService {
    * `updateConcept`: a concept's old name becomes another name, and an
    * empty stub holding the new one is folded in), kept on this device
    * until the server has it (#205). A name another note answers to is
-   * refused and not kept; the refused names are returned.
+   * refused and not kept; the refused names are returned. A plain note
+   * (2026-12-05) takes any name, shared or not, as its own (`user`).
    */
   rename(id: string, name: string): string[] {
     if (!this.holdName(id, name)) return [];
     const title = name.trim();
-    const concept = this.find(id)?.kind === 'concept';
+    const kind = this.find(id)?.kind;
+    const concept = kind === 'concept';
     const { refused, written } = this.asKept(() =>
       concept
         ? writeConcept(this.ctx, id, { title })
-        : { refused: [] as string[], written: this.writeRecipe(id, { title }) },
+        : {
+            refused: [] as string[],
+            written:
+              kind === 'text' ? this.writeOwnName(id, title) : this.writeRecipe(id, { title }),
+          },
     );
     if (written) {
       written.then(() => this.acknowledged(PENDING_NAMES_KEY, id, title)).catch(report);
@@ -1601,7 +1654,7 @@ export class NotesService {
       }
       if (entry.uid !== this.uid) continue;
       const note = this.find(id);
-      const named = note?.kind === 'recipe' || note?.kind === 'concept';
+      const named = !!note && RENAMED_KINDS.includes(note.kind);
       if (named && lost(entry, note.title)) this.rename(id, entry.value);
       else this.forget(PENDING_NAMES_KEY, id);
     }
@@ -1777,6 +1830,7 @@ export class NotesService {
     if (kind === 'template' || kind === 'context') return;
     // Leaving a note just deleted asks no title of it (#217).
     if (this.trashed(id)) return;
+    this.nameByHeading(id);
     if (!edited) {
       const note = this.find(id);
       if (!note?.body.trim()) return;
@@ -1788,6 +1842,23 @@ export class NotesService {
     this.api
       .set(this.fb.db, paths.note(this.uid, id), { settledAt: this.api.serverTime() }, true)
       .catch(report);
+  }
+
+  /**
+   * A plain note its heading names but whose title is another (a model
+   * title or first words from before 2026-12-05): the heading's title,
+   * written as Eric leaves it, so opening and leaving such a note puts
+   * it right with no typing and no model. Only the title and its source:
+   * `updatedAt` stays, as noteTitle leaves it, so the note keeps its
+   * place. Never over Eric's own name.
+   */
+  private nameByHeading(id: string): void {
+    const note = this.find(id);
+    if (!this.uid || !note || note.locked || note.titleSource === 'user') return;
+    const heading = headingTitleOf(note, note.body);
+    if (heading === undefined || (note.title === heading && note.titleSource === 'words')) return;
+    const update = { title: heading, titleSource: 'words' };
+    this.api.set(this.fb.db, paths.note(this.uid, id), update, true).catch(report);
   }
 
   remove(id: string): void {

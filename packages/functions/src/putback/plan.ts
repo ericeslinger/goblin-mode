@@ -2,12 +2,7 @@
 // it started from, and the notes as they stand now, which writes put
 // them back (DESIGN.md, Trust, step 1). The text comes back verbatim
 // from what the run wrote over; nothing here composes text.
-import {
-  type FieldBefore,
-  REROUTE_TOOL,
-  firstWordsTitle,
-  summarySaysText,
-} from '@mossgoblin/schema';
+import { type FieldBefore, REROUTE_TOOL, bodyTitle, summarySaysText } from '@mossgoblin/schema';
 
 /**
  * How far before its activity record a run's own note write can be
@@ -36,6 +31,8 @@ export interface NoteFacts {
   id: string;
   body: string;
   title: string;
+  /** Its kind (`text` when absent): a plain note is named by its heading (2026-12-05). */
+  kind?: string;
   titleSource?: string;
   archived: boolean;
   mergedInto?: string;
@@ -129,7 +126,7 @@ export interface NoteWrite {
   archived?: boolean;
   /** A merge's original: the merged note's id again, or null to remove it. */
   mergedInto?: string | null;
-  /** The text the run wrote over, verbatim, and its first-words title. */
+  /** The text the run wrote over, verbatim, and the title it gives (`bodyTitle`). */
   body?: string;
   newTitle?: string;
   /** Fields to set back (#206); null deletes the field. */
@@ -232,8 +229,11 @@ export function planPutBack(args: {
         if (write.archived === undefined && write.fields === undefined) continue;
       } else if (before !== note.body) {
         write.body = before;
-        if (note.titleSource === 'words') {
-          write.newTitle = firstWordsTitle(before);
+        // The title the text put back gives (`bodyTitle`, 2026-12-05):
+        // Eric's and a model's stay, but a plain note's heading names it.
+        const named = bodyTitle(note, before);
+        if (named) {
+          write.newTitle = named.title;
           write.title = write.newTitle;
         }
         // Its own record names the text it replaces, so its put back finds it.

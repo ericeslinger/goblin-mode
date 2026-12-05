@@ -142,7 +142,8 @@ export const INSTRUCTIONS = [
     "create_note) with '✳' and your name, e.g. '✳ Claude:' or '✳ Gemini:', so Eric can tell " +
     'it from his; capture adds the mark to its ' +
     "summary itself. A note's titleSource says where its title came from: words (Eric's first " +
-    'words), llm (a title the server gave it) or user (Eric set it, or asked for it). A ' +
+    "words, or the '# ' heading a note starts with, which names it), llm (a title the server " +
+    'gave it) or user (Eric set it, or asked for it). A ' +
     'title Eric set is his words: change it only when he asks you to. The tool no longer ' +
     'refuses to (update_note title), so keeping to that is yours.',
   'When Eric says "garden this": find the project with list_concepts, then list the candidate ' +
@@ -305,7 +306,8 @@ export function buildServer(
     {
       title: 'Create a note',
       description:
-        'A new note in markdown. Without a title, the app shows its first words. ' +
+        'A new note in markdown. Without a title, the app shows its first words; a note ' +
+        "whose first line is a '# ' heading is named by that heading, over a title given. " +
         "Use Eric's words verbatim when filing something he said.",
       inputSchema: {
         body: z.string().min(1),
@@ -611,7 +613,8 @@ export function buildServer(
       description:
         'Join notes, in the order given, into one new note, each whole with a blank line ' +
         'between. The originals are archived (not deleted) and point to it, and links to their ' +
-        'titles follow to the new note. Without a title, the first note decides it.',
+        'titles follow to the new note. Without a title, the first note decides it; a merged ' +
+        "note that starts with a '# ' heading is named by it, over a title given.",
       inputSchema: {
         ids: z.array(z.string().min(1)).min(2).max(20),
         title: z.string().optional(),

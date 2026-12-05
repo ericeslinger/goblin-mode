@@ -633,4 +633,77 @@ describe('NoteBack (#112)', () => {
       expect(notes.holdInstructions).toHaveBeenCalledWith('n1', 'File under Pottery');
     });
   });
+
+  describe('a plain note’s name (2026-12-05)', () => {
+    const ESSAY = '# Software, Creative Work and AI\n\nI have been thinking.';
+    const essay = (over: Partial<NoteRecord> = {}): NoteRecord => ({
+      ...noteRecord('essay', ESSAY),
+      title: 'Software, Creative Work and AI',
+      ...over,
+    });
+    const field = (el: HTMLElement) =>
+      [...el.querySelectorAll('label')]
+        .find((l) => l.textContent!.trim().startsWith('Name'))!
+        .querySelector('input')!;
+    const button = (el: HTMLElement, name: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent!.trim() === name);
+    const stable = () => TestBed.inject(ApplicationRef).whenStable();
+
+    it('shows the name and who gave it', async () => {
+      const { el } = await render(essay(), []);
+      expect(field(el).value).toBe('Software, Creative Work and AI');
+      expect(field(el).getAttribute('aria-describedby')).toBe('named-by');
+      expect(el.querySelector('#named-by')!.textContent!.trim()).toBe('Named by its heading.');
+      expect(button(el, 'Name it from its text')).toBeUndefined();
+      const said = async (over: Partial<NoteRecord>) => {
+        TestBed.resetTestingModule();
+        const { el } = await render(essay(over), []);
+        return el.querySelector('#named-by')!.textContent!.trim();
+      };
+      expect(await said({ titleSource: 'llm', title: 'AI essay' })).toBe(
+        'Named by Mossgoblin from its text.',
+      );
+      expect(await said({ body: 'kiln log', title: 'kiln log' })).toBe('Named by its first words.');
+      expect(await said({ titleSource: 'user', title: 'Mine' })).toBe('Named by you.');
+    });
+
+    it('saves a name as Eric’s own, and refuses an empty one in words', async () => {
+      const { el, notes } = await render(essay(), []);
+      field(el).value = 'The essay';
+      button(el, 'Save name')!.click();
+      await stable();
+      expect(notes.rename).toHaveBeenCalledWith('essay', 'The essay');
+      expect(el.querySelector('[role="status"]')!.textContent).toContain('Name saved.');
+      notes.rename.mockClear();
+      field(el).value = '   ';
+      button(el, 'Save name')!.click();
+      await stable();
+      expect(notes.rename).not.toHaveBeenCalled();
+      expect(el.querySelector('[role="status"]')!.textContent).toContain('A note needs a name');
+      expect(field(el).value).toBe('Software, Creative Work and AI');
+    });
+
+    it('names it from its text again when Eric named it', async () => {
+      const { el, notes } = await render(essay({ titleSource: 'user', title: 'Mine' }), []);
+      button(el, 'Name it from its text')!.click();
+      await stable();
+      expect(notes.nameFromText).toHaveBeenCalledWith('essay');
+      expect(el.querySelector('[role="status"]')!.textContent).toContain(
+        'Named from its text again.',
+      );
+    });
+
+    it('is not offered on a recipe, a concept, a template or a sealed note', async () => {
+      for (const over of [
+        { kind: 'recipe' },
+        { kind: 'concept' },
+        { kind: 'template' },
+        { locked: true },
+      ] as Partial<NoteRecord>[]) {
+        TestBed.resetTestingModule();
+        const { el } = await render(essay(over), []);
+        expect(el.querySelector('#named-by')).toBeNull();
+      }
+    });
+  });
 });

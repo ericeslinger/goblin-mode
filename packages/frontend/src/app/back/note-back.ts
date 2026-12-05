@@ -22,6 +22,7 @@ import {
   TRASH_DAYS,
   effectiveMode,
   madeLine,
+  namedBy,
   normalizeName,
   paths,
   shareKindOf,
@@ -62,7 +63,8 @@ function stamp(ms: number | undefined): string {
  * Claude changed on it; the notes linking here; a concept's or a
  * template's settings; how the note takes new material and its
  * Instructions for Claude (a template's since #111, any note's that
- * takes them since #231); for a grocery list, which dinners want each
+ * takes them since #231); a plain note's name, and who gave it
+ * (2026-12-05); for a grocery list, which dinners want each
  * item (#207); its tags, History and Map, Archive, and Delete (#217),
  * which puts it in Trash after a one-line confirm, and its public copy
  * (Share a copy, 2026-11-26). The front keeps the
@@ -123,6 +125,32 @@ function stamp(ms: number | undefined): string {
         </div>
       } @else if (note().kind === 'concept') {
         <app-concept-header side="back" [note]="note()" />
+      } @else if (note().kind === 'text' && !note().locked) {
+        <!--
+          A plain note's name (2026-12-05): its heading's, its first
+          words', the titler's, or Eric's own, saved here. The field shows
+          the stored name except while it has focus.
+        -->
+        <form class="settings" (submit)="saveName($event, name)">
+          <div class="name-row">
+            <label class="instructions">
+              Name
+              <input #name type="text" aria-describedby="named-by" />
+            </label>
+            <button type="submit">Save name</button>
+          </div>
+          <p class="hint" id="named-by">{{ namedByLine() }}</p>
+          @if (note().titleSource === 'user') {
+            <p class="hint">
+              <button type="button" class="link" (click)="nameFromText()">
+                Name it from its text
+              </button>
+            </p>
+          }
+          @if (nameStatus()) {
+            <p class="hint" role="status">{{ nameStatus() }}</p>
+          }
+        </form>
       } @else if (note().kind === 'template') {
         <div class="settings">
           <label>
@@ -461,13 +489,15 @@ function stamp(ms: number | undefined): string {
     .inline input {
       width: 5em;
     }
-    .send {
+    .send,
+    .name-row {
       display: flex;
       flex-wrap: wrap;
       gap: var(--space-2);
       align-items: end;
     }
-    .send label {
+    .send label,
+    .name-row label {
       flex: 1 1 12em;
     }
     .hold {
@@ -714,6 +744,24 @@ export class NoteBack {
     return 'Claude adds new material as it sees fit.';
   });
   private readonly instructionsBox = viewChild<ElementRef<HTMLTextAreaElement>>('instructions');
+  private readonly nameBox = viewChild<ElementRef<HTMLInputElement>>('name');
+  /** Which note's name the Name field shows. */
+  private nameShown?: string;
+  /** What Save name or Name it from its text just did, said once. */
+  protected readonly nameStatus = signal('');
+  /** Who named a plain note, said under its Name (2026-12-05). */
+  protected readonly namedByLine = computed(() => {
+    switch (namedBy(this.note())) {
+      case 'user':
+        return 'Named by you.';
+      case 'heading':
+        return 'Named by its heading.';
+      case 'llm':
+        return 'Named by Mossgoblin from its text.';
+      default:
+        return 'Named by its first words.';
+    }
+  });
   /** Instructions typed and kept on the device, waiting for the pause to write. */
   private typed?: { id: string; text: string; timer: ReturnType<typeof setTimeout> };
   /** Which template's instructions the field shows. */
@@ -728,6 +776,7 @@ export class NoteBack {
       untracked(() => {
         this.archiveStatus.set('');
         this.confirmingDelete.set(false);
+        this.nameStatus.set('');
       });
     });
     // Watch the note's run while it has one (#144 step 3).
@@ -767,6 +816,15 @@ export class NoteBack {
       if (!box || (box === doc.activeElement && this.shown === id)) return;
       box.value = text;
       this.shown = id;
+    });
+    // The Name field likewise: a name arriving (its heading's, the
+    // titler's) never lands on a name being typed.
+    effect(() => {
+      const box = this.nameBox()?.nativeElement;
+      const { id, title } = this.note();
+      if (!box || (box === doc.activeElement && this.nameShown === id)) return;
+      box.value = title;
+      this.nameShown = id;
     });
     // A page closed with the field focused never fires change (#200).
     const onPageHide = () => this.writeInstructions();
@@ -810,6 +868,33 @@ export class NoteBack {
     if (!this.typed && value.trim() === (this.note().instructions ?? '')) return;
     this.typeInstructions(value);
     this.writeInstructions();
+  }
+
+  /**
+   * Save name (2026-12-05): the name as Eric's own, through the same
+   * kept rename as a recipe's (#205). An empty one is refused, in words.
+   */
+  protected saveName(event: Event, input: HTMLInputElement): void {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name) {
+      this.nameStatus.set('A note needs a name; type one, or keep the one it has.');
+      input.value = this.note().title;
+      return;
+    }
+    this.notes.rename(this.note().id, name);
+    input.value = name;
+    this.nameStatus.set('Name saved.');
+  }
+
+  /** Name it from its text (2026-12-05): Eric's name dropped. */
+  protected nameFromText(): void {
+    this.notes.nameFromText(this.note().id);
+    this.nameStatus.set('Named from its text again.');
+    // The line holding the button goes: the keyboard goes to the field,
+    // which shows the name the text gives as it arrives.
+    this.nameShown = undefined;
+    this.nameBox()?.nativeElement.focus();
   }
 
   protected setServings(value: string): void {

@@ -205,4 +205,84 @@ describe('titleNote', () => {
     );
     expect(outcome).toBe('stale');
   });
+
+  describe('a plain note named by its heading (2026-12-05)', () => {
+    const ESSAY = '# Software, Creative Work and AI\n\nI have been thinking about it.';
+    const HEADING = 'Software, Creative Work and AI';
+
+    it('puts a model title right with the heading, never asking the model', async () => {
+      const store = fakeStore();
+      const titler = vi.fn(async () => 'AI and creative work');
+      const titled = { body: ESSAY, title: 'AI and creative work', titleSource: 'llm' };
+      const outcome = await titleNote(
+        store,
+        titler,
+        'u1',
+        'n1',
+        note({ ...titled, titleHash: 'h', settledAt: 3 }),
+        note({ ...titled, titleHash: 'h', kind: 'text', settledAt: 7 }),
+      );
+      expect(outcome).toBe('heading');
+      expect(titler).not.toHaveBeenCalled();
+      expect(store.titleHash).not.toHaveBeenCalled();
+      expect(store.setTitle).toHaveBeenCalledWith('u1', 'n1', 7, HEADING, undefined, 'words');
+    });
+
+    it('puts it right with no titler at all, as in the emulator', async () => {
+      const store = fakeStore();
+      const after = note({ body: ESSAY, title: 'Software, Creative Work and', settledAt: 7 });
+      expect(await titleNote(store, null, 'u1', 'n1', undefined, after)).toBe('heading');
+      expect(store.setTitle).toHaveBeenCalledWith('u1', 'n1', 7, HEADING, undefined, 'words');
+    });
+
+    it('writes nothing when the heading already names it', async () => {
+      const store = fakeStore();
+      const titler = vi.fn(async () => 'x');
+      const after = note({ body: ESSAY, title: HEADING, titleSource: 'words', settledAt: 7 });
+      expect(await titleNote(store, titler, 'u1', 'n1', undefined, after)).toBe('skipped');
+      expect(titler).not.toHaveBeenCalled();
+      expect(store.setTitle).not.toHaveBeenCalled();
+    });
+
+    it("never replaces Eric's own name, heading or not", async () => {
+      const store = fakeStore();
+      const titler = vi.fn(async () => 'x');
+      const after = note({ body: ESSAY, title: 'Mine', titleSource: 'user', settledAt: 7 });
+      expect(await titleNote(store, titler, 'u1', 'n1', undefined, after)).toBe('skipped');
+      expect(titler).not.toHaveBeenCalled();
+      expect(store.setTitle).not.toHaveBeenCalled();
+    });
+
+    it('asks only at a settle, as before', async () => {
+      const store = fakeStore();
+      const at = note({ body: ESSAY, title: 'Old', titleSource: 'llm', settledAt: 7 });
+      expect(await titleNote(store, null, 'u1', 'n1', at, at)).toBe('skipped');
+      expect(store.setTitle).not.toHaveBeenCalled();
+    });
+
+    it('reports a heading title that lost the race with another settle', async () => {
+      const after = note({ body: ESSAY, title: 'Old', titleSource: 'llm', settledAt: 7 });
+      expect(await titleNote(fakeStore(false), null, 'u1', 'n1', undefined, after)).toBe('stale');
+    });
+
+    it('asks the model of a heading gone, of a deeper heading, and of other kinds', async () => {
+      for (const after of [
+        note({ body: 'Software, Creative Work and AI, a few thoughts', settledAt: 7 }),
+        note({ body: `#${ESSAY}`, settledAt: 7 }),
+        note({ body: ESSAY, kind: 'template', settledAt: 7 }),
+      ]) {
+        const store = fakeStore();
+        const titler = vi.fn(async () => 'Thoughts');
+        expect(await titleNote(store, titler, 'u1', 'n1', undefined, after)).toBe('written');
+        expect(titler).toHaveBeenCalledTimes(1);
+        expect(store.setTitle).toHaveBeenCalledWith(
+          'u1',
+          'n1',
+          7,
+          'Thoughts',
+          hashOf('Thoughts', after.body),
+        );
+      }
+    });
+  });
 });

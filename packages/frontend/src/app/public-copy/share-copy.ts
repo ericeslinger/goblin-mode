@@ -13,6 +13,7 @@ import {
   SHARE_FILE_PDF_MAX_BYTES,
   SHARE_TITLE_MAX,
   type ShareKind,
+  headingTitle,
   isShareAttachmentId,
   shareKindOf,
   shareSource,
@@ -235,8 +236,9 @@ export function attachmentIdsOf(body: string): string[] {
 
 /**
  * `body` without its first line when that line is the title (a note's
- * title is often its first words): the page shows the title once, as
- * its heading.
+ * title is often its first words, or since 2026-12-05 its opening
+ * heading, read as words: emphasis and closing marks dropped): the page
+ * shows the title once, as its heading.
  */
 export function withoutTitleLine(body: string, title: string): string {
   const lines = body.split('\n');
@@ -246,7 +248,7 @@ export function withoutTitleLine(body: string, title: string): string {
     .trim()
     .replace(/^#{1,6}\s+/, '')
     .trim();
-  if (line !== title) return body;
+  if (line !== title && headingTitle(lines[first]) !== title) return body;
   return lines
     .slice(first + 1)
     .join('\n')

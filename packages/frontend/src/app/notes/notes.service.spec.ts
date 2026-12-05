@@ -1986,6 +1986,150 @@ describe('NotesService', () => {
     expect(api.set.mock.lastCall![2]).not.toHaveProperty('title');
   });
 
+  describe('a note named by its heading (2026-12-05)', () => {
+    const ESSAY = '# Software, Creative Work and AI\n\nI have been thinking.';
+    const HEADING = 'Software, Creative Work and AI';
+    const at = (ms: number) => ({ toMillis: () => ms });
+
+    it('a save names it by its heading, over a Claude title', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([{ id: 'n1', data: { body: 'x', title: 'AI and creative work', titleSource: 'llm' } }]);
+      notes.save('n1', ESSAY);
+      expect(api.set.mock.lastCall![2]).toMatchObject({ title: HEADING, titleSource: 'words' });
+    });
+
+    it('a heading edited renames it; taken out, first words name it', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([{ id: 'n1', data: { body: ESSAY, title: HEADING, titleSource: 'words' } }]);
+      notes.save('n1', ESSAY.replace('and AI', 'and Machines'));
+      expect(api.set.mock.lastCall![2]).toMatchObject({
+        title: 'Software, Creative Work and Machines',
+        titleSource: 'words',
+      });
+      notes.save('n1', 'Software, creative work and machines, at length');
+      expect(api.set.mock.lastCall![2]).toMatchObject({
+        title: 'Software, creative work and machines, at',
+        titleSource: 'words',
+      });
+    });
+
+    it('a new note typed with a heading first is named by it', () => {
+      const { notes, api, signIn } = setup();
+      signIn('u1');
+      notes.save('n1', ESSAY);
+      expect(api.set.mock.lastCall![2]).toMatchObject({
+        kind: 'text',
+        title: HEADING,
+        titleSource: 'words',
+      });
+    });
+
+    it('a name Eric set wins over the heading', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([{ id: 'n1', data: { body: ESSAY, title: 'Mine', titleSource: 'user' } }]);
+      notes.save('n1', `${ESSAY}\nmore`);
+      expect(api.set.mock.lastCall![2]).not.toHaveProperty('title');
+    });
+
+    it('a template is named by its first words, as before', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([{ id: 't1', data: { body: 'x', kind: 'template', title: 'x', titleSource: 'words' } }]);
+      notes.save('t1', '# One two three four five six seven\n- item');
+      expect(api.set.mock.lastCall![2]).toMatchObject({ title: 'One two three four five six' });
+    });
+
+    it('leaving a note mistitled before puts it right, its place in the list kept', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      const read = { updatedAt: at(5), settledAt: at(9) };
+      push([
+        { id: 'essay', data: { body: ESSAY, title: 'AI essay', titleSource: 'llm', ...read } },
+        { id: 'right', data: { body: ESSAY, title: HEADING, titleSource: 'words', ...read } },
+        { id: 'mine', data: { body: ESSAY, title: 'Mine', titleSource: 'user', ...read } },
+        {
+          id: 'plain',
+          data: { body: 'no heading here', title: 'Plain', titleSource: 'llm', ...read },
+        },
+      ]);
+      for (const id of ['essay', 'right', 'mine', 'plain']) notes.settle(id);
+      expect(api.set.mock.calls.map(([, path, data]) => [path, data])).toEqual([
+        ['users/u1/notes/essay', { title: HEADING, titleSource: 'words' }],
+      ]);
+    });
+
+    it('renames a plain note as Eric’s own, any name, kept on the device until the server has it', async () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([
+        { id: 'n1', data: { body: ESSAY, title: HEADING, titleSource: 'words' } },
+        { id: 'n2', data: { body: 'Kiln', title: 'Kiln', titleSource: 'words' } },
+      ]);
+      // A name another note has is no bar: plain notes' names need not be unique.
+      expect(notes.rename('n1', ' Kiln ')).toEqual([]);
+      expect(api.set.mock.lastCall!.slice(1)).toEqual([
+        'users/u1/notes/n1',
+        {
+          title: 'Kiln',
+          titleSource: 'user',
+          updatedAt: 'SERVER_TIME',
+          updatedBy: 'user',
+          deviceId: notes.deviceId(),
+        },
+        true,
+      ]);
+      expect(localStorage.getItem(PENDING_NAMES_KEY)).toContain('Kiln');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(localStorage.getItem(PENDING_NAMES_KEY) ?? '{}').not.toContain('Kiln');
+      // An edit of the heading leaves Eric's name, once the cache has it.
+      push([
+        { id: 'n1', data: { body: ESSAY, title: 'Kiln', titleSource: 'user' } },
+        { id: 'n2', data: { body: 'Kiln', title: 'Kiln', titleSource: 'words' } },
+      ]);
+      notes.save('n1', ESSAY.replace('and AI', 'and Machines'));
+      expect(api.set.mock.lastCall![2]).not.toHaveProperty('title');
+    });
+
+    it('refuses an empty name, writing nothing', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([{ id: 'n1', data: { body: ESSAY, title: HEADING, titleSource: 'words' } }]);
+      expect(notes.rename('n1', '   ')).toEqual([]);
+      expect(api.set).not.toHaveBeenCalled();
+    });
+
+    it('names it from its text again: the heading, else first words', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([
+        { id: 'n1', data: { body: ESSAY, title: 'Mine', titleSource: 'user' } },
+        { id: 'n2', data: { body: 'kiln firing on Sunday', title: 'Mine', titleSource: 'user' } },
+        { id: 'n3', data: { body: ESSAY, title: HEADING, titleSource: 'words' } },
+      ]);
+      notes.nameFromText('n1');
+      notes.nameFromText('n2');
+      notes.nameFromText('n3');
+      expect(api.set.mock.calls.map(([, path, data]) => [path, data])).toEqual([
+        [
+          'users/u1/notes/n1',
+          expect.objectContaining({
+            title: HEADING,
+            titleSource: 'words',
+            updatedAt: 'SERVER_TIME',
+          }),
+        ],
+        [
+          'users/u1/notes/n2',
+          expect.objectContaining({ title: 'kiln firing on Sunday', titleSource: 'words' }),
+        ],
+      ]);
+    });
+  });
+
   it('settles a note that changed since its last settle, and only then', () => {
     const { notes, api, signIn, push } = setup();
     signIn('u1');

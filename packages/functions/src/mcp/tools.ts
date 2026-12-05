@@ -32,7 +32,7 @@ import {
   type ModuleId,
   moduleOn,
   contextForClaude,
-  firstWordsTitle,
+  bodyTitle,
   matchesSearch,
   nameIndex,
   normalizeName,
@@ -704,11 +704,21 @@ export class NotesTools {
   async createNote(args: { body: string; title?: string; tags?: string[] }) {
     if (!args.body.trim()) throw new ToolError('body must not be empty');
     const now = Timestamp.fromMillis(this.now());
+    // A title given is the assistant's (`llm`), but a note that starts
+    // with a heading is named by it, as every body write names it
+    // (`bodyTitle`, 2026-12-05).
+    const given = args.title?.trim();
+    const title = bodyTitle(
+      { kind: 'text', titleSource: given ? 'llm' : undefined },
+      args.body,
+    ) ?? {
+      title: given,
+      titleSource: 'llm',
+    };
     const data = Note.parse({
       kind: 'text',
       body: args.body,
-      title: args.title?.trim() || firstWordsTitle(args.body),
-      titleSource: args.title?.trim() ? 'llm' : 'words',
+      ...title,
       links: resolveLinks(targetsOf(args.body), await this.names()),
       tags: args.tags ?? [],
       archived: false,
@@ -755,9 +765,10 @@ export class NotesTools {
         update['body'] = args.body;
         update['baseHash'] = await this.bodyHash(doc, current['body']);
         update['links'] = this.relink(args.body, names!, current['links']);
-        if (current['titleSource'] === 'words' && args.title === undefined) {
-          update['title'] = firstWordsTitle(args.body);
-        }
+        // The title the new text gives (`bodyTitle`, 2026-12-05): Eric's
+        // and a model's stay, but a plain note's heading names it. A
+        // title given with it is set below, as Eric's.
+        if (args.title === undefined) Object.assign(update, bodyTitle(current, args.body));
       }
       if (args.title !== undefined) {
         // Asked, a tool renames any note, a title Eric set too (Eric,
@@ -918,7 +929,7 @@ export class NotesTools {
         baseHash: await this.bodyHash(doc, current['body']),
         links: this.relink(result.body, names, current['links']),
       };
-      if (current['titleSource'] === 'words') update['title'] = firstWordsTitle(result.body);
+      Object.assign(update, bodyTitle(current, result.body));
       Note.parse({ ...current, ...update });
       await opts.also?.(tx);
       // The text stays in the form it was found in.

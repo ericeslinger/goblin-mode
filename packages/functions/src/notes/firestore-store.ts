@@ -1,4 +1,4 @@
-import { firstWordsTitle, hashForm, isSealed, paths, millisOf } from '@mossgoblin/schema';
+import { bodyTitle, hashForm, isSealed, paths, millisOf } from '@mossgoblin/schema';
 import {
   type DocumentSnapshot,
   FieldValue,
@@ -28,6 +28,7 @@ export function storedState(snap: DocumentSnapshot | undefined): NoteState | und
     // As stored: openState opens them, keepUnopened keeps them as they are.
     body: storedText(d, 'body'),
     title: storedText(d, 'title'),
+    ...(typeof d['kind'] === 'string' ? { kind: d['kind'] } : {}),
     titleSource: typeof d['titleSource'] === 'string' ? d['titleSource'] : undefined,
     ...(typeof d['titleHash'] === 'string' ? { titleHash: d['titleHash'] } : {}),
     updatedBy: d['updatedBy'] === 'claude' ? 'claude' : 'user',
@@ -168,7 +169,10 @@ export function firestoreNotesStore(
           updatedBy: current['updatedBy'] === 'claude' ? 'claude' : 'user',
           deviceId: MERGE_DEVICE,
         };
-        if (current['titleSource'] === 'words') update['title'] = firstWordsTitle(write.body);
+        // The title the merged text gives, as every body write does
+        // (`bodyTitle`, 2026-12-05): Eric's and a model's stay, but a
+        // plain note's heading names it.
+        Object.assign(update, bodyTitle(current, write.body));
         // Sealed under the note's own id, as every write is.
         tx.update(ref, await sealFields(codec, noteId, update));
         return true;
@@ -179,7 +183,7 @@ export function firestoreNotesStore(
       return codec.titleHash(noteId, title, text);
     },
 
-    setTitle(uid, noteId, forSettledAt, title, titleHash) {
+    setTitle(uid, noteId, forSettledAt, title, titleHash, source = 'llm') {
       const ref = db.doc(paths.note(uid, noteId));
       return db.runTransaction(async (tx) => {
         const note = await tx.get(ref);
@@ -189,8 +193,9 @@ export function firestoreNotesStore(
         // and deviceId stay the writer's. Sealed, as every write is
         // (2026-11-15); the hash is keyed (2026-11-22). Without one an
         // old hash may stay: it covers its own title, so it matches only
-        // a title the same as this one, of the same text.
-        const update = { title, titleSource: 'llm', ...(titleHash ? { titleHash } : {}) };
+        // a title the same as this one, of the same text, and only an
+        // `llm` title's hash is ever read (a heading's title has none).
+        const update = { title, titleSource: source, ...(titleHash ? { titleHash } : {}) };
         tx.update(ref, await sealFields(codec, noteId, update));
         return true;
       });

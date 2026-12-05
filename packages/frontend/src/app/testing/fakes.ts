@@ -196,6 +196,7 @@ export class FakeNotes {
   holdInstructions = vi.fn((_id: string, _text: string) => true);
   holdName = vi.fn((_id: string, name: string) => !!name.trim());
   rename = vi.fn((_id: string, _name: string) => [] as string[]);
+  nameFromText = vi.fn((_id: string) => undefined);
   sendToAssistant = vi.fn((_id: string, _ask: string) => undefined);
   clip = vi.fn((_body: string, _title: string, _source: { url?: string; feedItemId: string }) => {
     const id = `clip${++this.n}`;

@@ -10,6 +10,7 @@ import {
   Note,
   SEALED_FORMS,
   firstWordsTitle,
+  headingTitle,
   normalizeName,
   planSlots,
   resolveLinks,
@@ -126,9 +127,8 @@ export async function capture(
       .trim();
     const base =
       summary ||
-      firstWordsTitle(text)
-        .replace(/[[\]|]/g, '')
-        .trim() ||
+      // The title the text would give a note of its own (2026-12-05).
+      (headingTitle(text) ?? firstWordsTitle(text)).replace(/[[\]|]/g, '').trim() ||
       (args.kind === 'idea' ? 'Idea' : 'Question');
     let title = base;
     for (let n = 1; index.has(normalizeName(title)); n++) {
