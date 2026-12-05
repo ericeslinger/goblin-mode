@@ -20,6 +20,8 @@ export interface NoteState {
   updatedAt?: number;
   createdAt?: number;
   settledAt?: number;
+  /** Its kind (`text` when absent): only a plain note is named by its heading (2026-12-05). */
+  kind?: string;
   titleSource?: string;
   /** What a model title was made from, keyed (`noteTitleHash`, 2026-11-22). */
   titleHash?: string;

@@ -391,6 +391,86 @@ describe('noteTitle', () => {
   });
 });
 
+describe('noteTitle, a note named by its heading (2026-12-05)', () => {
+  const settled = { settledAt: Timestamp.fromMillis(T) };
+  const essay = '# Software, Creative Work and AI\n\nI have been thinking about it for weeks.';
+
+  it('writes the heading as its title, sealed, as words, never asking the model', async () => {
+    const after = sealedNote(essay, {
+      ...settled,
+      title: seal('title', 'AI and creative work'),
+      titleSource: 'llm',
+      titleHash: 'k1.old',
+    });
+    store.set(NOTE, copy(after) as Data);
+    const titler = vi.fn(async () => 'AI and creative work');
+    const out = await titleOnWrite(
+      fakeDb(store),
+      new NoteCodec(UID, keyFor),
+      titler,
+      UID,
+      ID,
+      snapOf(sealedNote(essay)),
+      snapOf(after),
+      log,
+    );
+    expect(out).toBe('heading');
+    expect(titler).not.toHaveBeenCalled();
+    const now = store.get(NOTE)!;
+    expect(isSealed(now['title'])).toBe(true);
+    expect(open('title', now['title'])).toBe('Software, Creative Work and AI');
+    expect(now['titleSource']).toBe('words');
+    expect(now['body']).toBe(after['body']);
+    expect(now['updatedAt']).toEqual(after['updatedAt']);
+  });
+
+  it("leaves Eric's own name as it is", async () => {
+    const after = sealedNote(essay, {
+      ...settled,
+      title: seal('title', 'Mine'),
+      titleSource: 'user',
+    });
+    store.set(NOTE, copy(after) as Data);
+    const out = await titleOnWrite(
+      fakeDb(store),
+      new NoteCodec(UID, keyFor),
+      null,
+      UID,
+      ID,
+      snapOf(sealedNote(essay)),
+      snapOf(after),
+      log,
+    );
+    expect(out).toBe('skipped');
+    expect(store.get(NOTE)).toEqual(after);
+  });
+
+  it('a merge of two writes names the merged text by its heading', async () => {
+    const base = 'one\ntwo';
+    store.set(`${NOTE}/replaced/${keyed(base)}`, {
+      body: seal('body', base),
+      writtenAt: Timestamp.fromMillis(T - 120_000),
+    });
+    const before = sealedNote(`${base}\nthree`, {
+      deviceId: 'phone',
+      baseHash: keyed(base),
+      title: seal('title', 'Counting'),
+      titleSource: 'llm',
+    });
+    const after = sealedNote(`# Numbers\n${base}`, {
+      title: seal('title', 'Counting'),
+      titleSource: 'llm',
+      deviceId: 'laptop',
+      baseHash: keyed(base),
+    });
+    expect((await history(before, after)).merged).toBe('merged');
+    const now = store.get(NOTE)!;
+    expect(open('body', now['body'])).toBe('# Numbers\none\ntwo\nthree');
+    expect(open('title', now['title'])).toBe('Numbers');
+    expect(now['titleSource']).toBe('words');
+  });
+});
+
 describe('the write that seals a plain note (2026-11-15)', () => {
   it('History keeps the plain version sealed, the merge finds its base', async () => {
     // The app writes over the plain text it was showing: the body sealed

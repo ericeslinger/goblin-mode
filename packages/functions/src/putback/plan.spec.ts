@@ -105,6 +105,26 @@ describe('planPutBack', () => {
     });
   });
 
+  it('names a plain note by the heading of the text put back, over a model title (2026-12-05)', () => {
+    const a = note('a', { body: 'tidied text', title: 'Tidy', titleSource: 'llm', baseHash: 'h' });
+    const back = (n: NoteFacts, text: string) =>
+      planPutBack({
+        run: run(),
+        base: run(),
+        depth: 0,
+        notes: notes(n),
+        textBefore: new Map([['a', text]]),
+      }).writes;
+    expect(back(a, '# Kiln notes\ncone 6')).toEqual([
+      { id: 'a', title: 'Kiln notes', body: '# Kiln notes\ncone 6', newTitle: 'Kiln notes' },
+    ]);
+    // No heading: the model's title stays, as before.
+    expect(back(a, 'kiln notes')).toEqual([{ id: 'a', title: 'Tidy', body: 'kiln notes' }]);
+    // A recipe is not named by a heading.
+    const r = { ...a, kind: 'recipe', titleSource: 'user', title: 'Bread' };
+    expect(back(r, '# Loaf')).toEqual([{ id: 'a', title: 'Bread', body: '# Loaf' }]);
+  });
+
   it('keeps a title Eric set', () => {
     const plan = planPutBack({
       run: run(),

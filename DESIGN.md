@@ -121,7 +121,7 @@ interface Note {
   kind: 'text' | 'sketch' | 'concept'; // also template, context, recipe, mealplan, pantry, clipping (#163)
   body: string;                 // markdown-lite
   title: string;                // shown title
-  titleSource: 'words' | 'llm' | 'user';
+  titleSource: 'words' | 'llm' | 'user'; // words: first words or opening heading (2026-12-05)
   conceptType?: 'person' | 'project' | 'mood' | 'other';  // kind == 'concept'
   synonyms?: string[];          // kind == 'concept'
   parent?: string;              // conceptType == 'project' (#41)
@@ -1671,6 +1671,82 @@ this date) has no matching hash and is asked for as before; Eric's own
 (`user`) is never asked for or replaced. The hash is keyed whatever
 the note's form, so no plain hash of a sealed note's words is stored;
 with no key, the model is asked and the title written without one.
+
+**A note that starts with a heading is named by it (Eric,
+2026-12-05).** Eric: "I can't seem to change the title on a
+mossgoblin note, after the assistant sets it. My ai and creative work
+essay, for example, has an H1 first line, which should get picked up
+as the title, but something retitled it, and then there does not
+seem to be a way to change it." The heading was read only as first
+words (its `#` dropped, cut to six), so the titler replaced it at the
+next settle, and from then the app kept the model's title; the app
+had no rename for a plain note, only for recipes and concepts. Now:
+
+- *The rule.* When the first non-empty line of a plain note (kind
+  `text`, what capture makes) is a level-one ATX heading (`# text`;
+  `#text` is a tag, `## text` and deeper are sections), the heading's
+  words are its title: links read as the words they show, emphasis
+  and closing `#`s dropped, cut only past 120 characters
+  (`headingTitle`, `packages/schema/src/title.ts`). A heading edited
+  renames the note at the next save; a heading taken out returns it to
+  first words, then the titler at the next settle. Recipes, concepts,
+  clippings, meal plans, the pantry and templates keep their own
+  naming.
+- *Precedence.* A title Eric set (`user`) wins over a heading; a
+  heading wins over a model title (`llm`) and first words. This
+  changes "the app keeps Claude's title" (Titles on settle, above) for
+  a note that starts with a heading: there the heading's title is
+  written over Claude's. Without a heading, Claude's title is kept as
+  before.
+- *Stored as `words`, no schema change.* The note's own text gives
+  the title and every write gives it again, as with first words, so a
+  new `titleSource` would add nothing a reader of the body cannot see,
+  while costing a stored-schema and rules change and teaching every
+  reader of `titleSource` a fourth value. The back tells "its heading"
+  from "its first words" by reading the body (`namedBy`).
+- *One rule for every writer.* `bodyTitle` decides the title a body
+  write gives, or that the note keeps its own: the app's save and
+  create, and on the server `create_note`, `update_note`'s body,
+  every line edit (`add_lines`, ticks, `capture` onto a page, an
+  assistant's answer under an item), `split_note`'s pieces and what is
+  left, `merge_notes`, `use_template`, Put back, and noteHistory's
+  merge of two writes. A title given to `create_note` or `merge_notes`
+  (stored `llm`) gives way to a heading; `update_note`'s `title` is
+  stored `user`, as before, so it stands over a heading.
+- *The titler never asks the model for one.* `wantsClaudeTitle`
+  passes over a plain note named by its heading, and at a settle
+  `noteTitle` writes the heading's title (`words`, no `titleHash`, no
+  model, no titler needed, so the emulator does it too) when the
+  title there is another and not Eric's. A sealed note's heading title
+  is sealed as any title is.
+- *Notes titled before come right with no typing.* Leaving such a note
+  (`settle`) writes its heading's title from the app, title and source
+  only, `updatedAt` untouched so it keeps its place; any save does the
+  same, and so does the server at the next settle. A note never
+  opened again keeps its old title until it is. No migration.
+- *The share page* drops a first line that is the title read as a
+  heading too (`withoutTitleLine`), so a heading with emphasis is not
+  shown twice.
+
+**Rename a plain note (2026-12-05).** The back of a plain note has a
+Name field showing its title, with Save name: the name is Eric's own
+(`titleSource: 'user'`), written through NotesService and kept on the
+device until the server has it, as a recipe's or a concept's rename is
+(#205), so it works offline; an empty name is refused in words. Under
+it the back says who named it: "Named by you.", "Named by its
+heading.", "Named by Mossgoblin from its text." or "Named by its
+first words." When Eric named it, "Name it from its text" drops his
+name: the note takes its heading's or first words' title again, and
+the write moves `updatedAt`, so leaving it settles it and the titler
+may name it. A plain note's name need not be unique: unlike a
+recipe's or a concept's, nothing refuses one another note has. Links
+resolve as before: `nameIndex` already indexes every live note's
+title, concepts first, then other notes in list order, first one
+wins, so a renamed note answers to `[[new name]]` where no concept or
+earlier note does, and stops answering to its old title, as any title
+change (first words, the titler) always did. A link's stored id is
+resolved when the linking note is saved. A sealed note whose key is
+not on the device shows no Name field: its title is not known there.
 
 **Claude credentials: workload identity federation, no API key (Eric,
 2026-10-06; replaces the `ANTHROPIC_API_KEY` secret planned on
@@ -6728,7 +6804,7 @@ it, one backticked tool name per row.
 | `search_notes` | Notes whose title, text or synonyms hold every word of a query | Search paragraph below |
 | `list_notes` | Recent notes, newest first, optionally since a time or of one kind | Search paragraph below, Recipes (#127) |
 | `get_note` | One note in full with its kind, links, backlinks and Drive files; `takes`, how it takes new material (mode, set or inherited, and `modeBrief`); its `source.url`, and a recipe's `importState` and `importError` (2026-11-15); `shared: true` when Eric shared a public copy, never its link (2026-11-26) | Links and concepts (#28), Document modes (#231), Importing a recipe (#128), Sharing a public copy |
-| `create_note` | A new markdown note (`updatedBy: 'claude'`) | As built, below |
+| `create_note` | A new markdown note (`updatedBy: 'claude'`); one whose first line is a `# ` heading is named by it, over a title given (2026-12-05) | As built, below; Titles |
 | `create_concept` | A new person, project or other concept; refused if a name is taken; a project's stages, item tags and stage; a deleted concept's name brings it back from Trash (#217) | Organize tools (#34), Projects (#41), Stages and items |
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
@@ -6744,7 +6820,7 @@ it, one backticked tool name per row.
 | `get_context` | Eric's Context for Claude, the context note's text, with his put backs and reroutes under Corrections; with Habits on, today's habits, each due, done or skipped (2026-11-21) | Context for Claude (#113), Learn from the correction (#239), Habits (#324) |
 | `link_notes` | Adds a `See also [[...]]` line at the end of a note | Organize tools (#34) |
 | `split_note` | Cuts a note into pieces, refusing any rewording | Organize tools (#34) |
-| `merge_notes` | Joins notes into a new one, archiving the originals | Organize tools (#34) |
+| `merge_notes` | Joins notes into a new one, archiving the originals; a merged text that starts with a `# ` heading is named by it, over a title given (2026-12-05) | Organize tools (#34), Titles |
 | `refile` | Concept type and other names; tags on any note; a project's parent, kind, status, stages, item tags and stage | Organize tools (#34), Stages and items |
 | `archive_note` | Archives or restores a note | Organize tools (#34) |
 | `list_queue` | The notes Eric sent to his assistant, oldest first, with his ask | Send to an assistant (#143) |
@@ -7054,7 +7130,8 @@ is slow.
   when he asks. The automatic titler is unchanged: it never writes
   over a `user` title. A tool's rename is stored as `user`, the title
   he asked for: as `llm` the titler would replace it at the next
-  settle (`wantsClaudeTitle` passes over only `user`), and recipes'
+  settle (`wantsClaudeTitle` passes over only `user`, and since
+  2026-12-05 a plain note named by its heading), and recipes'
   and concepts' names are kept as `user` (#205). A recipe's or
   concept's new name is refused when another note answers to it, and
   a concept keeps its old name as another name, as the app's rename

@@ -15,7 +15,7 @@ import {
   type ProjectStatus,
   type Touched,
   conceptId,
-  firstWordsTitle,
+  bodyTitle,
   nameIndex,
   normalizeName,
   resolveLinks,
@@ -374,8 +374,8 @@ export async function splitNote(ctx: ToolsContext, args: { id: string; parts: st
       data: {
         kind: 'text',
         body,
-        title: firstWordsTitle(body),
-        titleSource: 'words',
+        // Named by its heading when it starts with one, else its first words.
+        ...bodyTitle({ kind: 'text' }, body),
         tags: (current['tags'] as string[]) ?? [],
         archived: false,
         createdAt: now,
@@ -398,7 +398,8 @@ export async function splitNote(ctx: ToolsContext, args: { id: string; parts: st
       body,
       baseHash: await ctx.bodyHash(doc, current['body']),
     };
-    if (current['titleSource'] === 'words') update['title'] = firstWordsTitle(body);
+    // The title what is left gives (`bodyTitle`, 2026-12-05).
+    Object.assign(update, bodyTitle(current, body));
     // Each piece links back to the note it came from, where that
     // note's name, as it reads after the split, reaches it (#233).
     const after = nameIndex([
@@ -453,11 +454,18 @@ export async function mergeNotes(
     const originals = snaps.map((s) => ({ id: s.id, data: s.data()!, forms: s.forms }));
     const first = originals[0].data;
     const body = joined(originals.map((o) => String(o.data['body'] ?? '')));
-    const title = args.title?.trim()
-      ? { title: args.title.trim(), titleSource: 'llm' }
-      : first['titleSource'] === 'user'
+    // With no title given, the first note's own name stays; a title
+    // given is the assistant's (`llm`); but a merged text that starts
+    // with a heading is named by it over either but Eric's, as every
+    // body write names it (`bodyTitle`, 2026-12-05).
+    const given = args.title?.trim();
+    const title =
+      first['titleSource'] === 'user' && !given
         ? { title: first['title'], titleSource: 'user' }
-        : { title: firstWordsTitle(body), titleSource: 'words' };
+        : (bodyTitle({ kind: 'text', titleSource: given ? 'llm' : undefined }, body) ?? {
+            title: given,
+            titleSource: 'llm',
+          });
     // The originals' names, so links to them follow the merge.
     const synonyms = [
       ...new Map(

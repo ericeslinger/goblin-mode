@@ -29,7 +29,9 @@ Follow them; they are not repeated here.
   Decisions whatever the page's mode.
 - A title Eric set is his words: rename a note (`update_note`
   `title`) only when he asks; since 2026-11-15 the tool no longer
-  refuses, so the asking is the guard.
+  refuses, so the asking is the guard. A plain note whose first line
+  is a `# ` heading is named by that heading (2026-12-05), over a
+  title `create_note` or `merge_notes` is given.
 - Set `source` to the PR or session link when there is one.
 - Never file secrets, tokens or anything from `.env` files.
 - A project's stages and item tags, and where each item stands, are

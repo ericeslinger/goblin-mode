@@ -7,7 +7,7 @@ import {
   Note,
   SEALED_FORMS,
   effectiveMode,
-  firstWordsTitle,
+  bodyTitle,
   millisOf as millis,
   normalizeName,
   resolveLinks,
@@ -98,8 +98,8 @@ export async function useTemplate(ctx: ToolsContext, args: { id: string }) {
   const data = Note.parse({
     kind: 'text',
     body: skeleton,
-    title: firstWordsTitle(skeleton),
-    titleSource: 'words',
+    // A plain note: named by its heading when it starts with one.
+    ...bodyTitle({ kind: 'text' }, skeleton),
     links: resolveLinks(targetsOf(skeleton), await ctx.names()),
     tags: [],
     // A living note takes new material as its template does (#231),
