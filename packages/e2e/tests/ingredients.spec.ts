@@ -59,7 +59,7 @@ test('an ingredient is added, named again and told how it is sold, kept after a 
   ).toBeVisible();
   await expect(page.getByRole('list', { name: 'Other names of olive oil' })).toContainText('EVOO');
 
-  await page.getByRole('textbox', { name: 'Section' }).fill('Dry goods');
+  await page.getByRole('combobox', { name: 'Section' }).fill('Dry goods');
   await page.getByRole('textbox', { name: 'Sold as' }).fill('bottle');
   await page.getByRole('textbox', { name: 'How much one holds' }).fill('2');
   await page.getByRole('combobox', { name: 'Unit' }).first().selectOption('cup');
