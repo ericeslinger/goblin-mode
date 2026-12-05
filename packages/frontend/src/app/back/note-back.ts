@@ -872,7 +872,9 @@ export class NoteBack {
 
   /**
    * Save name (2026-12-05): the name as Eric's own, through the same
-   * kept rename as a recipe's (#205). An empty one is refused, in words.
+   * kept rename as a recipe's (#205). An empty one is refused, in words,
+   * and so is one a concept or a recipe answers to; one another plain
+   * note has is saved, with a word that a link may open either.
    */
   protected saveName(event: Event, input: HTMLInputElement): void {
     event.preventDefault();
@@ -882,9 +884,34 @@ export class NoteBack {
       input.value = this.note().title;
       return;
     }
-    this.notes.rename(this.note().id, name);
+    const id = this.note().id;
+    if (this.notes.rename(id, name).length) {
+      // A concept's or a recipe's name (2026-12-05): its links go there.
+      const owner = this.notes.find(this.notes.names().get(normalizeName(name)) ?? '');
+      const what = owner?.kind === 'recipe' ? 'a recipe' : 'a concept';
+      this.nameStatus.set(
+        `“${name}” already names ${what}, and a [[${name}]] link opens that, not this note. ` +
+          'Choose another name.',
+      );
+      return;
+    }
     input.value = name;
-    this.nameStatus.set('Name saved.');
+    // Another plain note of the name: which one a link opens can change.
+    const twin = this.notes
+      .notes()
+      .some(
+        (n) =>
+          n.id !== id &&
+          !n.archived &&
+          n.kind !== 'concept' &&
+          n.kind !== 'recipe' &&
+          normalizeName(n.title) === normalizeName(name),
+      );
+    this.nameStatus.set(
+      twin
+        ? `Name saved. Another note is named “${name}” too, so a [[${name}]] link may open either.`
+        : 'Name saved.',
+    );
   }
 
   /** Name it from its text (2026-12-05): Eric's name dropped. */

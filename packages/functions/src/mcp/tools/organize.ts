@@ -433,6 +433,27 @@ export async function splitNote(ctx: ToolsContext, args: { id: string; parts: st
   });
 }
 
+/**
+ * What a create_note or merge_notes result adds when the title it was
+ * given was not used (2026-12-05): the note starts with a `# ` heading,
+ * which names it (`bodyTitle`), so the assistant is told, and not left
+ * believing its title took. Nothing when no title was given, or it was
+ * used, or it is the heading's own.
+ */
+export function headingOverTitle(
+  given: string | undefined,
+  stored: { title: unknown; titleSource: unknown },
+): { namedByHeading: true; titleNotUsed: string; note: string } | Record<string, never> {
+  if (!given || stored.titleSource !== 'words' || stored.title === given) return {};
+  return {
+    namedByHeading: true,
+    titleNotUsed: given,
+    note:
+      'The note starts with a # heading, which names it, so the title given was not used. ' +
+      'If Eric asked for that name, set it with update_note title.',
+  };
+}
+
 /** `recorded`: the merged note's title as an activity entry holds it (linkNotes). */
 export async function mergeNotes(
   ctx: ToolsContext,
@@ -526,6 +547,8 @@ export async function mergeNotes(
       id,
       title: opts.recorded ? shownTitle(merged['title'], recordForm(forms)) : merged['title'],
       archived: ids,
+      // Said to the assistant; a recorded merge (a suggestion taken) has none.
+      ...(opts.recorded ? {} : headingOverTitle(given, title)),
     };
   });
 }

@@ -683,6 +683,26 @@ describe('NoteBack (#112)', () => {
       expect(field(el).value).toBe('Software, Creative Work and AI');
     });
 
+    it('refuses a concept’s or a recipe’s name in words, and says when another note has it too', async () => {
+      const recipe = { ...noteRecord('r1', ''), title: 'Pancakes', kind: 'recipe' } as NoteRecord;
+      const twin = noteRecord('n2', 'Kiln log');
+      const { el, notes } = await render(essay(), [], [recipe, twin]);
+      notes.rename.mockReturnValueOnce(['Pancakes']);
+      field(el).value = 'Pancakes';
+      button(el, 'Save name')!.click();
+      await stable();
+      expect(el.querySelector('[role="status"]')!.textContent).toContain(
+        '“Pancakes” already names a recipe, and a [[Pancakes]] link opens that, not this note.',
+      );
+      expect(field(el).value).toBe('Pancakes');
+      field(el).value = 'kiln log';
+      button(el, 'Save name')!.click();
+      await stable();
+      expect(el.querySelector('[role="status"]')!.textContent).toContain(
+        'Another note is named “kiln log” too, so a [[kiln log]] link may open either.',
+      );
+    });
+
     it('names it from its text again when Eric named it', async () => {
       const { el, notes } = await render(essay({ titleSource: 'user', title: 'Mine' }), []);
       button(el, 'Name it from its text')!.click();

@@ -13,6 +13,7 @@ import {
   SHARE_FILE_PDF_MAX_BYTES,
   SHARE_TITLE_MAX,
   type ShareKind,
+  LINE_END,
   headingTitle,
   isShareAttachmentId,
   shareKindOf,
@@ -241,7 +242,9 @@ export function attachmentIdsOf(body: string): string[] {
  * shows the title once, as its heading.
  */
 export function withoutTitleLine(body: string, title: string): string {
-  const lines = body.split('\n');
+  // Any line ending, as the title reads one (`LINE_END`, 2026-12-05);
+  // the lines kept are joined with `\n`, as the editor writes them.
+  const lines = body.split(LINE_END);
   const first = lines.findIndex((l) => l.trim());
   if (first === -1 || !title) return body;
   const line = lines[first]

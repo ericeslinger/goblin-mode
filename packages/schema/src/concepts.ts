@@ -61,11 +61,15 @@ export interface NamedNote {
 
 /**
  * Names to ids, for resolving links: a concept's title and synonyms,
- * then other notes' titles, then their synonyms. A concept wins over a
- * note with the same title, and the first of two equal names wins.
- * Archived notes are left out, so a link follows a merge to the note
- * that replaced it: a merged note answers to its originals' titles as
- * synonyms (#34).
+ * then recipes' titles, then their synonyms (2026-12-05), then other
+ * notes' titles, then their synonyms. A concept wins over a note with
+ * the same title, a recipe over any other note, and the first of two
+ * equal names wins. Recipes come before the rest because a recipe's
+ * name is what meal plans and links answer to: a plain note named the
+ * same, by its first words, its heading or Eric's rename, never takes
+ * a recipe's link. Archived notes are left out, so a link follows a
+ * merge to the note that replaced it: a merged note answers to its
+ * originals' titles as synonyms (#34).
  */
 export function nameIndex(notes: readonly NamedNote[]): Map<string, string> {
   const index = new Map<string, string>();
@@ -78,9 +82,13 @@ export function nameIndex(notes: readonly NamedNote[]): Map<string, string> {
     add(n.title, n.id);
     for (const s of n.synonyms ?? []) add(s, n.id);
   }
-  const others = live.filter((n) => n.kind !== 'concept');
-  for (const n of others) add(n.title, n.id);
-  for (const n of others) for (const s of n.synonyms ?? []) add(s, n.id);
+  for (const tier of [
+    live.filter((n) => n.kind === 'recipe'),
+    live.filter((n) => n.kind !== 'concept' && n.kind !== 'recipe'),
+  ]) {
+    for (const n of tier) add(n.title, n.id);
+    for (const n of tier) for (const s of n.synonyms ?? []) add(s, n.id);
+  }
   return index;
 }
 

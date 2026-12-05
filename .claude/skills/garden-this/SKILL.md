@@ -31,7 +31,10 @@ Follow them; they are not repeated here.
   `title`) only when he asks; since 2026-11-15 the tool no longer
   refuses, so the asking is the guard. A plain note whose first line
   is a `# ` heading is named by that heading (2026-12-05), over a
-  title `create_note` or `merge_notes` is given.
+  title `create_note` or `merge_notes` is given; their result then
+  says so (`namedByHeading`, `titleNotUsed`). An idea or question
+  `capture` files keeps the name its project page links it by
+  (stored as Eric's).
 - Set `source` to the PR or session link when there is one.
 - Never file secrets, tokens or anything from `.env` files.
 - A project's stages and item tags, and where each item stands, are

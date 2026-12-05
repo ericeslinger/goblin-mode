@@ -2102,6 +2102,33 @@ describe('NotesService', () => {
       expect(api.set).not.toHaveBeenCalled();
     });
 
+    it('refuses a name a concept or a recipe answers to, keeping nothing; another plain note’s is no bar', () => {
+      const { notes, api, signIn, push } = setup();
+      signIn('u1');
+      push([
+        { id: 'n1', data: { body: ESSAY, title: HEADING, titleSource: 'words' } },
+        { id: 'r1', data: { body: '', title: 'Pancakes', kind: 'recipe', titleSource: 'user' } },
+        {
+          id: 'c-kiln',
+          data: {
+            body: '',
+            title: 'Kiln',
+            kind: 'concept',
+            synonyms: ['Oven'],
+            titleSource: 'user',
+          },
+        },
+        { id: 'n2', data: { body: 'Plan', title: 'Plan', titleSource: 'words' } },
+      ]);
+      expect(notes.rename('n1', ' pancakes ')).toEqual(['pancakes']);
+      expect(notes.rename('n1', 'Kiln')).toEqual(['Kiln']);
+      expect(notes.rename('n1', 'OVEN')).toEqual(['OVEN']);
+      expect(api.set).not.toHaveBeenCalled();
+      expect(localStorage.getItem(PENDING_NAMES_KEY) ?? '{}').not.toContain('ancakes');
+      expect(notes.rename('n1', 'Plan')).toEqual([]);
+      expect(api.set.mock.lastCall![2]).toMatchObject({ title: 'Plan', titleSource: 'user' });
+    });
+
     it('names it from its text again: the heading, else first words', () => {
       const { notes, api, signIn, push } = setup();
       signIn('u1');

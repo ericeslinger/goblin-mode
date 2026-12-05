@@ -1748,6 +1748,48 @@ change (first words, the titler) always did. A link's stored id is
 resolved when the linking note is saved. A sealed note whose key is
 not on the device shows no Name field: its title is not known there.
 
+**Titles, after review (2026-12-05, follow-up to #387).** Four
+gaps the review of #387 found, each closed here:
+
+- *Any line ending.* A first line ending in `\r\n`, or a lone `\r`,
+  was not read as a heading (the `\r` stayed on the line), so a note
+  an assistant wrote with those line ends could still be retitled.
+  `headingTitle`, `firstWordsTitle`, `firstLine` and the share page's
+  `withoutTitleLine` now split on any of the three (`LINE_END`).
+- *A title given and not used is said.* When a heading names a note
+  over the title an assistant gave `create_note` or `merge_notes`, the
+  result says so (`namedByHeading`, `titleNotUsed` and a `note`
+  pointing to `update_note` title for a name Eric asked for), so the
+  assistant is not left believing its title took.
+- *A captured note keeps its name.* `capture` files an idea or a
+  question as a note the project page links by name (`- [[name]]`),
+  dated when the name was taken. It was stored `llm`, so a heading
+  could replace it and drop the dated suffix; and so could the titler
+  before #387: the note was never settled, so the first time Eric
+  opened and left it, `noteTitle` asked the model for a title and the
+  project's line could stop reaching it. Now the name is stored
+  `user`: Eric said yes to filing it, the page links it by that name,
+  and he can still rename it on its back.
+- *Recipes before other notes in `nameIndex`.* A plain note with a
+  recipe's name, by its first words, its heading or a rename, could
+  take `[[that name]]`, since recipes shared one first-wins pass with
+  every other note. Now `nameIndex` reads concepts, then recipes'
+  titles and other names, then the rest, so the class is closed
+  wherever a link resolves (the app, the tools, put back, the nightly
+  suggestions). It changes nothing where names differ; where a recipe
+  and another note share a name, links that went to the note go to
+  the recipe at their note's next save. The back's rename also
+  refuses, in words, a name a concept or a recipe answers to (by its
+  title or another name), as their own renames refuse a taken name:
+  such a link would never reach the renamed note. A name another plain
+  note has is allowed, plain notes' names being no promise of
+  uniqueness, and the back says then that a `[[name]]` link may open
+  either: the app resolves equal names by its list order (the note
+  edited last first), the server by document order. `update_note`'s
+  title still renames any note without that check, as Eric decided on
+  2026-11-15; `nameIndex`'s order keeps recipe and concept links
+  where they are.
+
 **Claude credentials: workload identity federation, no API key (Eric,
 2026-10-06; replaces the `ANTHROPIC_API_KEY` secret planned on
 2026-10-05).** `noteTitle` runs as its own Google service account,
@@ -6804,7 +6846,7 @@ it, one backticked tool name per row.
 | `search_notes` | Notes whose title, text or synonyms hold every word of a query | Search paragraph below |
 | `list_notes` | Recent notes, newest first, optionally since a time or of one kind | Search paragraph below, Recipes (#127) |
 | `get_note` | One note in full with its kind, links, backlinks and Drive files; `takes`, how it takes new material (mode, set or inherited, and `modeBrief`); its `source.url`, and a recipe's `importState` and `importError` (2026-11-15); `shared: true` when Eric shared a public copy, never its link (2026-11-26) | Links and concepts (#28), Document modes (#231), Importing a recipe (#128), Sharing a public copy |
-| `create_note` | A new markdown note (`updatedBy: 'claude'`); one whose first line is a `# ` heading is named by it, over a title given (2026-12-05) | As built, below; Titles |
+| `create_note` | A new markdown note (`updatedBy: 'claude'`); one whose first line is a `# ` heading is named by it, over a title given, and the result says so (2026-12-05) | As built, below; Titles |
 | `create_concept` | A new person, project or other concept; refused if a name is taken; a project's stages, item tags and stage; a deleted concept's name brings it back from Trash (#217) | Organize tools (#34), Projects (#41), Stages and items |
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
@@ -6820,7 +6862,7 @@ it, one backticked tool name per row.
 | `get_context` | Eric's Context for Claude, the context note's text, with his put backs and reroutes under Corrections; with Habits on, today's habits, each due, done or skipped (2026-11-21) | Context for Claude (#113), Learn from the correction (#239), Habits (#324) |
 | `link_notes` | Adds a `See also [[...]]` line at the end of a note | Organize tools (#34) |
 | `split_note` | Cuts a note into pieces, refusing any rewording | Organize tools (#34) |
-| `merge_notes` | Joins notes into a new one, archiving the originals; a merged text that starts with a `# ` heading is named by it, over a title given (2026-12-05) | Organize tools (#34), Titles |
+| `merge_notes` | Joins notes into a new one, archiving the originals; a merged text that starts with a `# ` heading is named by it, over a title given, and the result says so (2026-12-05) | Organize tools (#34), Titles |
 | `refile` | Concept type and other names; tags on any note; a project's parent, kind, status, stages, item tags and stage | Organize tools (#34), Stages and items |
 | `archive_note` | Archives or restores a note | Organize tools (#34) |
 | `list_queue` | The notes Eric sent to his assistant, oldest first, with his ask | Send to an assistant (#143) |
@@ -6831,7 +6873,7 @@ it, one backticked tool name per row.
 | `add_lines` | Adds lines under a heading, without rewriting the body; on a Log, under today's date heading (`timeZone`) | Safe co-editing (#37), Document modes (#231) |
 | `check_item` | Ticks a checklist item, by its text | Safe co-editing (#37) |
 | `uncheck_item` | Unticks a checklist item, by its text | Safe co-editing (#37) |
-| `capture` | Files chat words under a project, verbatim ("garden this"): an idea or question as its own note, a decision as a dated line | Garden this (#42, #119) |
+| `capture` | Files chat words under a project, verbatim ("garden this"): an idea or question as its own note, named as the project links it and kept so (`user`, 2026-12-05), a decision as a dated line | Garden this (#42, #119) |
 | `add_attachment` | Saves a link or PDF to the reading queue | Attachment text, server half (#45) |
 | `list_reading_queue` | PDFs and links saved to read later, newest first | Attachment text, server half (#45) |
 | `list_feed_items` | Articles from the feeds Eric follows: a folder, a feed, or what is saved; unread unless asked; a `tag` (a Feedly board, #176) narrows any of these, and an article carries its `tags`; a podcast episode with its `enclosure` (audio url, type, bytes, seconds), `image` and `episode` (#178), and `position` (seconds) and `played` once listened to (#179); `podcast: true` on an item of a show in Podcasts, and `podcasts` false for the Reader's own articles only, true for the episodes only (#245); `queued: true` lists the listening queue in its order, and an episode in it carries `queued: true` and `queuePosition`, 1 plays next (#249) | The Reader, step 4 (#163), Feedly's export (#176), Podcasts (#245), the queue (#249) |

@@ -48,8 +48,19 @@ async function addToHeading(page: Page, words: string): Promise<void> {
 test('a note that starts with a heading is named by it; renamed on its back, it keeps the name until named from its text again', async ({
   page,
 }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   await signInAs(page, OWNER);
+  // A concept, made as a link to a new name makes one, for the rename
+  // refused below (2026-12-05).
+  await typeLines(page, ['Fix the [[Kiln repair]]']);
+  await letItSave(page);
+  await page.getByRole('button', { name: 'New note', exact: true }).click();
+  await page.goto('/n/c-kiln-repair');
+  // Made by a transaction with the server (20 s, as wiki-links waits).
+  await expect(note(page)).toHaveAttribute('contenteditable', 'true', { timeout: 20_000 });
+  await page.getByRole('button', { name: 'New note', exact: true }).click();
+  await expect(note(page).getByText('Plant a thought')).toBeVisible();
+
   // Eight words: a whole heading, where first words would stop at six.
   const heading = 'Software, Creative Work and the Age of AI';
   const text = 'I have been thinking about it.';
@@ -72,6 +83,14 @@ test('a note that starts with a heading is named by it; renamed on its back, it 
   await expect(back.getByText('Named by its heading.')).toBeVisible();
   const name = back.getByRole('textbox', { name: 'Name', exact: true });
   await expect(name).toHaveValue(`Again, ${heading}`);
+
+  // A concept's name is refused in words: its links would not reach this note.
+  await name.fill('kiln repair');
+  await back.getByRole('button', { name: 'Save name' }).click();
+  await expect(
+    back.getByRole('status').filter({ hasText: '“kiln repair” already names a concept' }),
+  ).toBeVisible();
+  await expect(back.getByText('Named by its heading.')).toBeVisible();
 
   // An empty name is refused in words.
   await name.fill('');

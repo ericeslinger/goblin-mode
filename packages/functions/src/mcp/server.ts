@@ -143,7 +143,8 @@ export const INSTRUCTIONS = [
     'it from his; capture adds the mark to its ' +
     "summary itself. A note's titleSource says where its title came from: words (Eric's first " +
     "words, or the '# ' heading a note starts with, which names it), llm (a title the server " +
-    'gave it) or user (Eric set it, or asked for it). A ' +
+    'gave it) or user (Eric set it, or asked for it, or capture filed it under a project, ' +
+    'which links it by that name). A ' +
     'title Eric set is his words: change it only when he asks you to. The tool no longer ' +
     'refuses to (update_note title), so keeping to that is yours.',
   'When Eric says "garden this": find the project with list_concepts, then list the candidate ' +
@@ -307,7 +308,8 @@ export function buildServer(
       title: 'Create a note',
       description:
         'A new note in markdown. Without a title, the app shows its first words; a note ' +
-        "whose first line is a '# ' heading is named by that heading, over a title given. " +
+        "whose first line is a '# ' heading is named by that heading, over a title given; the " +
+        'result then says so (namedByHeading, titleNotUsed). ' +
         "Use Eric's words verbatim when filing something he said.",
       inputSchema: {
         body: z.string().min(1),
@@ -614,7 +616,8 @@ export function buildServer(
         'Join notes, in the order given, into one new note, each whole with a blank line ' +
         'between. The originals are archived (not deleted) and point to it, and links to their ' +
         'titles follow to the new note. Without a title, the first note decides it; a merged ' +
-        "note that starts with a '# ' heading is named by it, over a title given.",
+        "note that starts with a '# ' heading is named by it, over a title given, and the " +
+        'result says so (namedByHeading, titleNotUsed).',
       inputSchema: {
         ids: z.array(z.string().min(1)).min(2).max(20),
         title: z.string().optional(),
@@ -801,7 +804,8 @@ export function buildServer(
         'When Eric says "garden this" (or asks to file something from the chat): file his words ' +
         'under a project, word for word. kind idea or question: a new note with your one-line ' +
         "summary above his words, listed under the project's Ideas or Open questions, so he can " +
-        "reply to it. kind decision: a dated line under Decisions. Pass the chat's link as source " +
+        "reply to it; its name is the one the project links it by, kept as Eric's. kind " +
+        "decision: a dated line under Decisions. Pass the chat's link as source " +
         'when there is one, his time zone for the date, and remind for "remind me". Never ' +
         'reword text: summarize only in summary. The project is an id or a name.',
       inputSchema: {
