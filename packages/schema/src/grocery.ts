@@ -12,8 +12,9 @@
 // planned into a newer week starts one and the old one is archived.
 import { STAPLE } from './checklist';
 import { normalizeName } from './concepts';
+import { matchKey } from './match';
 import { shortDate } from './mealplan';
-import { type Ingredient, ingredients } from './recipes';
+import { type Ingredient, ingredients, isRange } from './recipes';
 import { insertUnder } from './sections';
 import { templateParts } from './templates';
 
@@ -22,21 +23,6 @@ export const FROM_RECIPES = 'From recipes';
 
 const HEADING = /^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
 const TASK = /^\s*[-*+]\s+\[([ xX])\]\s+(.*\S)\s*$/;
-/** The dinner a line was for, at its end, as lists before #207 say: "(Shakshuka, Mon)". */
-const FOR_DINNER = /\s+\(([^()]+), (Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?: (breakfast|lunch))?\)$/;
-
-/** What a list line is for: its item, normalized, without the dinner. */
-export function itemKey(text: string): string {
-  const bare = text.replace(FOR_DINNER, '').replace(/\s+×\s*[\d.]+$/, '');
-  return normalizeName(itemOf(bare));
-}
-
-/** The item a line buys: its words after any amount and unit. */
-function itemOf(text: string): string {
-  // Ingredients parse the same way whether in a recipe or on the list.
-  const parsed = ingredients(`## Ingredients\n- ${text}`)[0];
-  return parsed?.item || text;
-}
 
 /** An amount, as short as it reads: 1, 1.5, 0.25. */
 function amountText(n: number): string {
@@ -51,16 +37,17 @@ function amountText(n: number): string {
 export function scaledText(ing: Ingredient, ratio = 1): string {
   const text = ing.text.trim();
   if (ratio === 1) return text;
-  const single = ing.quantity !== undefined && !/-|–|\bto\b/.test(ing.quantity);
+  // A mixed number "1-1/2" is one amount, not a range (#391, 2026-12-05).
+  const single = ing.quantity !== undefined && !isRange(ing.quantity);
   if (ing.amount !== undefined && single && text.startsWith(ing.quantity!)) {
     return `${amountText(ing.amount * ratio)}${text.slice(ing.quantity!.length)}`;
   }
   return `${text} ×${amountText(ratio)}`;
 }
 
-/** The item a recipe's ingredient stands for, as the list matches it. */
+/** The item a recipe's ingredient stands for: its text's `matchKey` (#392). */
 function ingredientKey(ing: Ingredient): string {
-  return normalizeName(ing.item || ing.text);
+  return matchKey(ing.text);
 }
 
 /**
@@ -86,7 +73,7 @@ export function listSections(body: string): Record<string, string> {
     }
     const task = TASK.exec(l);
     if (task && heading && heading !== FROM_RECIPES && !/^meal plan$/i.test(heading)) {
-      out[itemKey(task[2])] = heading;
+      out[matchKey(task[2])] = heading;
     }
   }
   return out;
@@ -97,7 +84,7 @@ function openItems(body: string): Set<string> {
   const out = new Set<string>();
   for (const l of body.split('\n')) {
     const task = TASK.exec(l);
-    if (task && task[1] === ' ') out.add(itemKey(task[2]));
+    if (task && task[1] === ' ') out.add(matchKey(task[2]));
   }
   return out;
 }
@@ -179,6 +166,11 @@ export interface PlannedDinner {
    * slot recorded before 2026-12-05, under the slot's own key, is its.
    */
   first?: boolean;
+  /**
+   * Its slot is ticked made (2026-12-05): a dinner cooked needs no
+   * shopping, so a dish of it is never fed, nor put back.
+   */
+  made?: boolean;
 }
 
 /**
@@ -235,6 +227,13 @@ export function pruneWrote(
  * (2026-12-05, #389), so a typed main that gets a side is shopped for.
  * A dish with a record is left alone whatever became of its lines:
  * ticked, deleted, or cleared by Done shopping, which keeps the record.
+ *
+ * A dish of a slot ticked made (`made`, 2026-12-05) is not fed, new or
+ * never fed, and nothing is put back for it: a side added to a dinner
+ * already cooked is not shopped for. Nothing is recorded for it, so it
+ * reads as never fed and is fed at the slot's next change once the
+ * slot is unticked. A dish taken out of a made slot still has its own
+ * untouched lines taken off.
  */
 export function replanGrocery(
   listBody: string,
@@ -268,7 +267,9 @@ export function replanGrocery(
     return own !== undefined && record[own] === undefined;
   });
   // In the slot's order, so an item two dishes need is the first's, as when planned at once.
-  const fresh = after.filter((a) => unfed.includes(a) || !before.some((b) => same(a, b)));
+  const fresh = after.filter(
+    (a) => !a.made && (unfed.includes(a) || !before.some((b) => same(a, b))),
+  );
   if (!gone.length && !fresh.length) return { body: listBody, added: 0, removed: 0, wrote: record };
   let body = listBody;
   let removed = 0;
@@ -279,7 +280,7 @@ export function replanGrocery(
     const keyOf = new Map(lines(d).map((l) => [l.line, l.key]));
     const recorded = (record[own] ?? []).map((line) => ({
       line,
-      key: keyOf.get(line) ?? itemKey(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')),
+      key: keyOf.get(line) ?? matchKey(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')),
     }));
     const out = removeDinner(body, recorded);
     body = out.body;
@@ -306,6 +307,7 @@ export function replanGrocery(
   // deleted himself is not brought back.
   for (const other of [...kept, ...others]) {
     if (!keys.size) break;
+    if (other.made) continue;
     const wanted = lines(other).filter((l) => keys.has(l.key));
     const next = addDinner(body, wanted, remembered, skip);
     body = next.body;
@@ -390,7 +392,7 @@ export function shoppingListBody(
     if (h) heading = h[2];
     const task = TASK.exec(l);
     if (!task || !task[2].includes(STAPLE)) continue;
-    const key = itemKey(task[2]);
+    const key = matchKey(task[2]);
     staples.push({ key, line: `- [ ] ${task[2]}` });
     if (heading) filed[key] = heading;
   }
@@ -408,7 +410,7 @@ export interface ItemSource {
 /**
  * Which of the week's dinners need each open item on the list (#207),
  * worked out each time from the plan and the recipes, never stored: an
- * item matches an ingredient as the list matches it (`itemKey`). An item
+ * item matches an ingredient as the list matches it (`matchKey`). An item
  * no dinner needs is left out. `dinners` name their meal in `day`
  * ("Mon", "Mon lunch").
  */
@@ -421,7 +423,7 @@ export function listSources(listBody: string, dinners: readonly PlannedDinner[])
   for (const l of listBody.split('\n')) {
     const task = TASK.exec(l);
     if (!task || task[1] !== ' ') continue;
-    const key = itemKey(task[2]);
+    const key = matchKey(task[2]);
     const by = [...new Set(needs.filter((n) => n.keys.has(key)).map((n) => n.label))];
     if (by.length) out.push({ item: task[2], dinners: by });
   }

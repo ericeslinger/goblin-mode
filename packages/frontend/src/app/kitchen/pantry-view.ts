@@ -1,6 +1,6 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 import { plainText } from '@mossgoblin/editor/grammar';
-import { editPantry, itemKey, itemText, OTHER, pantryItems } from '@mossgoblin/schema';
+import { editPantry, itemText, matchKey, OTHER, pantryItems } from '@mossgoblin/schema';
 import { pantrySections, shownSections, wordlessLine } from './kitchen-lines';
 
 /**
@@ -180,7 +180,7 @@ export class PantryView {
     const amount = parts.amount;
     if (!item) return;
     const body = this.body();
-    if (pantryItems(body).some((p) => p.key === itemKey(item))) {
+    if (pantryItems(body).some((p) => p.key === matchKey(item))) {
       this.said.set(`${item} is on hand already.`);
       return;
     }

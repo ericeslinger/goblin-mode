@@ -2487,7 +2487,17 @@ Ingredients (amount as written and as a number, unit from a small
 table, item, the note after a comma, the `###` group it sits under) and
 `methodSteps` the Method's numbered lines (`packages/schema/src/
 recipes.ts`). A line the parser cannot read is still an ingredient,
-all item. Fields: `source` (`url`, `attachmentId`, `text`) and
+all item. An amount ends where its number does (#391, 2026-12-05):
+until then a bare fraction read as its numerator, so `1/2 teaspoon
+salt` was 1 of `/2 teaspoon salt`, which never matched the pantry or
+the list's `salt`, halved to `0.5/2 teaspoon salt` and reached the
+pantry at Done shopping as `/2 teaspoon salt`. It reads `1/2`, `1
+1/2`, `1-1/2`, `½`, `1½`, `1 ½`, `0.5` and `.5` whole, a range of
+two such numbers as before, a fraction's denominator only a kitchen's
+(halves to 32nds, so `10/19` is not one), and leaves a number run on
+into a size or a name (`1/2-inch piece ginger`, `9x13 pan`, `2%
+milk`, `7-Up`) as words of the item, with no amount. Lines already
+on a list or the pantry stay as written. Fields: `source` (`url`, `attachmentId`, `text`) and
 `servings`. In the app, with Kitchen on: Browse has a Recipes lens with
 New recipe (a generated id, written offline; since #288, 2026-11-15,
 Kitchen's Recipes tab has Add recipe, the same write); a recipe's
@@ -2706,7 +2716,8 @@ apart; nothing is lost, and the extra lines can be deleted.
 (Eric, 2026-11-08): grocery lines show only the item; the source lives
 on the back of the note. A planned dinner's line is `- [ ] 2 onions,
 sliced`, scaled as before, without the `(Shakshuka, Mon)` above;
-`itemKey` still reads that suffix, so lists written before match.
+`itemKey` (`matchKey` since 2026-12-05) still reads that suffix, so
+lists written before match.
 
 With no dinner on the line, the line alone cannot say whose it is, so
 Kitchen's configuration records it: `wrote`, by slot
@@ -2756,7 +2767,7 @@ list template, or the one Kitchen names) says "For the week of Oct
 19" and, for each open item, which of that week's dinners not yet made
 need it: "2 onions, sliced: Shakshuka (Mon), Chili (Thu)". It is
 worked out each time from the week's plan and the recipes' ingredients,
-matched by `itemKey` (`listSources`), and never stored; an item no
+matched by `matchKey` (`listSources`), and never stored; an item no
 dinner needs is left out. A list from before #207 reads as this
 week's. The back of every note also has Archive, or Restore on an
 archived note (`NotesService.setArchived`, Eric's own edit through the
@@ -2884,6 +2895,19 @@ leaves the words, or an empty slot. Unlike planning, neither unticks
 the slot: the box says the meal was made, and adding a side after is
 not unmaking it. The made box stays one per slot.
 
+A dinner made needs no shopping (2026-12-05, from the review of
+#393): a dish of a slot ticked made is never fed (`PlannedDinner`'s
+`made`, set from the slot by the app and by `plan_meal`, honoured in
+`replanGrocery`, the one place both share). So a side added to a made
+dinner puts nothing on the list, a main typed by hand into a made
+slot is not fed when it gets one, nothing is put back for a made
+slot's dish when another goes, and a made slot alone never starts a
+newer week's list. A dish taken out of a made slot still has its own
+lines taken off, only those untouched, as any dish gone. Nothing is
+recorded for a dish not fed, so once the slot is unticked it reads as
+never fed and goes on at the slot's next change. A ticked slot left
+empty by Remove stays as it is.
+
 In the week, Change on a slot with something in it offers Add to Sun
 dinner beside Plan it, with the same recipe picker and How much
 (whole, half or double, written as `(half recipe)` or `(double)`
@@ -2923,7 +2947,7 @@ time (since #288, 2026-11-15, through Edit as text, the tab showing the
 items by section, with Add to): `- onions: 3`, `- rice`, `- olive oil:
 always`; checkbox lines are not items. An item is matched by its
 words without an amount or unit, the way the grocery list matches
-(`itemKey`). Done shopping on
+(`matchKey`). Done shopping on
 the grocery list adds each ticked item not here yet, without its
 amount or dinner, under the section it was in on the list (From
 recipes, or none, goes under Other). A dinner ticked made, in the
@@ -2934,6 +2958,21 @@ is on hand. Amounts are kept as written and not counted; counting
 comes with #133. The rules are `packages/schema/src/pantry.ts`.
 Claude reads it with `get_pantry` and changes it with `update_pantry`,
 which changes only the lines it names.
+
+One matcher (2026-12-05, #392 stage 1, #391 step 2). Matching is one
+function, `matchKey` (`packages/schema/src/match.ts`), for feeding the
+list and its dedupe and sections, on-hand skipping, use-up, Done
+shopping and suggestions, so the later stages of #392 change matching
+in one place. It is still exact. Before it there were two keys: the
+list read a line once, while use-up, suggestions and a pantry item
+written by Done shopping read the item again, so a line whose item
+itself began with an amount or a unit word (`1 can 400g chopped
+tomatoes`, `1 slice pound cake`) was `400g chopped tomatoes` to the
+list but `chopped tomatoes` to the pantry, and was bought again while
+on hand. `matchKey` reads a line until its item stops changing, so a
+line, what Done shopping writes for it and that pantry line key the
+same; only lines the two keys disagreed on key differently, pinned in
+`match.spec.ts`.
 
 **Suggestions (#132, 2026-10-18; epic #125).** Recipes to cook, read
 from the recipes' text, the plans' made history and the pantry,

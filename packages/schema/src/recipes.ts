@@ -74,20 +74,44 @@ export interface Ingredient {
   group?: string;
 }
 
-const NUMBER = String.raw`(?:\d+(?:[.,]\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+|\d*[¼½¾⅓⅔⅛])`;
-const QUANTITY = new RegExp(String.raw`^(${NUMBER}(?:\s*(?:-|–|to)\s*${NUMBER})?)\s*`);
+// A written fraction's denominator, a kitchen's halves to 32nds, so a
+// date-like "10/19" is not read as one (#391, 2026-12-05).
+const OVER = String.raw`\/(?:16|12|32|2|3|4|6|8)`;
+/**
+ * One written number: a whole or decimal ("2", "2,5", ".5"), a mixed
+ * number ("1 1/2", "1-1/2", "1 ½", "1½"), a bare fraction ("1/2") or a
+ * unicode one ("½").
+ */
+const NUMBER = String.raw`(?:\d+(?:[.,]\d+)?(?:(?:\s+|-)\d+${OVER}|\s*[¼½¾⅓⅔⅛])?|\.\d+|\d+${OVER}|[¼½¾⅓⅔⅛])`;
+/**
+ * An amount, one number or a range of two, that ends where the number
+ * does: not run on into more digits ("10/19", "1/24"), nor into a size
+ * or a name ("1/2-inch", "1 1/2-inch", "7-Up", "2%", "9x13"), which
+ * stay words of the item. Group 2 is the number, a range's low end.
+ * Before #391 (2026-12-05) it took the first digits and stopped, so
+ * "1/2 teaspoon salt" read as 1 of "/2 teaspoon salt".
+ */
+const QUANTITY = new RegExp(
+  String.raw`^((${NUMBER})(?:\s*(?:-|–|to)\s*${NUMBER})?)(?![\d/%°]|[.,]\d|[-–]|\s*[x×]\s*\d|\s+\d+\/\d)\s*`,
+);
+const ONE_NUMBER = new RegExp(String.raw`^${NUMBER}$`);
 
-/** A number from one written amount: "1 1/2" 1.5, "½" 0.5, "2,5" 2.5. */
+/** Whether a written amount is a range ("2-3", "4 to 16"), not one number ("1-1/2"). */
+export function isRange(quantity: string): boolean {
+  return !ONE_NUMBER.test(quantity.trim());
+}
+
+/** A number from one written amount: "1 1/2" 1.5, "1-1/2" 1.5, "½" 0.5, "2,5" 2.5. */
 function toNumber(written: string): number | undefined {
   let total = 0;
-  for (const part of written.trim().split(/\s+/)) {
+  for (const part of written.trim().split(/\s+|-/)) {
     const frac = /^(\d*)([¼½¾⅓⅔⅛])$/.exec(part);
     if (frac) total += Number(frac[1] || 0) + FRACTIONS[frac[2]];
     else if (/^\d+\/\d+$/.test(part)) {
       const [n, d] = part.split('/').map(Number);
       if (!d) return undefined;
       total += n / d;
-    } else if (/^\d+(?:[.,]\d+)?$/.test(part)) total += Number(part.replace(',', '.'));
+    } else if (/^(?:\d+(?:[.,]\d+)?|\.\d+)$/.test(part)) total += Number(part.replace(',', '.'));
     else return undefined;
   }
   return total;
@@ -101,8 +125,7 @@ export function parseIngredient(text: string, line = 0, group?: string): Ingredi
   const q = QUANTITY.exec(rest);
   if (q) {
     out.quantity = q[1];
-    const low = q[1].split(/\s*(?:-|–|to)\s*/)[0];
-    const amount = toNumber(low);
+    const amount = toNumber(q[2]);
     if (amount !== undefined) out.amount = amount;
     rest = rest.slice(q[0].length);
   } else {

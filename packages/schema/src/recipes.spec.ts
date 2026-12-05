@@ -4,6 +4,7 @@ import {
   importPlaceholder,
   ingredients,
   isImportPlaceholder,
+  isRange,
   methodSteps,
   parseIngredient,
   recipeBody,
@@ -64,6 +65,66 @@ describe('parseIngredient (#127)', () => {
     expect(parseIngredient('1 T butter').unit).toBe('tbsp');
     expect(parseIngredient('1 t salt').unit).toBe('tsp');
     expect(parseIngredient('2 constructor beams').unit).toBeUndefined();
+  });
+
+  // #391 (2026-12-05): a bare fraction was read as its numerator, the
+  // rest of it left in the item ("/2 teaspoon salt").
+  const read = (text: string) => {
+    const { quantity, amount, unit, item } = parseIngredient(text);
+    return { quantity, amount, unit, item };
+  };
+
+  it.each([
+    ['1/2 teaspoon salt', '1/2', 0.5, 'tsp', 'salt'],
+    ['1/2teaspoon salt', '1/2', 0.5, 'tsp', 'salt'],
+    ['3/4 cup sugar', '3/4', 0.75, 'cup', 'sugar'],
+    ['1/4 teaspoon baking soda', '1/4', 0.25, 'tsp', 'baking soda'],
+    ['1/2 lb. butter', '1/2', 0.5, 'lb', 'butter'],
+    ['1 1/2 cups flour', '1 1/2', 1.5, 'cup', 'flour'],
+    ['1-1/2 cups flour', '1-1/2', 1.5, 'cup', 'flour'],
+    ['½ tsp salt', '½', 0.5, 'tsp', 'salt'],
+    ['1½ cups milk', '1½', 1.5, 'cup', 'milk'],
+    ['1 ½ cups milk', '1 ½', 1.5, 'cup', 'milk'],
+    ['0.5 cup oil', '0.5', 0.5, 'cup', 'oil'],
+    ['.5 cup oil', '.5', 0.5, 'cup', 'oil'],
+    ['4 to 16 tablespoons butter', '4 to 16', 4, 'tbsp', 'butter'],
+    ['2-3 cloves garlic', '2-3', 2, 'clove', 'garlic'],
+    ['1/2 to 1 cup stock', '1/2 to 1', 0.5, 'cup', 'stock'],
+    ['1/2-1 cup stock', '1/2-1', 0.5, 'cup', 'stock'],
+  ])('reads the amount of "%s" whole (#391)', (text, quantity, amount, unit, item) => {
+    expect(read(text)).toEqual({ quantity, amount, unit, item });
+  });
+
+  it.each([
+    '1/2-inch piece ginger',
+    '1 1/2-inch piece ginger',
+    '9x13 pan',
+    '9 x 13 pan',
+    '2% milk',
+    '7-Up',
+    '10/19',
+    '1/24',
+    'and/or',
+  ])('leaves "%s" as written, a size or a name, not an amount (#391)', (text) => {
+    expect(read(text)).toEqual({ item: text });
+  });
+
+  it('still reads an amount before a parenthesis, and a line that starts with a word', () => {
+    expect(read('1 (14 oz) can tomatoes')).toEqual({
+      quantity: '1',
+      amount: 1,
+      item: '(14 oz) can tomatoes',
+    });
+    expect(read('salt, 1/2 tsp')).toEqual({ item: 'salt' });
+  });
+});
+
+describe('isRange (#391)', () => {
+  it('tells a range from one number, a hyphened mixed number included', () => {
+    for (const q of ['2-3', '4 to 16', '1/2 to 1', '1/2-1', '2–3']) expect(isRange(q)).toBe(true);
+    for (const q of ['1', '1/2', '1-1/2', '1 1/2', '1½', '1 ½', '.5', '2,5']) {
+      expect(isRange(q)).toBe(false);
+    }
   });
 });
 

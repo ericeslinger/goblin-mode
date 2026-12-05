@@ -168,10 +168,12 @@ export class GroceryService {
       start: current.periodStart,
     };
     let make: string | undefined;
-    if (to.length && !current.periodStart) {
+    // Only a dish to shop for starts a week's list: not one of a made dinner.
+    const feeds = to.some((d) => !d.made);
+    if (feeds && !current.periodStart) {
       this.notes.setWeek(current.id, start);
       list.start = start;
-    } else if (to.length && listIsOlder(current.periodStart, start)) {
+    } else if (feeds && listIsOlder(current.periodStart, start)) {
       const week = this.weekList(current, start);
       if (week) {
         list = { id: week.id, body: week.body, start };
@@ -287,6 +289,8 @@ export class GroceryService {
           ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
           // The dish the line starts with: what the slot recorded before #389 is its.
           ...(i === 0 && slot.recipe ? { first: true } : {}),
+          // A dinner made is not shopped for (2026-12-05).
+          ...(slot.made ? { made: true } : {}),
         },
       ];
     });

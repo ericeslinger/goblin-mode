@@ -326,6 +326,42 @@ describe('GroceryService (#130)', () => {
     });
   });
 
+  it('shops for nothing added to a dinner made, and takes a dish taken out off (2026-12-05)', () => {
+    const cornbread: NoteRecord = {
+      ...noteRecord('r2', '## Ingredients\n\n- 1 cup cornmeal\n'),
+      kind: 'recipe',
+      title: 'Cornbread',
+    };
+    const dated: NoteRecord = { ...list, periodStart: W };
+    const made = (text: string) => planSlots(`- [x] Mon dinner: ${text}`, W)[0];
+    const { grocery, notes, modules } = setup([dated, template, recipe, cornbread]);
+    // A main typed by hand and a side added, the dinner ticked made: nothing goes on.
+    expect(
+      grocery.replan(W, made('[[Shakshuka]]'), made('[[Shakshuka]] + [[Cornbread]]'), 'Mon'),
+    ).toEqual({ added: 0, removed: 0 });
+    expect(notes.save).not.toHaveBeenCalled();
+    expect(modules.config().wrote ?? {}).toEqual({});
+    // Nor does it start a newer week's list.
+    grocery.replan(
+      '2026-10-26',
+      made('[[Shakshuka]]'),
+      made('[[Shakshuka]] + [[Cornbread]]'),
+      'Mon',
+    );
+    expect(notes.create).not.toHaveBeenCalled();
+    expect(notes.setArchived).not.toHaveBeenCalled();
+    // Planned before it was made: the side's own line comes off when it goes.
+    grocery.replan(W, slot('[[Shakshuka]]'), slot('[[Shakshuka]] + [[Cornbread]]'), 'Mon');
+    const fed = notes.save.mock.calls.at(-1)![1];
+    expect(fed).toContain('- [ ] 1 cup cornmeal');
+    notes.notes.set([{ ...dated, body: fed }, template, recipe, cornbread]);
+    expect(
+      grocery.replan(W, made('[[Shakshuka]] + [[Cornbread]]'), made('[[Shakshuka]]'), 'Mon'),
+    ).toEqual({ added: 0, removed: 1 });
+    expect(notes.save.mock.calls.at(-1)![1]).not.toContain('cornmeal');
+    expect(modules.config().wrote).toEqual({ [MON]: ['- [ ] 2 onions'] });
+  });
+
   it('takes a slot’s record from before #389 as its first dish’s', () => {
     const body =
       'Shopping list\n\n## Produce\n\n- [ ] limes\n\n## From recipes\n\n- [ ] 2 onions\n';

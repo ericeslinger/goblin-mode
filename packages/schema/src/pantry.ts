@@ -12,7 +12,7 @@
 // marked `always`; a planned dinner skips what is here. Only the lines
 // named change, so it merges with typing and Claude's edits (#37).
 // Amounts are kept as written and not counted yet (#133).
-import { itemKey } from './grocery';
+import { matchKey } from './match';
 import { ingredients } from './recipes';
 import { insertUnder } from './sections';
 
@@ -72,7 +72,7 @@ export function pantryItems(body: string): PantryItem[] {
     out.push({
       line,
       item,
-      key: itemKey(item),
+      key: matchKey(item),
       ...(amount && !always ? { amount } : {}),
       always,
       section,
@@ -111,7 +111,7 @@ export function addBought(
   const bySection = new Map<string, string[]>();
   for (const { text, section } of bought) {
     const name = boughtName(text);
-    const key = itemKey(name);
+    const key = matchKey(name);
     if (!name || have.has(key)) continue;
     have.add(key);
     added.push(name);
@@ -143,7 +143,7 @@ export function useUp(body: string, keys: ReadonlySet<string>): { body: string; 
 
 /** What a recipe uses, by key, for a dinner made. */
 export function recipeKeys(recipeBody: string): Set<string> {
-  return new Set(ingredients(recipeBody).map((i) => itemKey(i.item || i.text)));
+  return new Set(ingredients(recipeBody).map((i) => matchKey(i.text)));
 }
 
 /**
@@ -163,17 +163,17 @@ export function editPantry(
   const lines = body.split('\n');
   const byKey = new Map(items.map((p) => [p.key, p]));
   for (const name of change.always ?? []) {
-    const p = byKey.get(itemKey(name));
+    const p = byKey.get(matchKey(name));
     if (p && !p.always) lines[p.line] = lines[p.line].replace(/(:\s*[^:]*)?\s*$/, ': always');
   }
-  const remove = new Set((change.remove ?? []).map(itemKey));
+  const remove = new Set((change.remove ?? []).map(matchKey));
   const removeLines = new Set(items.filter((p) => remove.has(p.key)).map((p) => p.line));
   const kept = lines.filter((_, i) => !removeLines.has(i));
   const have = new Set(items.filter((p) => !remove.has(p.key)).map((p) => p.key));
   const bySection = new Map<string, string[]>();
   for (const a of change.add ?? []) {
     const name = a.item.trim().replace(/:/g, ' ');
-    const key = itemKey(name);
+    const key = matchKey(name);
     if (!name || have.has(key)) continue;
     have.add(key);
     const tail = a.always ? ': always' : a.amount?.trim() ? `: ${a.amount.trim()}` : '';
