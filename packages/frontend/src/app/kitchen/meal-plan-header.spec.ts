@@ -189,9 +189,15 @@ describe('MealPlanHeader (#129)', () => {
 
   it('links each dish of a slot to its recipe, and says Change replaces them all (#389)', async () => {
     const soup: NoteRecord = { ...noteRecord('r-soup', ''), kind: 'recipe', title: 'Soup' };
+    // A recipe with its ingredients written is one to suggest.
+    const stew: NoteRecord = {
+      ...noteRecord('r-stew', '## Ingredients\n\n- 1 leek\n'),
+      kind: 'recipe',
+      title: 'Stew',
+    };
     const { el, fixture, edits } = await render(
       '- [ ] Mon dinner: [[Dal]] (half recipe) + rice + [[Soup]] + [[Not a recipe yet]]\n',
-      [soup],
+      [soup, stew],
     );
     const links = [...el.querySelectorAll<HTMLAnchorElement>('a.recipe')];
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
@@ -207,16 +213,25 @@ describe('MealPlanHeader (#129)', () => {
     );
     change.click();
     await fixture.whenStable();
-    // Before anything is picked, it says the whole slot goes.
+    // Before anything is picked, Plan it says the whole slot goes, and
+    // so does each suggestion (#389): Add keeps it.
     const pick = el.querySelector<HTMLInputElement>(
       'input[aria-label="Recipe for Mon dinner, Oct 19"]',
     )!;
-    const note = el.querySelector(`#${pick.getAttribute('aria-describedby')}`);
-    expect(note?.textContent?.trim()).toBe(
-      'Anything picked here replaces the whole slot: Dal (half recipe) + rice + Soup + Not a recipe yet.',
+    const plan = buttonNamed(el, 'Plan it');
+    const note = el.querySelector(`#${plan.getAttribute('aria-describedby')}`);
+    expect(note?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Planning replaces the whole slot: Dal (half recipe) + rice + Soup + Not a recipe yet. ' +
+        'Add to Mon dinner keeps it.',
     );
+    // A suggestion plans, so it replaces too, and says so.
+    const ideas = [...el.querySelectorAll('ul.ideas button')];
+    expect(ideas.map((b) => b.getAttribute('aria-label'))).toEqual(['Plan Stew']);
+    for (const idea of ideas) {
+      expect(idea.getAttribute('aria-describedby')).toBe(plan.getAttribute('aria-describedby'));
+    }
     pick.value = 'Soup';
-    buttonNamed(el, 'Plan it').click();
+    plan.click();
     expect(edits.pop()).toBe('- [ ] Mon dinner: [[Soup]]\n');
   });
 
@@ -225,11 +240,143 @@ describe('MealPlanHeader (#129)', () => {
     buttonNamed(el, 'Change Mon dinner, Oct 19: Dal (half recipe)').click();
     await fixture.whenStable();
     expect(el.querySelector('.replaces')).toBeNull();
-    expect(
-      el
-        .querySelector('input[aria-label="Recipe for Mon dinner, Oct 19"]')
-        ?.hasAttribute('aria-describedby'),
-    ).toBe(false);
+    expect(buttonNamed(el, 'Plan it').hasAttribute('aria-describedby')).toBe(false);
+    // Its one dish goes with Clear: no Remove of its own.
+    expect(el.querySelector('.remove')).toBeNull();
+    // Add is there for a side.
+    expect(buttonNamed(el, 'Add to Mon dinner')).toBeDefined();
+  });
+
+  it('ends the replace warning with one full stop, the slot’s own if it has one', async () => {
+    const { el, fixture } = await render('- [ ] Mon dinner: [[Dal]] + rice from Ma’s.\n');
+    buttonNamed(el, 'Change Mon dinner, Oct 19: Dal + rice from Ma’s.').click();
+    await fixture.whenStable();
+    expect(el.querySelector('.replaces')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Planning replaces the whole slot: Dal + rice from Ma’s. Add to Mon dinner keeps it.',
+    );
+  });
+
+  it('offers no Add on an empty slot, where Plan it adds', async () => {
+    const { el, fixture } = await render('- [ ] Mon dinner:\n');
+    buttonNamed(el, 'Change Mon dinner, Oct 19: nothing planned').click();
+    await fixture.whenStable();
+    expect(buttonNamed(el, 'Plan it')).toBeDefined();
+    expect(buttonNamed(el, 'Add to Mon dinner')).toBeUndefined();
+  });
+
+  it('adds a side after what the slot holds, the list following, focus back on the slot (#389)', async () => {
+    const cornbread: NoteRecord = {
+      ...noteRecord('r-corn', ''),
+      kind: 'recipe',
+      title: 'Golden Northern Cornbread',
+    };
+    const typed = '- [x] Mon dinner: [[Dal|lentils]] (x2)\n  - more lemon\n- [ ] Tue dinner: out\n';
+    const { el, fixture, edits, grocery } = await render(typed, [cornbread]);
+    grocery.replan.mockReturnValue({ added: 1, removed: 0 });
+    buttonNamed(el, 'Change Mon dinner, Oct 19: lentils (x2)').click();
+    await fixture.whenStable();
+    const pick = el.querySelector<HTMLInputElement>(
+      'input[aria-label="Recipe for Mon dinner, Oct 19"]',
+    )!;
+    // A name that is no recipe is refused, as Plan it refuses it.
+    pick.value = 'Cornbred';
+    buttonNamed(el, 'Add to Mon dinner').click();
+    await fixture.whenStable();
+    expect(edits).toEqual([]);
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('No recipe is called');
+    pick.value = 'golden northern cornbread';
+    // Half of it: written as the line's own words, which the list reads.
+    const much = el.querySelector<HTMLSelectElement>('.much select')!;
+    expect([...much.options].map((o) => [o.textContent?.trim(), o.value])).toEqual([
+      ['Whole recipe', ''],
+      ['Half recipe', '(half recipe)'],
+      ['Double', '(double)'],
+    ]);
+    much.value = '(half recipe)';
+    buttonNamed(el, 'Add to Mon dinner').click();
+    // Only the slot's text: the label, ratio, tick and note as they were.
+    expect(edits.pop()).toBe(
+      '- [x] Mon dinner: [[Dal|lentils]] (x2) + [[Golden Northern Cornbread]] (half recipe)\n' +
+        '  - more lemon\n- [ ] Tue dinner: out\n',
+    );
+    expect(grocery.replan).toHaveBeenLastCalledWith(
+      '2026-10-19',
+      expect.objectContaining({ dishes: [{ recipe: 'Dal', ratio: 2 }] }),
+      expect.objectContaining({
+        dishes: [
+          { recipe: 'Dal', ratio: 2 },
+          { recipe: 'Golden Northern Cornbread', ratio: 0.5 },
+        ],
+      }),
+      'Mon',
+      [expect.objectContaining({ day: 'Tue' })],
+    );
+    await fixture.whenStable();
+    expect(el.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'Added Golden Northern Cornbread to Mon dinner. Added 1 line to the grocery list.',
+    );
+    expect(document.activeElement).toBe(
+      buttonNamed(
+        el,
+        'Change Mon dinner, Oct 19: lentils (x2) + Golden Northern Cornbread (half recipe)',
+      ),
+    );
+  });
+
+  it('refuses to add a recipe the slot has, writing nothing', async () => {
+    const { el, fixture, edits, grocery } = await render('- [ ] Mon dinner: leftovers + [[Dal]]\n');
+    buttonNamed(el, 'Change Mon dinner, Oct 19: leftovers + Dal').click();
+    await fixture.whenStable();
+    el.querySelector<HTMLInputElement>('input[list="recipe-names"]')!.value = 'dal';
+    buttonNamed(el, 'Add to Mon dinner').click();
+    await fixture.whenStable();
+    expect(edits).toEqual([]);
+    expect(grocery.replan).not.toHaveBeenCalled();
+    expect(el.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'Dal is in Mon dinner already.',
+    );
+  });
+
+  it('removes one dish, keeping the rest as typed, focus back on the slot (#389)', async () => {
+    const soup: NoteRecord = { ...noteRecord('r-soup', ''), kind: 'recipe', title: 'Soup' };
+    const typed = '- [ ] Mon dinner: [[Dal]] (half recipe) + rice + [[Soup]] (x2)\r\n';
+    const { el, fixture, edits, grocery } = await render(typed, [soup]);
+    grocery.replan.mockReturnValue({ added: 0, removed: 2 });
+    buttonNamed(el, 'Change Mon dinner, Oct 19: Dal (half recipe) + rice + Soup (x2)').click();
+    await fixture.whenStable();
+    const removes = [...el.querySelectorAll<HTMLButtonElement>('.remove button')];
+    expect(removes.map((b) => [b.getAttribute('aria-label'), b.textContent?.trim()])).toEqual([
+      ['Remove Dal from Mon dinner', 'Remove Dal'],
+      ['Remove Soup from Mon dinner', 'Remove Soup'],
+    ]);
+    removes[1].click();
+    expect(edits.pop()).toBe('- [ ] Mon dinner: [[Dal]] (half recipe) + rice\r\n');
+    expect(grocery.replan).toHaveBeenLastCalledWith(
+      '2026-10-19',
+      expect.objectContaining({
+        dishes: [
+          { recipe: 'Dal', ratio: 0.5 },
+          { recipe: 'Soup', ratio: 2 },
+        ],
+      }),
+      expect.objectContaining({ dishes: [{ recipe: 'Dal', ratio: 0.5 }] }),
+      'Mon',
+      [],
+    );
+    await fixture.whenStable();
+    expect(el.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'Took Soup out of Mon dinner. Took 2 lines off the grocery list.',
+    );
+    expect(document.activeElement).toBe(
+      buttonNamed(el, 'Change Mon dinner, Oct 19: Dal (half recipe) + rice'),
+    );
+    // The last dish out leaves the words.
+    buttonNamed(el, 'Change Mon dinner, Oct 19: Dal (half recipe) + rice').click();
+    await fixture.whenStable();
+    buttonNamed(el, 'Remove Dal from Mon dinner').click();
+    expect(edits.pop()).toBe('- [ ] Mon dinner: rice\r\n');
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(buttonNamed(el, 'Change Mon dinner, Oct 19: rice'));
   });
 
   it('asks how every dish went, and notes the answer in each one’s Notes (#389)', async () => {

@@ -15,8 +15,12 @@ import {
   type KitchenConfig,
   MEALS,
   type Meal,
+  addDish,
   addRecipeNote,
   addSlotNote,
+  dishName,
+  removeDish,
+  slotParts,
   SET_ASIDE_HEADING,
   hostOf,
   importPlaceholder,
@@ -526,34 +530,97 @@ export async function getMealPlan(ctx: ToolsContext, args: { date: string }) {
   };
 }
 
+/** Refuses a link that names no recipe (#129), as plan_meal checks each dish's. */
+async function mustBeRecipe(ctx: ToolsContext, link: string): Promise<void> {
+  const owner = (await ctx.names()).get(normalizeName(link));
+  const kind = owner === undefined ? undefined : (await ctx.readNote(owner)).get('kind');
+  if (kind !== 'recipe') {
+    throw new ToolError(`no recipe named ${link}; make it with create_recipe or import_recipe`);
+  }
+}
+
+/** A recipe as the slot names it, else as given. */
+function named(slot: Slot | undefined, recipe: string): string {
+  const key = normalizeName(recipe);
+  return slot?.dishes.find((d) => normalizeName(d.recipe) === key)?.recipe ?? recipe;
+}
+
+/** "Chili and Cornbread", or "no recipe": what a slot's dishes are, said. */
+function dishesSaid(slot: Slot | undefined): string {
+  const names = (slot?.dishes ?? []).map((d) => d.recipe);
+  if (!names.length) return 'no recipe';
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+}
+
 /**
- * Plans one meal (#129): the slot's text after its colon, e.g.
- * "[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear;
- * since 2026-12-05 (#389) several recipes joined by " + ", each with
- * its own ratio. Every dish's [[link]] must name a recipe. The week's
- * plan is made if missing.
+ * Plans one meal (#129), in one of three ways, exactly one given:
+ * `slot`, the slot's whole text after its colon, replacing what it held
+ * ("[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear;
+ * since 2026-12-05, #389, several recipes joined by " + ", each with
+ * its own ratio); or, since 2026-12-05 (#389), `add`, one recipe added
+ * after what the slot holds ("[[Cornbread]] (half recipe)", brackets
+ * optional for a bare name), or `remove`, one recipe taken out, the
+ * rest of the slot as written (`addDish`, `removeDish`). Every dish's
+ * [[link]] given must name a recipe. The week's plan is made if
+ * missing, except to remove from. The result says what the slot holds
+ * after (`slot`, `dishes`), and, when `slot` took out a recipe the slot
+ * held, what it replaced (`replaced`), so an assistant that meant to
+ * add a side learns it wiped the main.
  */
 export async function planMeal(
   ctx: ToolsContext,
-  args: { date: string; meal?: Meal; slot: string },
+  args: { date: string; meal?: Meal; slot?: string; add?: string; remove?: string },
 ) {
   await ctx.requireModule('kitchen', 'planning a meal');
+  const forms = [args.slot, args.add, args.remove].filter((x) => x !== undefined);
+  if (forms.length !== 1) {
+    throw new ToolError(
+      'give exactly one of slot (the whole slot, replacing it), add (one recipe to add to ' +
+        'it) or remove (one recipe to take out of it)',
+    );
+  }
   const { start, config } = await week(ctx, args.date);
   const meal = args.meal ?? 'dinner';
   if (!MEALS.includes(meal)) throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
-  const text = args.slot.trim().replace(/\s*\n\s*/g, ' ');
+  const oneLine = (value: string) => value.trim().replace(/\s*\n\s*/g, ' ');
+  const text = args.slot === undefined ? undefined : oneLine(args.slot);
   // Every dish, not only the first (#389): a misspelt side is refused.
-  for (const { recipe: link } of slotDishes(text)) {
-    const owner = (await ctx.names()).get(normalizeName(link));
-    const kind = owner === undefined ? undefined : (await ctx.readNote(owner)).get('kind');
-    if (kind !== 'recipe') {
-      throw new ToolError(`no recipe named ${link}; make it with create_recipe or import_recipe`);
+  for (const { recipe: link } of slotDishes(text ?? '')) await mustBeRecipe(ctx, link);
+  let dish: string | undefined;
+  /** The recipe `add` names. */
+  let adding = '';
+  if (args.add !== undefined) {
+    const value = oneLine(args.add);
+    // A bare name is a link to it.
+    dish = !value || value.includes('[[') ? value : `[[${value}]]`;
+    const parts = slotParts(dish);
+    if (parts.length !== 1 || !parts[0].recipe) {
+      throw new ToolError(
+        'add takes one recipe, as "[[Cornbread]]" or "[[Cornbread]] (half recipe)"; to ' +
+          'plan several at once, give the whole slot as slot',
+      );
     }
+    adding = parts[0].recipe;
+    await mustBeRecipe(ctx, adding);
   }
-  const { id, made } = await ensurePlan(ctx, start, config);
+  const gone = args.remove === undefined ? undefined : dishName(args.remove);
+  if (gone === '') throw new ToolError('remove names one recipe the slot holds');
   const day = weekdayOf(args.date);
   const when = `${day} ${meal} (${shortDate(args.date)})`;
-  let before: Slot | undefined;
+  let planned: { id: string; made: boolean };
+  if (gone === undefined) {
+    planned = await ensurePlan(ctx, start, config);
+  } else {
+    // Nothing to take out of a week not planned: no plan is made for it.
+    planned = { id: planId(start), made: false };
+    if (!(await ctx.readNote(planned.id)).exists) {
+      throw new ToolError(`no plan for the week of ${start}, so no ${gone} to remove`);
+    }
+  }
+  const { id, made } = planned;
+  // Set in the edit below; typed so, as TypeScript cannot see it run.
+  let before = undefined as Slot | undefined;
+  let after = undefined as Slot | undefined;
   let others: Slot[] = [];
   const result = await ctx.editBody(
     id,
@@ -561,19 +628,60 @@ export async function planMeal(
     (body) => {
       const slots = planSlots(body, start);
       before = slots.find((s) => s.day === day && s.meal === meal);
+      after = before;
       // Dinners already made need nothing more from the shop.
       others = slots.filter((s) => s !== before && !s.made);
-      const next = setSlot(body, start, day, meal, text);
+      let next: string;
+      let summary: string;
+      if (text !== undefined) {
+        next = setSlot(body, start, day, meal, text);
+        summary = text ? `Planned ${when}: ${text}` : `Cleared ${when}`;
+      } else {
+        const change =
+          dish !== undefined
+            ? addDish(body, start, day, meal, dish)
+            : removeDish(body, start, day, meal, gone!);
+        if ('refused' in change) {
+          throw new ToolError(
+            change.refused === 'already'
+              ? `${named(before, adding)} is in ${when} already; to change its ratio, remove it ` +
+                  'and add it again'
+              : change.refused === 'no-slot'
+                ? `no ${meal} on ${args.date} in the plan`
+                : `${when} has no ${gone}: it holds ${dishesSaid(before)}`,
+          );
+        }
+        next = change.body;
+        summary = dish !== undefined ? `Added ${adding} to ${when}` : `Took ${gone} out of ${when}`;
+      }
       if (next === body) return undefined;
-      return { body: next, summary: text ? `Planned ${when}: ${text}` : `Cleared ${when}` };
+      after = planSlots(next, start).find((s) => s.day === day && s.meal === meal);
+      return { body: next, summary };
     },
     { made },
   );
-  const after = planSlots(`- [ ] ${day} ${meal}: ${text}`, start)[0];
   const grocery = result.changed
     ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
     : { list: null, added: 0, removed: 0 };
-  return { id, periodStart: start, day, meal, slot: text, changed: result.changed, grocery };
+  const names = await ctx.names();
+  const held = (s: Slot | undefined) => (s?.dishes ?? []).map((d) => normalizeName(d.recipe));
+  // `slot` replaced a recipe the slot held: said, with what it held.
+  const wiped =
+    text !== undefined && result.changed && held(before).some((d) => !held(after).includes(d));
+  return {
+    id,
+    periodStart: start,
+    day,
+    meal,
+    slot: after?.text ?? '',
+    dishes: (after?.dishes ?? []).map((d) => ({
+      ...d,
+      recipeId: names.get(normalizeName(d.recipe)) ?? null,
+    })),
+    ...(wiped ? { replaced: before!.text } : {}),
+    changed: result.changed,
+    grocery,
+  };
 }
 
 /**
@@ -806,11 +914,12 @@ async function replanGrocery(
  * After a meal (#129): Eric's words on how it went, or what a delivery
  * was and from where, as a line under its slot on the plan; for a
  * recipe, also a dated line under its Notes, and since 2026-12-05
- * (#389) under every dish's Notes when the slot has several.
+ * (#389) under every dish's Notes when the slot has several, or only
+ * the one `recipe` names, which must be a dish of the slot.
  */
 export async function logMeal(
   ctx: ToolsContext,
-  args: { date: string; meal?: Meal; note: string },
+  args: { date: string; meal?: Meal; note: string; recipe?: string },
 ) {
   await ctx.requireModule('kitchen', 'noting a meal');
   const { start } = await week(ctx, args.date);
@@ -824,13 +933,24 @@ export async function logMeal(
     (s) => s.date === args.date && s.meal === meal,
   );
   if (!slot) throw new ToolError(`no ${meal} on ${args.date} in the plan`);
+  const names = await ctx.names();
+  let dishes = slot.dishes;
+  // One dish of the slot (#389), checked before anything is written.
+  if (args.recipe !== undefined) {
+    const wanted = dishName(args.recipe);
+    if (!wanted) throw new ToolError('recipe names one recipe of the slot');
+    const when = `${slot.day} ${meal} (${shortDate(args.date)})`;
+    const dish = slot.dishes.find((d) => normalizeName(d.recipe) === normalizeName(wanted));
+    if (!dish) throw new ToolError(`${when} has no ${wanted}: it holds ${dishesSaid(slot)}`);
+    await mustBeRecipe(ctx, dish.recipe);
+    dishes = [dish];
+  }
   await ctx.editBody(id, 'log_meal', (body) => ({
     body: addSlotNote(body, start, slot.day, meal, note),
     summary: `Noted ${slot.day} ${meal} (${shortDate(args.date)}) on the plan`,
   }));
-  const names = await ctx.names();
   const recipeIds: string[] = [];
-  for (const dish of slot.dishes) {
+  for (const dish of dishes) {
     const recipe = names.get(normalizeName(dish.recipe));
     if (!recipe || recipeIds.includes(recipe)) continue;
     if ((await ctx.readNote(recipe)).get('kind') !== 'recipe') continue;

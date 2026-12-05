@@ -174,6 +174,7 @@ describe('plan_meal and the plan it makes (ensurePlan)', () => {
       day: 'Wed',
       meal: 'dinner',
       slot: '[[Dal]] (half recipe)',
+      dishes: [{ recipe: 'Dal', ratio: 0.5, recipeId: 'dal' }],
       changed: true,
       grocery: { list: null, added: 0, removed: 0 },
     });
@@ -353,6 +354,22 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     await expect(
       ticking().planMeal({ date: '2026-10-25', slot: '[[Chili, Texan-ish]] + [[Cornbred]]' }),
     ).rejects.toThrow('no recipe named Cornbred; make it with create_recipe or import_recipe');
+    // A doubled or unspaced plus joins too (review of #390): the side is checked.
+    for (const slot of [
+      '[[Chili, Texan-ish]] + + [[Cornbred]]',
+      '[[Chili, Texan-ish]] +[[Cornbred]]',
+    ]) {
+      await expect(ticking().planMeal({ date: '2026-10-25', slot })).rejects.toThrow(
+        /no recipe named Cornbred/,
+      );
+    }
+    // A link after a plus is a dish, so it must be a recipe: refused since
+    // #390, where only a leading link was checked before.
+    put('mom', 'Mom', { kind: 'concept', title: 'Mom', titleSource: 'user' });
+    await expect(
+      ticking().planMeal({ date: '2026-10-25', slot: 'leftovers + [[Mom]]' }),
+    ).rejects.toThrow('no recipe named Mom; make it with create_recipe or import_recipe');
+    store.delete(notePath('mom'));
     expect(store).toEqual(before);
     // A link inside words is no dish, and is not checked, as before.
     kitchenOn();
@@ -470,6 +487,236 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     expect(read('meals-2026-10-19')['body']).toContain(
       `- [x] Sun dinner: ${chiliAndCornbread}\n  - Lovely`,
     );
+  });
+
+  it('adds a side with add, only its lines going on, and takes it out with remove', async () => {
+    kitchenWithList();
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: '[[Chili, Texan-ish]] (x2)' });
+    await t.logMeal({ date: '2026-10-25', note: 'Use the dried chiles' });
+    await t.checkItem({ id: 'g1', item: '2 lb beef' });
+    // A bare name is the recipe's link; the main, its ratio and its note stay.
+    const added = await t.planMeal({ date: '2026-10-25', add: 'Golden Northern Cornbread' });
+    expect(added).toMatchObject({
+      day: 'Sun',
+      slot: '[[Chili, Texan-ish]] (x2) + [[Golden Northern Cornbread]]',
+      dishes: [
+        { recipe: 'Chili, Texan-ish', ratio: 2, recipeId: 'chili' },
+        { recipe: 'Golden Northern Cornbread', recipeId: 'cornbread' },
+      ],
+      changed: true,
+      // The onions are on already, as the chili's.
+      grocery: { list: 'g1', added: 1, removed: 0 },
+    });
+    expect(added).not.toHaveProperty('replaced');
+    expect(read('meals-2026-10-19')['body']).toContain(
+      '- [ ] Sun dinner: [[Chili, Texan-ish]] (x2) + [[Golden Northern Cornbread]]\n' +
+        '  - Use the dried chiles\n',
+    );
+    const withSide = String(read('g1')['body']);
+    expect(withSide).toContain('- [x] 2 lb beef');
+    expect(withSide).not.toContain('- [ ] 2 lb beef');
+    expect(withSide).toContain('- [ ] 1 cup cornmeal');
+    expect(withSide.match(/onions/g)).toHaveLength(1);
+    expect((kitchen()['config'] as Data)['wrote']).toEqual({
+      '2026-10-19/Sun/dinner#chili, texan-ish': ['- [ ] 2 lb beef', '- [ ] 4 onions'],
+      '2026-10-19/Sun/dinner#golden northern cornbread': ['- [ ] 1 cup cornmeal'],
+    });
+
+    // Out again, by its link in any case: only its line comes off.
+    const removed = await t.planMeal({
+      date: '2026-10-25',
+      remove: '[[golden northern cornbread]]',
+    });
+    expect(removed).toMatchObject({
+      slot: '[[Chili, Texan-ish]] (x2)',
+      dishes: [{ recipe: 'Chili, Texan-ish', ratio: 2, recipeId: 'chili' }],
+      changed: true,
+      grocery: { list: 'g1', added: 0, removed: 1 },
+    });
+    expect(removed).not.toHaveProperty('replaced');
+    const without = String(read('g1')['body']);
+    expect(without).not.toContain('cornmeal');
+    expect(without).toContain('- [x] 2 lb beef');
+    expect(without).toContain('- [ ] 4 onions');
+    expect(read('meals-2026-10-19')['body']).toContain(
+      '- [ ] Sun dinner: [[Chili, Texan-ish]] (x2)\n  - Use the dried chiles\n',
+    );
+  });
+
+  it('adds to an empty slot, keeps a made slot ticked, and leaves words when the dish goes', async () => {
+    kitchenOn();
+    recipe('cornbread', 'Golden Northern Cornbread', ['1 cup cornmeal']);
+    recipe('slaw', 'Slaw', ['1 cabbage']);
+    const t = ticking();
+    // No plan yet: add makes it, as slot does, and is the slot's whole text.
+    expect(
+      await t.planMeal({ date: '2026-10-24', add: '[[Golden Northern Cornbread]] (half recipe)' }),
+    ).toMatchObject({
+      id: 'meals-2026-10-19',
+      slot: '[[Golden Northern Cornbread]] (half recipe)',
+      dishes: [{ recipe: 'Golden Northern Cornbread', ratio: 0.5, recipeId: 'cornbread' }],
+    });
+    await t.planMeal({ date: '2026-10-25', slot: 'leftovers' });
+    await t.checkItem({ id: 'meals-2026-10-19', item: 'Sun dinner' });
+    expect(await t.planMeal({ date: '2026-10-25', add: '[[Slaw]]' })).toMatchObject({
+      slot: 'leftovers + [[Slaw]]',
+    });
+    // add and remove keep the tick; the words stay when the dish goes.
+    expect(read('meals-2026-10-19')['body']).toContain('- [x] Sun dinner: leftovers + [[Slaw]]\n');
+    expect(await t.planMeal({ date: '2026-10-25', remove: 'Slaw' })).toMatchObject({
+      slot: 'leftovers',
+      dishes: [],
+    });
+    expect(read('meals-2026-10-19')['body']).toContain('- [x] Sun dinner: leftovers\n');
+    // The last dish out leaves the slot empty.
+    expect(
+      await t.planMeal({ date: '2026-10-24', remove: 'golden northern cornbread' }),
+    ).toMatchObject({ slot: '', dishes: [] });
+    expect(read('meals-2026-10-19')['body']).toContain('- [ ] Sat dinner:\n');
+  });
+
+  it('feeds a main typed by hand when a side is added, and not one already shopped for', async () => {
+    kitchenWithList();
+    put('meals-2026-10-19', '## Week of Oct 19\n\n- [ ] Sun dinner: [[Chili, Texan-ish]]\n', {
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      title: 'Meals, week of Oct 19',
+      titleSource: 'user',
+    });
+    const t = ticking();
+    // Typed in Edit as text: never fed. Adding a side changes the slot,
+    // so both go on (2026-12-05).
+    const added = await t.planMeal({ date: '2026-10-25', add: '[[Golden Northern Cornbread]]' });
+    expect(added.grocery).toEqual({ list: 'g1', added: 3, removed: 0 });
+    expect(read('g1')['body']).toBe(
+      'Shopping list\n\n## From recipes\n\n- [ ] 1 lb beef\n- [ ] 2 onions\n- [ ] 1 cup cornmeal\n',
+    );
+    // Shopped (the lines gone, the record kept), then another side: only its line.
+    put('g1', 'Shopping list\n\n## From recipes\n\n', {
+      fromTemplate: 't1',
+      periodStart: '2026-10-19',
+    });
+    const more = await t.planMeal({ date: '2026-10-25', add: '[[Buttermilk biscuits]]' });
+    expect(more.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    const after = String(read('g1')['body']);
+    expect(after).toContain('- [ ] 2 cups flour');
+    expect(after).not.toMatch(/beef|onions|cornmeal/);
+  });
+
+  it('says what slot replaced when it took out a recipe the slot held', async () => {
+    kitchenWithList();
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: '[[Chili, Texan-ish]] (x2)' });
+    // Meant as a side, written as the slot: the chili is gone, and said.
+    const wiped = await t.planMeal({ date: '2026-10-25', slot: '[[Golden Northern Cornbread]]' });
+    expect(wiped).toMatchObject({
+      slot: '[[Golden Northern Cornbread]]',
+      replaced: '[[Chili, Texan-ish]] (x2)',
+      grocery: { removed: 2 },
+    });
+    // Every recipe kept, a ratio changed or words replaced: nothing said.
+    const kept = await t.planMeal({
+      date: '2026-10-25',
+      slot: '[[Golden Northern Cornbread]] (x2) + [[Buttermilk biscuits]]',
+    });
+    expect(kept).not.toHaveProperty('replaced');
+    await t.planMeal({ date: '2026-10-24', slot: 'leftovers' });
+    expect(await t.planMeal({ date: '2026-10-24', slot: 'out' })).not.toHaveProperty('replaced');
+    // Clearing a slot of recipes says what it held.
+    expect(await t.planMeal({ date: '2026-10-25', slot: '' })).toMatchObject({
+      slot: '',
+      replaced: '[[Golden Northern Cornbread]] (x2) + [[Buttermilk biscuits]]',
+    });
+  });
+
+  it('refuses add and remove it cannot do, with words, changing nothing', async () => {
+    kitchenWithList();
+    const t = ticking();
+    // Exactly one of the three.
+    for (const args of [
+      { date: '2026-10-25' },
+      { date: '2026-10-25', slot: 'out', add: '[[Slaw]]' },
+      { date: '2026-10-25', add: '[[Slaw]]', remove: 'Slaw' },
+    ]) {
+      await expect(t.planMeal(args)).rejects.toThrow(
+        'give exactly one of slot (the whole slot, replacing it), add (one recipe to add to ' +
+          'it) or remove (one recipe to take out of it)',
+      );
+    }
+    // Nothing to take out of a week with no plan, and none is made for it.
+    await expect(t.planMeal({ date: '2026-10-25', remove: 'Chili, Texan-ish' })).rejects.toThrow(
+      'no plan for the week of 2026-10-19, so no Chili, Texan-ish to remove',
+    );
+    expect(notes()).not.toContain('meals-2026-10-19');
+    await t.planMeal({ date: '2026-10-25', slot: '[[Chili, Texan-ish]]' });
+    const before = new Map(store);
+    await expect(t.planMeal({ date: '2026-10-25', add: '[[Cornbred]]' })).rejects.toThrow(
+      'no recipe named Cornbred; make it with create_recipe or import_recipe',
+    );
+    for (const notOne of ['[[Slaw]] + [[Rice]]', 'soup from [[Ma’s]]', 'leftovers + [[Rice]]']) {
+      await expect(t.planMeal({ date: '2026-10-25', add: notOne })).rejects.toThrow(
+        /^add takes one recipe, as "\[\[Cornbread\]\]"/,
+      );
+    }
+    await expect(
+      t.planMeal({ date: '2026-10-25', add: '[[chili, texan-ish]] (half recipe)' }),
+    ).rejects.toThrow(
+      'Chili, Texan-ish is in Sun dinner (Oct 25) already; to change its ratio, remove it and add it again',
+    );
+    await expect(t.planMeal({ date: '2026-10-25', remove: 'Buttermilk biscuits' })).rejects.toThrow(
+      'Sun dinner (Oct 25) has no Buttermilk biscuits: it holds Chili, Texan-ish',
+    );
+    await expect(t.planMeal({ date: '2026-10-24', remove: 'Chili, Texan-ish' })).rejects.toThrow(
+      'Sat dinner (Oct 24) has no Chili, Texan-ish: it holds no recipe',
+    );
+    await expect(
+      t.planMeal({ date: '2026-10-25', meal: 'lunch', remove: 'Chili, Texan-ish' }),
+    ).rejects.toThrow('no lunch on 2026-10-25 in the plan');
+    expect(store).toEqual(before);
+  });
+
+  it('log_meal with recipe notes one dish only, refusing one not in the slot', async () => {
+    kitchenWithList();
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: chiliAndCornbread });
+    const before = new Map(store);
+    await expect(
+      t.logMeal({ date: '2026-10-25', note: 'Flaky', recipe: 'Buttermilk biscuits' }),
+    ).rejects.toThrow(
+      'Sun dinner (Oct 25) has no Buttermilk biscuits: it holds Chili, Texan-ish and Golden Northern Cornbread',
+    );
+    await expect(
+      t.logMeal({ date: '2026-10-25', note: 'Flaky', recipe: 'Cornbred' }),
+    ).rejects.toThrow(/has no Cornbred/);
+    expect(store).toEqual(before);
+    const logged = await t.logMeal({
+      date: '2026-10-25',
+      note: 'Too dry; more buttermilk',
+      recipe: '[[golden northern cornbread]]',
+    });
+    expect(logged).toMatchObject({ recipeId: 'cornbread', recipeIds: ['cornbread'] });
+    expect(read('cornbread')['body']).toContain('## Notes\n\n- Oct 25: Too dry; more buttermilk');
+    expect(read('chili')['body']).not.toContain('buttermilk');
+    expect(read('meals-2026-10-19')['body']).toContain(
+      `- [ ] Sun dinner: ${chiliAndCornbread}\n  - Too dry; more buttermilk`,
+    );
+  });
+
+  it('log_meal with recipe refuses a dish whose recipe is gone, writing nothing', async () => {
+    kitchenOn();
+    put('meals-2026-10-19', '- [ ] Sun dinner: [[Chili]] + [[Lost bread]]\n', {
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      title: 'Meals, week of Oct 19',
+      titleSource: 'user',
+    });
+    recipe('chili', 'Chili', ['1 lb beef']);
+    const before = new Map(store);
+    await expect(
+      ticking().logMeal({ date: '2026-10-25', note: 'Fine', recipe: 'Lost bread' }),
+    ).rejects.toThrow('no recipe named Lost bread; make it with create_recipe or import_recipe');
+    expect(store).toEqual(before);
   });
 });
 

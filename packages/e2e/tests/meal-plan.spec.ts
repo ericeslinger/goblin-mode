@@ -338,7 +338,7 @@ test('a planned week fills the grocery list, and shopping it clears it', async (
 // Several recipes in a slot (#389, 2026-12-05): an assistant plans a
 // main and its side in one slot, and both go on the grocery list, the
 // list's back naming each; the week shows each as its own link, and
-// Change says it replaces them all. The side changed for another, only
+// Plan it says it replaces them all. The side changed for another, only
 // the side's lines change: the main's line Eric ticked stays ticked
 // and is not put on again.
 test('an assistant plans a main and a side in one slot, and both feed the list', async ({
@@ -411,10 +411,9 @@ test('an assistant plans a main and a side in one slot, and both feed the list',
       name: 'Change Sun dinner, Oct 25: Chili, Texan-ish + Golden Northern Cornbread',
     })
     .click();
-  await expect(
-    plan.getByRole('combobox', { name: 'Recipe for Sun dinner, Oct 25' }),
-  ).toHaveAccessibleDescription(
-    'Anything picked here replaces the whole slot: Chili, Texan-ish + Golden Northern Cornbread.',
+  await expect(plan.getByRole('button', { name: 'Plan it' })).toHaveAccessibleDescription(
+    'Planning replaces the whole slot: Chili, Texan-ish + Golden Northern Cornbread. ' +
+      'Add to Sun dinner keeps it.',
   );
   await plan.getByRole('button', { name: 'Cancel' }).click();
 
@@ -446,6 +445,189 @@ test('an assistant plans a main and a side in one slot, and both feed the list',
   expect(after).not.toContain('cornmeal');
   expect(after).toContain('- [ ] 2 cups flour');
   expect(after.match(/2 onions/g)).toHaveLength(1);
+});
+
+// One dish at a time (#389, 2026-12-05): in the week, Add puts a side,
+// at half a recipe, after a planned dinner and only its lines join the
+// grocery list; Remove, by keyboard, takes it out and only its lines
+// go, the main's line Eric ticked staying ticked. An assistant adds a
+// side the same way, with plan_meal's add, the main kept.
+test('a side is added to a planned dinner and taken out, in the week and by an assistant', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signInAs(page, OWNER);
+  const call = await connectClaude(page);
+  await switchModulesOn(page, 'Kitchen');
+  await page.goto('/kitchen/2026-10-19');
+  const plan = page.getByRole('region', { name: 'Meal plan' });
+  await plan.getByRole('button', { name: 'Make the grocery list' }).click();
+  await expect(page).toHaveURL(/\/n\/shopping-2026-10-19$/);
+  const list = 'shopping-2026-10-19';
+  await letItSave(page);
+  await expect
+    .poll(
+      async () => ((await call('get_note', { id: list }).catch(() => null)) as unknown) !== null,
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  await call('create_recipe', {
+    name: 'Chili, Texan-ish',
+    ingredients: ['1 lb ground beef', '2 onions'],
+    method: [],
+  });
+  await call('create_recipe', {
+    name: 'Golden Northern Cornbread',
+    ingredients: ['1 cup cornmeal', '2 onions'],
+    method: [],
+  });
+  await call('create_recipe', { name: 'Slaw', ingredients: ['1 cabbage'], method: [] });
+  const listBody = async () => ((await call('get_note', { id: list })) as { body: string }).body;
+
+  // The main, planned in the week; the recipes are in the app first.
+  await page.goto('/kitchen/2026-10-19');
+  await expect(plan.locator('#recipe-names option[value="Golden Northern Cornbread"]')).toHaveCount(
+    1,
+    { timeout: 15_000 },
+  );
+  await plan.getByRole('button', { name: 'Change Sun dinner, Oct 25: nothing planned' }).click();
+  // Planning an empty slot is Plan it's; Add is for a slot with something in it.
+  await expect(plan.getByRole('button', { name: 'Add to Sun dinner' })).toHaveCount(0);
+  await plan
+    .getByRole('combobox', { name: 'Recipe for Sun dinner, Oct 25' })
+    .fill('Chili, Texan-ish');
+  await plan.getByRole('button', { name: 'Plan it' }).click();
+  await expect(plan.getByRole('status')).toHaveText('Added 2 lines to the grocery list.');
+  await letItSave(page);
+
+  // Eric ticks the beef on the list.
+  await plan.getByRole('link', { name: 'Grocery list' }).click();
+  await expect(page).toHaveURL(new RegExp(`/n/${list}$`));
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await page
+    .getByRole('region', { name: 'List' })
+    .getByRole('checkbox', { name: '1 lb ground beef' })
+    .check();
+  await letItSave(page);
+  await expect.poll(listBody, { timeout: 15_000 }).toContain('- [x] 1 lb ground beef');
+
+  // Add to Sun dinner: half the cornbread after the chili; only its
+  // cornmeal goes on, the onions being there already. Focus is back on
+  // the slot.
+  await page.goto('/kitchen/2026-10-19');
+  await plan.getByRole('button', { name: 'Change Sun dinner, Oct 25: Chili, Texan-ish' }).click();
+  const pick = plan.getByRole('combobox', { name: 'Recipe for Sun dinner, Oct 25' });
+  await expect(pick).toHaveValue('Chili, Texan-ish');
+  await pick.fill('Golden Northern Cornbread');
+  await plan.getByRole('combobox', { name: 'How much' }).selectOption('Half recipe');
+  await plan.getByRole('button', { name: 'Add to Sun dinner' }).click();
+  await expect(plan.getByRole('status')).toHaveText(
+    'Added Golden Northern Cornbread to Sun dinner. Added 1 line to the grocery list.',
+  );
+  const both = plan.getByRole('button', {
+    name: 'Change Sun dinner, Oct 25: Chili, Texan-ish + Golden Northern Cornbread (half recipe)',
+  });
+  await expect(both).toBeFocused();
+  await expect(
+    plan.getByRole('link', { name: 'Golden Northern Cornbread (half recipe)', exact: true }),
+  ).toBeVisible();
+  await letItSave(page);
+  await expect.poll(listBody, { timeout: 15_000 }).toContain('- [ ] 0.5 cup cornmeal');
+  let body = await listBody();
+  expect(body).toContain('- [x] 1 lb ground beef');
+  expect(body).not.toContain('- [ ] 1 lb ground beef');
+  expect(body.match(/onions/g)).toHaveLength(1);
+
+  // Remove, by keyboard from the slot: only the cornbread's line goes.
+  await page.keyboard.press('Enter');
+  const removeCornbread = plan.getByRole('button', {
+    name: 'Remove Golden Northern Cornbread from Sun dinner',
+  });
+  await expect(removeCornbread).toHaveText('Remove Golden Northern Cornbread');
+  await expect(
+    plan.getByRole('button', { name: 'Remove Chili, Texan-ish from Sun dinner' }),
+  ).toBeVisible();
+  // The open slot, its Remove buttons and what Plan it replaces, swept.
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(
+    violations
+      .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+      .map((v) => `${v.id}: ${v.help}`),
+  ).toEqual([]);
+  await removeCornbread.focus();
+  await page.keyboard.press('Enter');
+  await expect(plan.getByRole('status')).toHaveText(
+    'Took Golden Northern Cornbread out of Sun dinner. Took 1 line off the grocery list.',
+  );
+  await expect(
+    plan.getByRole('button', { name: 'Change Sun dinner, Oct 25: Chili, Texan-ish' }),
+  ).toBeFocused();
+  await expect(plan.getByRole('link', { name: 'Golden Northern Cornbread' })).toHaveCount(0);
+  await letItSave(page);
+  await expect.poll(listBody, { timeout: 15_000 }).not.toContain('cornmeal');
+  body = await listBody();
+  expect(body).toContain('- [x] 1 lb ground beef');
+  expect(body).toContain('- [ ] 2 onions');
+
+  // An assistant adds a side with add: the chili stays, only the slaw's
+  // line goes on, and nothing was replaced.
+  await expect
+    .poll(
+      async () =>
+        (
+          (await call('get_meal_plan', { date: '2026-10-25' })) as {
+            slots: { day: string; text: string }[];
+          }
+        ).slots.find((s) => s.day === 'Sun')?.text,
+      { timeout: 15_000 },
+    )
+    .toBe('[[Chili, Texan-ish]]');
+  const added = (await call('plan_meal', { date: '2026-10-25', add: '[[Slaw]]' })) as {
+    slot: string;
+    dishes: { recipe: string }[];
+    replaced?: string;
+    grocery: { list: string; added: number; removed: number };
+  };
+  expect(added).toMatchObject({
+    slot: '[[Chili, Texan-ish]] + [[Slaw]]',
+    dishes: [{ recipe: 'Chili, Texan-ish' }, { recipe: 'Slaw' }],
+    grocery: { list, added: 1, removed: 0 },
+  });
+  expect(added.replaced).toBeUndefined();
+  body = await listBody();
+  expect(body).toContain('- [ ] 1 cabbage');
+  expect(body).toContain('- [x] 1 lb ground beef');
+  await expect(plan.getByRole('link', { name: 'Slaw', exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(plan.getByRole('link', { name: 'Chili, Texan-ish', exact: true })).toBeVisible();
+
+  // Change open on a two-dish slot on today's tinted row, swept: the
+  // replace warning is quiet text on the tint (review of #390). Last,
+  // as today's week starts its own list. Default theme only: the themes
+  // journey plans no meals.
+  const today = await page.evaluate(() => {
+    const d = new Date();
+    const pad = (x: number) => String(x).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  });
+  await call('plan_meal', { date: today, slot: '[[Chili, Texan-ish]] + [[Slaw]]' });
+  await page.goto(`/kitchen/${today}`);
+  const todays = plan.locator('li[aria-current="date"]');
+  const changeToday = todays.getByRole('button', { name: /: Chili, Texan-ish \+ Slaw$/ });
+  await expect(changeToday).toBeVisible({ timeout: 15_000 });
+  await changeToday.click();
+  await expect(todays.getByText('Planning replaces the whole slot')).toBeVisible();
+  const { violations: onToday } = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(
+    onToday
+      .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+      .map((v) => `${v.id}: ${v.help}`),
+  ).toEqual([]);
 });
 
 // Any note can be archived from its back, and restored (#207): nothing

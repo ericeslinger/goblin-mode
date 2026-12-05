@@ -68,8 +68,11 @@ export const INSTRUCTIONS = [
     'A slot can hold several recipes, a main and its sides: write them with " + " between ' +
     'the links, each with its own ratio after it, as "[[Chili]] + [[Cornbread]] (half ' +
     'recipe)", never with commas; each feeds the grocery list, and get_meal_plan lists ' +
-    'them as dishes. plan_meal replaces the whole slot, so to add a side write the slot ' +
-    'whole, the recipes already there included. ' +
+    'them as dishes. To add a side, bread or dessert to a planned meal, use plan_meal add ' +
+    'with that one recipe, and to take one out, plan_meal remove: both leave the rest of ' +
+    'the slot as written. plan_meal slot replaces the whole slot, so never use it to add ' +
+    'a side; if its result says replaced, it took out what was there. log_meal recipe ' +
+    'notes how one dish went. ' +
     'A new week has a "Fish of the week" placeholder dinner; when Eric says what the fish ' +
     'is, plan its recipe ' +
     "there. plan_meal also feeds the grocery list, so do not add a planned recipe's " +
@@ -421,14 +424,23 @@ export function buildServer(
     {
       title: 'Plan a meal',
       description:
-        'Sets the date\'s slot for one meal to the text after its colon: "[[Recipe name]]" ' +
-        '(a recipe that exists, by name; an unknown one is refused), optionally with a ratio ' +
-        '("[[Dal]] (half recipe)"), or several recipes joined by " + ", each with its own ' +
-        'ratio ("[[Chili]] + [[Cornbread]] (half recipe)"; every one must exist), ' +
-        '"delivery" (with anything after it), "out", free text ' +
-        'for a meal that is no recipe ("leftovers", kept as written, feeding no list), or "" ' +
-        'to clear it. Replaces whatever the slot held, keeping the notes under it; a change ' +
-        "unticks the slot. Makes the week's plan if missing. A planned recipe adds its " +
+        "Changes the date's slot for one meal, in one of three ways; give exactly one. " +
+        'add puts one recipe after what the slot holds, leaving the rest as written: ' +
+        '"[[Cornbread]]", or with a ratio, "[[Cornbread]] (half recipe)"; use it for a side, ' +
+        'bread or dessert with a planned meal (a recipe already in the slot is refused). ' +
+        'remove takes one recipe out by name, leaving the rest as written (words such as ' +
+        'leftovers stay; the last one out leaves the slot empty). slot replaces the whole ' +
+        'slot with the text after its colon: "[[Recipe name]]" (a recipe that exists, by ' +
+        'name; an unknown one is refused), optionally with a ratio ("[[Dal]] (half recipe)"), ' +
+        'or several recipes joined by " + ", each with its own ratio ("[[Chili]] + ' +
+        '[[Cornbread]] (half recipe)"; every one must exist), "delivery" (with anything ' +
+        'after it), "out", free text for a meal that is no recipe ("leftovers", kept as ' +
+        'written, feeding no list), or "" to clear it; it unticks a slot it changes, where ' +
+        'add and remove keep the tick. Every way keeps the notes under the slot. The result ' +
+        'gives the slot as it is after (slot, and dishes, each with its recipeId and own ' +
+        'ratio), and when slot took out a recipe the slot held, replaced: what it held, to ' +
+        "put back if that was not meant. Makes the week's plan if missing, except to remove " +
+        'from. A planned recipe adds its ' +
         'ingredients to the grocery list, each line only the item, scaled by its ratio, ' +
         "skipping what is listed (the list's back says which dinner wants it); changing the " +
         'slot takes off the untouched lines it wrote for each recipe gone or at a new ratio, ' +
@@ -440,10 +452,21 @@ export function buildServer(
         meal,
         slot: z
           .string()
+          .optional()
           .describe(
-            'The slot\'s new text: a [[recipe]] link (several joined by " + "), delivery, ' +
-              'out, free text, or ""',
+            "The whole slot's new text, replacing what it held: a [[recipe]] link (several " +
+              'joined by " + "), delivery, out, free text, or ""',
           ),
+        add: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('One recipe to add to the slot: "[[Cornbread]]" or "[[Cornbread]] (x2)"'),
+        remove: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('One recipe to take out of the slot, by name: "Cornbread"'),
       },
       annotations: write,
     },
@@ -458,8 +481,18 @@ export function buildServer(
         "After a meal: Eric's words on how it went, or what a delivery was and from where, " +
         'word for word, as a line under its slot on the plan, and for a recipe a dated line ' +
         "under its Notes; a slot of several recipes puts it under each one's Notes " +
-        '(recipeIds). Kitchen only.',
-      inputSchema: { date, meal, note: z.string().min(1) },
+        "(recipeIds), or with recipe only under that one's, which must be in the slot. " +
+        'Kitchen only.',
+      inputSchema: {
+        date,
+        meal,
+        note: z.string().min(1),
+        recipe: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('One recipe of the slot, by name, when the note is about that dish alone'),
+      },
       annotations: write,
     },
     run((a) => tools.logMeal(a)),

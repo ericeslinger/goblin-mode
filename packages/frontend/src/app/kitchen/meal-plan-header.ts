@@ -1,9 +1,20 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { plainText } from '@mossgoblin/editor/grammar';
 import {
   type Slot,
   addDays,
+  addDish,
   addSlotNote,
   localDate,
   PANTRY_ID,
@@ -13,6 +24,7 @@ import {
   mealLabel,
   normalizeName,
   planSlots,
+  removeDish,
   setMade,
   setSlot,
   shortDate,
@@ -114,23 +126,58 @@ const LATER_MS = 60 * 60 * 1000;
                       list="recipe-names"
                       placeholder="A recipe"
                       [attr.aria-label]="'Recipe for ' + label(s)"
-                      [attr.aria-describedby]="replaces(s) ? 'replaces-' + s.line : null"
                       [value]="s.recipe ?? ''"
                       (keydown.enter)="choose(s, pick.value)"
                     />
-                    <button type="button" (click)="choose(s, pick.value)">Plan it</button>
+                    <button
+                      type="button"
+                      [attr.aria-describedby]="replaces(s) ? 'replaces-' + s.line : null"
+                      (click)="choose(s, pick.value)"
+                    >
+                      Plan it
+                    </button>
+                    <!-- One dish more, the rest kept (#389, 2026-12-05):
+                         beside Plan it, which replaces. -->
+                    @if (s.kind !== 'empty') {
+                      <!-- How much of the one added, as the line's own words,
+                           which the grocery list reads (#389). -->
+                      <label class="much">
+                        How much
+                        <select #much>
+                          <option value="">Whole recipe</option>
+                          <option value="(half recipe)">Half recipe</option>
+                          <option value="(double)">Double</option>
+                        </select>
+                      </label>
+                      <button type="button" class="add" (click)="add(s, pick.value, much.value)">
+                        Add to {{ meal(s) }}
+                      </button>
+                    }
                     <button type="button" (click)="set(s, 'delivery')">Delivery</button>
                     <button type="button" (click)="set(s, 'out')">Out</button>
                     <button type="button" (click)="set(s, '')">Clear</button>
                     <button type="button" (click)="editing.set(undefined)">Cancel</button>
                   </span>
                   @if (replaces(s)) {
-                    <!-- A slot of several parts (#389, 2026-12-05): what is
-                         picked here takes the place of all of them, said
-                         before it is picked, so no dish goes unseen. -->
+                    <!-- A slot of several parts (#389, 2026-12-05): planning
+                         takes the place of all of them, said before it is
+                         picked, so no dish goes unseen; Add keeps them, and
+                         each dish can be taken out alone. -->
                     <p class="muted replaces" [id]="'replaces-' + s.line">
-                      Anything picked here replaces the whole slot: {{ plain(s.text) }}.
+                      Planning replaces the whole slot: {{ sentence(plain(s.text)) }} Add to
+                      {{ meal(s) }} keeps it.
                     </p>
+                    <span class="remove">
+                      @for (d of s.dishes; track $index) {
+                        <button
+                          type="button"
+                          [attr.aria-label]="'Remove ' + d.recipe + ' from ' + meal(s)"
+                          (click)="remove(s, d.recipe)"
+                        >
+                          Remove {{ d.recipe }}
+                        </button>
+                      }
+                    </span>
                   }
                   @if (suggestionsFor(s); as ideas) {
                     @if (ideas.length) {
@@ -141,6 +188,7 @@ const LATER_MS = 60 * 60 * 1000;
                               type="button"
                               class="link"
                               [attr.aria-label]="'Plan ' + idea.title"
+                              [attr.aria-describedby]="replaces(s) ? 'replaces-' + s.line : null"
                               (click)="set(s, '[[' + idea.title + ']]')"
                             >
                               {{ idea.title }}
@@ -174,6 +222,7 @@ const LATER_MS = 60 * 60 * 1000;
                   <button
                     type="button"
                     class="change"
+                    [attr.data-slot]="s.line"
                     [attr.aria-label]="'Change ' + label(s) + ': ' + plain(s.text)"
                     (click)="editing.set(s.line); refused.set('')"
                   >
@@ -184,6 +233,7 @@ const LATER_MS = 60 * 60 * 1000;
                   <button
                     type="button"
                     class="what"
+                    [attr.data-slot]="s.line"
                     [attr.aria-label]="
                       'Change ' + label(s) + ': ' + (plain(s.text) || 'nothing planned')
                     "
@@ -402,6 +452,14 @@ const LATER_MS = 60 * 60 * 1000;
       flex-basis: 100%;
       margin: 0 0 0 2em;
     }
+    /* A button a dish (#389), wrapping on a phone. */
+    .remove {
+      flex-basis: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+      margin: 0 0 0 2em;
+    }
     .ideas {
       flex-basis: 100%;
       display: grid;
@@ -421,7 +479,13 @@ const LATER_MS = 60 * 60 * 1000;
       gap: var(--space-2);
       align-items: center;
     }
+    .much {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+    }
     input:not([type='checkbox']),
+    select,
     button:not(.what):not(.link):not(.secondary) {
       font: inherit;
       color: var(--ink);
@@ -450,7 +514,10 @@ const LATER_MS = 60 * 60 * 1000;
         align-items: center;
         min-height: 44px;
       }
-      .change {
+      .change,
+      .add,
+      .much select,
+      .remove button {
         min-height: 44px;
       }
     }
@@ -470,6 +537,8 @@ export class MealPlanHeader {
   private readonly router = inject(Router);
   private readonly reminders = inject(RemindersService);
   private readonly now = inject(NOW);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
 
   /**
    * A slot's plain words, shown, never stored: the text stays as typed
@@ -526,6 +595,16 @@ export class MealPlanHeader {
     return `${s.day} ${s.meal}, ${shortDate(s.date)}`;
   }
 
+  /** Words ending a sentence: a full stop after them, unless they end in one. */
+  protected sentence(words: string): string {
+    return /[.!?…]$/.test(words) ? words : `${words}.`;
+  }
+
+  /** "Sun dinner": the slot, as Add and Remove name it (#389). */
+  protected meal(s: Slot): string {
+    return `${s.day} ${s.meal}`;
+  }
+
   protected question(s: Slot): string {
     if (s.kind === 'delivery') return `What was it, and from where?`;
     // Every dish (#389): "How did Chili and Cornbread go?"
@@ -555,16 +634,66 @@ export class MealPlanHeader {
   }
 
   protected set(s: Slot, text: string): void {
+    this.change(s, setSlot(this.body(), this.start(), s.day, s.meal, text));
+  }
+
+  /**
+   * The plan with one slot changed: emitted to the editor, and the
+   * grocery list follows (#130), dish by dish (#389): a dish gone takes
+   * its untouched lines off, a new one's go on, one kept is left alone.
+   * `said` comes before what the list did, in the status line.
+   */
+  private change(s: Slot, body: string, said = ''): void {
     this.editing.set(undefined);
-    const body = setSlot(this.body(), this.start(), s.day, s.meal, text);
     this.edited.emit(body);
-    // The grocery list follows (#130): the old dinner's lines off, the new one's on.
     const slots = planSlots(body, this.start());
     const after = slots.find((x) => x.day === s.day && x.meal === s.meal);
     // Dinners already made need nothing more from the shop.
     const others = slots.filter((x) => x !== after && !x.made);
     const changed = this.grocery.replan(this.start(), s, after, mealLabel(s.day, s.meal), others);
-    this.refused.set(changed ? groceryNote(changed) : '');
+    this.refused.set([said, changed ? groceryNote(changed) : ''].filter(Boolean).join(' '));
+  }
+
+  /**
+   * One recipe more in a slot (#389, 2026-12-05), after what it holds,
+   * which stays as written, at the ratio picked ("(half recipe)",
+   * "(double)", or none for a whole one); a recipe already there is
+   * refused in words.
+   * Focus goes back to the slot, as after Cancel.
+   */
+  protected add(s: Slot, name: string, much = ''): void {
+    const recipe = this.recipeNamed(name);
+    if (!recipe) return;
+    const dish = `[[${recipe.title}]] ${much}`.trim();
+    const next = addDish(this.body(), this.start(), s.day, s.meal, dish);
+    if ('refused' in next) {
+      this.refused.set(`${recipe.title} is in ${this.meal(s)} already.`);
+      return;
+    }
+    this.change(s, next.body, `Added ${recipe.title} to ${this.meal(s)}.`);
+    this.focusSlot(s);
+  }
+
+  /**
+   * One dish out of a slot (#389, 2026-12-05), with its " + ": the rest
+   * of the slot stays as written, words included.
+   */
+  protected remove(s: Slot, recipe: string): void {
+    const next = removeDish(this.body(), this.start(), s.day, s.meal, recipe);
+    if ('refused' in next) return;
+    this.change(s, next.body, `Took ${recipe} out of ${this.meal(s)}.`);
+    this.focusSlot(s);
+  }
+
+  /** Focus on the slot's own button once the week is drawn again. */
+  private focusSlot(s: Slot): void {
+    afterNextRender(
+      () =>
+        this.host.nativeElement
+          .querySelector<HTMLButtonElement>(`button[data-slot="${s.line}"]`)
+          ?.focus(),
+      { injector: this.injector },
+    );
   }
 
   /**
@@ -584,16 +713,22 @@ export class MealPlanHeader {
 
   /** A recipe by name: one that exists, or refused with a way to make it. */
   protected choose(s: Slot, name: string): void {
+    const recipe = this.recipeNamed(name);
+    if (recipe) this.set(s, `[[${recipe.title}]]`);
+  }
+
+  /** The recipe a name picks, or none, said in the status line when there is none. */
+  private recipeNamed(name: string): NoteRecord | undefined {
     const wanted = name.trim();
-    if (!wanted) return;
+    if (!wanted) return undefined;
     const id = this.notes.names().get(normalizeName(wanted));
     const recipe = id === undefined ? undefined : this.notes.find(id);
     if (recipe?.kind !== 'recipe') {
       this.refused.set(`No recipe is called “${wanted}”. Add it in Kitchen, Recipes first.`);
-      return;
+      return undefined;
     }
     this.refused.set('');
-    this.set(s, `[[${recipe.title}]]`);
+    return recipe;
   }
 
   protected log(s: Slot, answer: string): void {

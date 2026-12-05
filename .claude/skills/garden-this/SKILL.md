@@ -56,8 +56,10 @@ Follow them; they are not repeated here.
   Eric has since typed in is cleared with `update_note`
   `dismissImport` when he asks. Meals go on the
   plan with `plan_meal` (several recipes in one slot joined by
-  ` + `, each with its own ratio; it replaces the whole slot), how
-  one went with `log_meal`, and what Eric
+  ` + `, each with its own ratio; `slot` replaces the whole slot, so
+  a side goes on with `add` and comes off with `remove`, the rest
+  kept), how one went with `log_meal` (`recipe` for one dish of the
+  slot), and what Eric
   has on hand with `update_pantry`, not `capture`. For what to cook,
   `suggest_recipes`.
 - A habit is not gardened either (#324, Habits on): Eric's "set up a

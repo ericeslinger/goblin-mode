@@ -2693,7 +2693,10 @@ the other dinner's (review on #139), but a line Eric deleted himself
 does not come back. Adding the two amounts waits for #133. The rules
 are `packages/schema/src/grocery.ts`, shared by the app and Claude.
 Typing a slot by hand in the plan's text does not feed the list; the
-week's slots and `plan_meal` do. Known limit (2026-10-18): the phone and Claude
+week's slots and `plan_meal` do. Since 2026-12-05 (#389) a typed
+recipe feeds once its slot is next changed through them, adding a
+side included (Several recipes in a slot).
+Known limit (2026-10-18): the phone and Claude
 changing neighbouring slots within the same second, before either has
 seen the other, can leave both versions of those lines in the plan,
 as the sync merge (#37) keeps both sides of a stretch it cannot tell
@@ -2764,9 +2767,11 @@ the template's newest live note, or Make the grocery list.
 **Several recipes in a slot (#389, Eric, 2026-12-05).** Eric asked to
 plan more than one recipe in a slot; a Sunday an assistant planned as
 `[[Chili, Texan-ish]] + [[Golden Northern Cornbread]]` had put only
-the chili on the list. The first step reads every recipe everywhere;
-the week's Add and Remove, `plan_meal`'s `add` and `remove`, and
-breakfast, lunch and made ahead in the app follow in later changes.
+the chili on the list. Built in steps: the first reads every recipe
+everywhere; the second and third (2026-12-05, built together) are the
+week's Add and Remove and `plan_meal`'s `add` and `remove` with
+`log_meal`'s `recipe`; breakfast, lunch and made ahead in the app
+follow in later changes.
 
 A slot's text after its colon is parts joined by ` + ` (a plus with
 space on both sides) outside `[[ ]]`; a part that starts with a link
@@ -2781,9 +2786,30 @@ stay, `recipe` still the link the text starts with. Changed
 text after the first link, later links' names included, so
 `[[A]] + [[Half-moon pies]]` gave A half a recipe; now a ratio written
 after a ` + ` or inside a link's name is not the first dish's. Those
-lines, and a word ratio that outranked an `x2` further on, are the
-only ones that read differently; every stored line keeps its kind and
-its first recipe, and nothing is rewritten.
+lines, and a word ratio that outranked an `x2` further on, read
+differently, and so do a few odd ones the review of the first step
+found (2026-12-05): a ratio in a words part after a ` + ` (`[[Dal]] +
+half`, `[[Dal]] + x2`: 0.5 or 2 before, none now), a ratio word in a
+later link's label (`[[Dal]] + [[Dal|half]]`: 0.5 before, 2 now, Dal
+twice), and an `x2` right after a later link (`[[A]] with [[B]]x2`:
+none before, 2 now, the link read as a space). Every stored line
+keeps its kind and its first recipe, and nothing is rewritten.
+
+The joiner, changed 2026-12-05 from the review of the first step: a
+run of pluses with space before it, spaced or not, with or without
+space after (`[[A]] + + [[B]]`, `[[A]] ++ [[B]]`, `[[A]] +[[B]]`), is
+one joiner. Before, only a single plus with space on both sides was,
+so in those lines B was silently no dish: not fed, not checked, not
+linked. A plus with no space before it is still a word's
+(`[[Dal]]+[[Rice]]` is Dal alone, "C++" stays words), and so is a run
+inside a link's name. `[[A]] ++ half` read as half of A until then.
+
+`plan_meal` refuses more than before #389's first step: a link that
+starts a part after a plus is a dish, so it must name a recipe, and
+`leftovers + [[Mom]]` or `delivery + [[Some concept]]`, accepted when
+only a leading link was checked, are refused ("no recipe named Mom").
+A link inside a part's words (`soup from [[Ma's]]`) is still not
+checked.
 
 Every reader takes every dish: the grocery list (each dish's lines
 on, scaled by its own ratio), the list's back ("Chili, Texan-ish
@@ -2813,12 +2839,82 @@ time the slot changes. So an existing list keeps working with no
 migration, and `pruneWrote` still keys on the week.
 
 In the week, a slot shows each dish as its own link with ` + `
-between, and any words. The week cannot yet add or remove one dish:
-Change still replaces the whole slot, so for a slot of more than one
-part it says so under the picker before anything is picked ("Anything
-picked here replaces the whole slot: ..."). Typing a slot by hand in
-Edit as text still feeds no list (2026-10-18, kept), but every reader
-above reads a typed ` + ` line as written.
+between, and any words. Typing a slot by hand in Edit as text still
+feeds no list by itself (2026-10-18, kept), but every reader above
+reads a typed ` + ` line as written.
+
+A dish never fed is fed when its slot changes (2026-12-05, from the
+review of the first step). Left alone, a main typed by hand that then
+got a side stayed off the list for good: being on both sides of the
+change, it was taken as fed. The rule: a dish fed always has a record
+under its key in `wrote`, empty when it put nothing on (everything
+listed or on hand), and `pruneWrote` now keeps an empty one, which
+before it dropped. A dish on both sides of a change with no record at
+all, the legacy slot key carried over first, was never fed (typed by
+hand, or planned before the list or the record existed) and goes on
+as a new one, in the slot's order. A dish with a record is left alone
+whatever became of its lines: Done shopping clears ticked lines from
+the list and never touches `wrote`, and a line Eric ticked, edited or
+deleted keeps its record, so a main already shopped for is not put
+back when a side is added. A change of words only ("[[Chili]]" to
+"[[Chili]] tonight") is a change of the slot too. An older build
+drops the empty records when it next writes `wrote`; a dish that put
+nothing on may then be fed once more at its slot's next change, and
+skips what is listed or on hand as any dish does.
+
+Adding and removing one dish (2026-12-05, steps 2 and 3). A slot's
+line is the plan's structure, but its words are Eric's, so a change
+of one dish rewrites only that slot's text after its colon and keeps
+the rest of it as typed (`addDish`, `removeDish`): the other parts,
+their ratios, labels and words, the joiners between them, the line's
+bullet, box, case and spacing, a CRLF line's return, the notes under
+it and every other line of the body byte for byte. Add puts one part,
+a link with any words after it, after what the slot holds with ` + `
+(only a space after a ` +` left dangling at its end), or makes it the
+whole text of an empty slot; a slot the plan lacks is added as
+`setSlot` adds one. A recipe already in the slot is refused in words,
+not added twice: the parser would read the two as one dish at the
+ratios added, a ratio change nobody asked for; to change a ratio,
+remove it and add it again, or plan the slot whole. Remove takes out
+every part whose link names the recipe (by name, any case; a label is
+not its name), with the joiner before it, or after it for the first
+part, so `leftovers + [[Cornbread]]` leaves `leftovers`; a dish's own
+words go with it (`[[Dal]] with rice` is one part). The last dish out
+leaves the words, or an empty slot. Unlike planning, neither unticks
+the slot: the box says the meal was made, and adding a side after is
+not unmaking it. The made box stays one per slot.
+
+In the week, Change on a slot with something in it offers Add to Sun
+dinner beside Plan it, with the same recipe picker and How much
+(whole, half or double, written as `(half recipe)` or `(double)`
+after the link, the words the parser reads); Plan it, and each
+suggestion, still replace the whole slot, and for a slot of more than
+one part say so ("Planning replaces the whole slot: ... Add to Sun
+dinner keeps it.", their description), with a Remove button per dish
+("Remove Golden Northern Cornbread from Sun dinner"). After Add or
+Remove the picker closes and focus goes back to the slot's own
+button; the status line says what changed and what the list did. The
+list follows through the same replan as any slot change, dish by dish,
+so adding a side puts on only its lines and removing it takes off only
+its untouched ones; offline it is the same cache write as any change.
+
+`plan_meal` takes exactly one of `slot` (the whole text, replacing,
+as before), `add` (one recipe, as a link with an optional ratio after
+it, or a bare name) and `remove` (one recipe by name, brackets
+optional). `add` checks its recipe exists as `slot` checks each dish;
+`remove` makes no plan for a week that has none. The result gives the
+slot as it is after (`slot`, and `dishes` with each `recipeId`), and
+`replaced`, the text it held, when `slot` took out a recipe the slot
+held, so an assistant that meant to add a side learns it wiped the
+main and can put it back. `slot` keeps replacing: changing its
+meaning would silently change every existing caller. The instructions
+tell the assistant to add a side with `add`, never by rewriting the
+slot. `log_meal` takes an optional `recipe`, one dish of the slot: the
+note goes under the slot and into that dish's Notes only; a recipe not
+in the slot, or one whose note is gone, is refused before anything is
+written. Not built: suggestions that add rather than plan, other
+ratios in the week's How much (typed in Edit as text, or given to an
+assistant, they are kept), and a dish's ratio changed in place.
 
 **On hand (#131, 2026-10-18; epic #125), presence only.** One note of
 kind `pantry` at id `pantry`, named On hand, made the first time it is
@@ -6912,8 +7008,8 @@ it, one backticked tool name per row.
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
 | `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
-| `plan_meal` | Sets one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held, making the week's plan if missing, and feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389) |
-| `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389); Kitchen only | Meal plan (#129) |
+| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389) |
+| `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
 | `get_pantry` | What is on hand: each item, its amount as written, always, its section; Kitchen only | On hand (#131) |
 | `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; Kitchen only | On hand (#131) |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |

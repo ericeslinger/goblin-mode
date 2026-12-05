@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { planSlots } from '@mossgoblin/schema';
+import { addDish, planSlots, removeDish } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
@@ -258,6 +258,72 @@ describe('GroceryService (#130)', () => {
       'onions',
     ]);
     expect(notes.save.mock.calls.at(-1)![1]).toBe('## Pantry\n\n- rice\n');
+  });
+
+  it('follows a side added and taken out, one dish at a time (#389, 2026-12-05)', () => {
+    const cornbread: NoteRecord = {
+      ...noteRecord('r2', '## Ingredients\n\n- 1 cup cornmeal\n- limes\n'),
+      kind: 'recipe',
+      title: 'Cornbread',
+    };
+    const dated: NoteRecord = { ...list, periodStart: W };
+    const plan = '- [ ] Mon dinner: [[Shakshuka]] (x2)\n';
+    const at = (body: string) => planSlots(body, W)[0];
+    const { grocery, notes, modules } = setup([dated, template, recipe, cornbread]);
+    expect(grocery.replan(W, slot(''), at(plan), 'Mon')).toEqual({ added: 1, removed: 0 });
+    // Eric ticks the main's onions.
+    const ticked = notes.save.mock.calls.at(-1)![1].replace('- [ ] 4 onions', '- [x] 4 onions');
+    notes.notes.set([{ ...dated, body: ticked }, template, recipe, cornbread]);
+    // A side added: only its line goes on (the limes are listed); the main's stays ticked.
+    const withSide = addDish(plan, W, 'Mon', 'dinner', '[[Cornbread]]') as { body: string };
+    expect(grocery.replan(W, at(plan), at(withSide.body), 'Mon')).toEqual({
+      added: 1,
+      removed: 0,
+    });
+    const side = notes.save.mock.calls.at(-1)![1];
+    expect(side).toContain('- [x] 4 onions');
+    expect(side).not.toContain('- [ ] 4 onions');
+    expect(side).toContain('- [ ] 1 cup cornmeal');
+    expect(modules.config().wrote).toEqual({
+      [MON]: ['- [ ] 4 onions'],
+      '2026-10-19/Mon/dinner#cornbread': ['- [ ] 1 cup cornmeal'],
+    });
+    // Taken out: only its line comes off.
+    notes.notes.set([{ ...dated, body: side }, template, recipe, cornbread]);
+    const without = removeDish(withSide.body, W, 'Mon', 'dinner', 'Cornbread') as { body: string };
+    expect(without.body).toBe(plan);
+    expect(grocery.replan(W, at(withSide.body), at(without.body), 'Mon')).toEqual({
+      added: 0,
+      removed: 1,
+    });
+    const after = notes.save.mock.calls.at(-1)![1];
+    expect(after).not.toContain('cornmeal');
+    expect(after).toContain('- [x] 4 onions');
+    expect(after).toContain('- [ ] limes');
+    expect(modules.config().wrote).toEqual({ [MON]: ['- [ ] 4 onions'] });
+  });
+
+  it('feeds a main typed by hand when the week adds a side to it (2026-12-05)', () => {
+    const cornbread: NoteRecord = {
+      ...noteRecord('r2', '## Ingredients\n\n- 1 cup cornmeal\n'),
+      kind: 'recipe',
+      title: 'Cornbread',
+    };
+    const { grocery, notes, modules } = setup([
+      { ...list, periodStart: W },
+      template,
+      recipe,
+      cornbread,
+    ]);
+    // Typed in Edit as text: nothing recorded. Adding a side feeds both.
+    expect(
+      grocery.replan(W, slot('[[Shakshuka]]'), slot('[[Shakshuka]] + [[Cornbread]]'), 'Mon'),
+    ).toEqual({ added: 2, removed: 0 });
+    expect(notes.save.mock.calls.at(-1)![1]).toContain('- [ ] 2 onions\n- [ ] 1 cup cornmeal');
+    expect(modules.config().wrote).toEqual({
+      [MON]: ['- [ ] 2 onions'],
+      '2026-10-19/Mon/dinner#cornbread': ['- [ ] 1 cup cornmeal'],
+    });
   });
 
   it('takes a slot’s record from before #389 as its first dish’s', () => {
