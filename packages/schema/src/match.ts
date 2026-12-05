@@ -6,39 +6,47 @@
 // made, Done shopping and suggestions all key by `matchKey`, and the
 // next stages of #392 change matching here and nowhere else.
 //
-// Matching is still exact: the item's words, normalized as names are
-// (case, width, spaces). Before this there were two keys: the list
-// read a line once, while use-up, suggestions and the pantry read the
-// item read from it again, so a line whose item itself began with an
-// amount or unit ("1 can 400g chopped tomatoes") was "400g chopped
-// tomatoes" to the list and "chopped tomatoes" to the pantry. Now a
-// line is read until its item no longer changes, so a line, the item
-// Done shopping writes for it and that item's pantry line all key the
-// same. Only a line the two keys disagreed on keys differently: one
-// whose item read the same again was keyed the same by both.
+// Matching is exact: the item's words, normalized as names are (case,
+// width, spaces). A line is read once for its amount and unit, then
+// again only while what is left starts with a further amount: "1 can
+// 400g chopped tomatoes" is chopped tomatoes, and so is the "400g
+// chopped tomatoes" a list or pantry may hold. A unit word or a number
+// with no amount before it is the name's own (the parser's rule), so
+// "500 g 00 flour" is 00 flour, "1 cup gram flour" gram flour and
+// "1 lb pound cake" pound cake, never flour or cake. A line that fails
+// to match is one more line on the list; a false match would leave
+// off something Eric needs, so where it is unsure the key keeps words.
 import { normalizeName } from './concepts';
-import { ingredients } from './recipes';
+import { type Ingredient, ingredients } from './recipes';
 
 /** The dinner a line was for, at its end, as lists before #207 say: "(Shakshuka, Mon)". */
 const FOR_DINNER = /\s+\(([^()]+), (Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?: (breakfast|lunch))?\)$/;
 /** The ratio a line kept as written carries: "salt ×0.5". */
 const RATIO = /\s+×\s*[\d.]+$/;
 
-/** The item a line buys: its words after any amount and unit. */
-function itemOf(text: string): string {
-  // Ingredients parse the same way whether in a recipe or on the list.
-  const parsed = ingredients(`## Ingredients\n- ${text}`)[0];
-  return parsed?.item || text;
+/** One line read as an ingredient, the way a recipe's are. */
+function read(text: string): Ingredient | undefined {
+  return ingredients(`## Ingredients\n- ${text}`)[0];
 }
 
 /**
- * What a line is for: its item, normalized, without the dinner or ratio
- * a list line may carry. A recipe's ingredient is keyed by its text,
- * a list line by its text after the box, a pantry item by its name.
+ * The item a line is for, as written: its words after any amounts and
+ * units, without the dinner or ratio a list line may carry. What Done
+ * shopping writes to the pantry, so it keys as the line did.
+ */
+export function matchItem(text: string): string {
+  const bare = text.replace(FOR_DINNER, '').replace(RATIO, '');
+  let item = (read(bare)?.item || bare).trim();
+  // Read again only for a further amount; each read is shorter, so this ends.
+  for (let next = read(item); next?.quantity && next.item; next = read(item)) item = next.item;
+  return item;
+}
+
+/**
+ * What a line is for, the key every reader matches by. A recipe's
+ * ingredient is keyed by its text, a list line by its text after the
+ * box, a pantry item by its name.
  */
 export function matchKey(text: string): string {
-  let item = text.replace(FOR_DINNER, '').replace(RATIO, '');
-  // An item is never longer than what it was read from, so this ends.
-  for (let next = itemOf(item); next !== item; next = itemOf(item)) item = next;
-  return normalizeName(item);
+  return normalizeName(matchItem(text));
 }

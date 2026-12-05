@@ -151,6 +151,13 @@ describe('a bare fraction on the list (#391, 2026-12-05)', () => {
       '- [ ] 3 cups flour',
       '- [ ] 1/2 to 1 cup stock ×2',
     ]);
+    // A count of packs scales; a size is kept as written with the ratio.
+    const packs = '## Ingredients\n\n- 2 x 400g cans tomatoes\n- 1 1/5 cups flour\n- 9 x 13 pan\n';
+    expect(dinnerLines(packs, 0.5).map((l) => l.line)).toEqual([
+      '- [ ] 1 x 400g cans tomatoes',
+      '- [ ] 0.6 cups flour',
+      '- [ ] 9 x 13 pan ×0.5',
+    ]);
   });
 
   it('is the same item as the line without an amount, and as another fraction of it', () => {

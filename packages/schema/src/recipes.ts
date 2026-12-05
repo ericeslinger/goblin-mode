@@ -74,9 +74,10 @@ export interface Ingredient {
   group?: string;
 }
 
-// A written fraction's denominator, a kitchen's halves to 32nds, so a
-// date-like "10/19" is not read as one (#391, 2026-12-05).
-const OVER = String.raw`\/(?:16|12|32|2|3|4|6|8)`;
+// A written fraction's denominator (#391, 2026-12-05): halves to
+// sixteenths, 32nds and 64ths, tenths and hundredths, so a date-like
+// "10/19" or a "1/24" is not read as one.
+const OVER = String.raw`\/(?:100|64|32|1[0-6]|[2-9])`;
 /**
  * One written number: a whole or decimal ("2", "2,5", ".5"), a mixed
  * number ("1 1/2", "1-1/2", "1 ½", "1½"), a bare fraction ("1/2") or a
@@ -95,6 +96,13 @@ const QUANTITY = new RegExp(
   String.raw`^((${NUMBER})(?:\s*(?:-|–|to)\s*${NUMBER})?)(?![\d/%°]|[.,]\d|[-–]|\s*[x×]\s*\d|\s+\d+\/\d)\s*`,
 );
 const ONE_NUMBER = new RegExp(String.raw`^${NUMBER}$`);
+/**
+ * A count of packs, "2 x 400g cans tomatoes" (#391, 2026-12-05): a
+ * number, then x, then an amount with a unit. Group 3 is the unit's
+ * word, checked against the table; "9 x 13 pan" and "8 1/2 x 11 paper"
+ * name no unit, so they are sizes, words of the item.
+ */
+const PACKS = new RegExp(String.raw`^((${NUMBER}))\s*[x×]\s*(?=${NUMBER}\s*([A-Za-z]+))`);
 
 /** Whether a written amount is a range ("2-3", "4 to 16"), not one number ("1-1/2"). */
 export function isRange(quantity: string): boolean {
@@ -122,19 +130,30 @@ export function parseIngredient(text: string, line = 0, group?: string): Ingredi
   let rest = text.trim();
   const out: Ingredient = { line, text, item: '' };
   if (group) out.group = group;
-  const q = QUANTITY.exec(rest);
+  let q = QUANTITY.exec(rest);
+  if (!q) {
+    const packs = PACKS.exec(rest);
+    if (packs && unitOf(packs[3])) q = packs;
+  }
+  // "00 flour", "0 fat yogurt": a zero is a name's, not an amount (#391).
+  if (q && /^0+$/.test(q[1])) q = null;
   if (q) {
     out.quantity = q[1];
     const amount = toNumber(q[2]);
     if (amount !== undefined) out.amount = amount;
-    rest = rest.slice(q[0].length);
+    // "1/2 an onion": the article after a part is the item's (2026-12-05).
+    rest = rest.slice(q[0].length).replace(/^an?\s+/i, '');
   } else {
     // "a handful of parsley", "an onion": an article, not an amount.
     rest = rest.replace(/^an?\s+/i, '');
   }
-  const word = /^([A-Za-z]+)\.?(?:\s+of)?\s+/.exec(rest);
+  const word = /^([A-Za-z]+)\.?(\s+of)?\s+/.exec(rest);
   const unit = word && unitOf(word[1]);
-  if (word && unit && (q || word[1].length > 1)) {
+  // A unit word is a unit after an amount, or with "of" after it
+  // ("pinch of salt"); else it is the name's own: "pound cake", "cup
+  // noodles", "clove oil" (2026-12-05, #391; before, any word of two
+  // letters or more was, so "Pound cake" read as cake).
+  if (word && unit && (q || word[2])) {
     out.unit = unit;
     rest = rest.slice(word[0].length);
   }

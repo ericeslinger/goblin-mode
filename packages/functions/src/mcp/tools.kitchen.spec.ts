@@ -603,6 +603,24 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     expect(read('g1')['body']).not.toContain('cornmeal');
   });
 
+  it('starts no newer week’s list for a side added to a made dinner (2026-12-05)', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    recipe('slaw', 'Slaw', ['1 cabbage']);
+    const t = ticking();
+    // A dinner in the next week, typed as words, then ticked made.
+    await t.planMeal({ date: '2026-11-01', slot: 'leftovers' });
+    await t.checkItem({ id: 'meals-2026-10-26', item: 'Sun dinner' });
+    expect(await t.planMeal({ date: '2026-11-01', add: '[[Slaw]]' })).toMatchObject({
+      slot: 'leftovers + [[Slaw]]',
+      grocery: { list: 'g1', added: 0, removed: 0 },
+    });
+    expect(notes()).not.toContain('shopping-2026-10-26');
+    expect(read('g1')).toMatchObject({ archived: false, body: 'Shopping list\n' });
+    expect(kitchen()['config']).not.toHaveProperty('groceryList');
+  });
+
   it('takes a dish out of a made slot off the list, the dish left fed nothing (2026-12-05)', async () => {
     kitchenOn();
     template();

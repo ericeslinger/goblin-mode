@@ -2494,11 +2494,20 @@ the list's `salt`, halved to `0.5/2 teaspoon salt` and reached the
 pantry at Done shopping as `/2 teaspoon salt`. It reads `1/2`, `1
 1/2`, `1-1/2`, `½`, `1½`, `1 ½`, `0.5` and `.5` whole, a range of
 two such numbers as before, a fraction's denominator only a kitchen's
-(halves to 32nds, so `10/19` is not one), and leaves a number run on
-into a size or a name (`1/2-inch piece ginger`, `9x13 pan`, `2%
-milk`, `7-Up`) as words of the item, with no amount. Lines already
-on a list or the pantry stay as written. Fields: `source` (`url`, `attachmentId`, `text`) and
-`servings`. In the app, with Kitchen on: Browse has a Recipes lens with
+(2 to 16, 32, 64, 10 and 100, so `1 1/5` and `2/10` are amounts but
+`10/19` and `1/24` are not), and leaves a number run on into a size
+or a name (`1/2-inch piece ginger`, `9x13 pan`, `9 x 13 pan`, `2%
+milk`, `7-Up`) as words of the item, with no amount. A count of packs,
+a number then `x` then an amount with a unit (`2 x 400g cans
+tomatoes`), has the count as its amount, so a half recipe lists `1 x
+400g cans tomatoes`. A zero is a name's (`00 flour`, `0 fat yogurt`),
+never an amount. From the review of #394 (2026-12-05): a unit word
+is a unit only after an amount or with `of` after it (`pinch of
+salt`); alone it is part of the name, so `Pound cake` is pound cake,
+where it read as cake before, and `can tomatoes` is can tomatoes.
+Lines already on a list or the pantry stay as written. Fields:
+`source` (`url`, `attachmentId`, `text`) and `servings`. In the app,
+with Kitchen on: Browse has a Recipes lens with
 New recipe (a generated id, written offline; since #288, 2026-11-15,
 Kitchen's Recipes tab has Add recipe, the same write); a recipe's
 front shows its name and a line counting its ingredients and steps,
@@ -2963,16 +2972,44 @@ One matcher (2026-12-05, #392 stage 1, #391 step 2). Matching is one
 function, `matchKey` (`packages/schema/src/match.ts`), for feeding the
 list and its dedupe and sections, on-hand skipping, use-up, Done
 shopping and suggestions, so the later stages of #392 change matching
-in one place. It is still exact. Before it there were two keys: the
-list read a line once, while use-up, suggestions and a pantry item
-written by Done shopping read the item again, so a line whose item
-itself began with an amount or a unit word (`1 can 400g chopped
-tomatoes`, `1 slice pound cake`) was `400g chopped tomatoes` to the
-list but `chopped tomatoes` to the pantry, and was bought again while
-on hand. `matchKey` reads a line until its item stops changing, so a
-line, what Done shopping writes for it and that pantry line key the
-same; only lines the two keys disagreed on key differently, pinned in
-`match.spec.ts`.
+in one place. It is exact: the item's words, normalized as names are.
+Before it there were two keys: the list read a line once, while
+use-up, suggestions and a pantry item read the item again. So `1 can
+400g chopped tomatoes` was `400g chopped tomatoes` to the list but
+`chopped tomatoes` to the pantry, and was bought again while on hand;
+and `1 cup gram flour` was gram flour to the list but flour to use-up.
+
+The rule built (revised the same day after the review of #394, which
+found that reading until the item stopped changing made `500 g 00
+flour` and `1 cup gram flour` key as flour, so with flour on hand they
+were left off the list): a line is read once, then again only while
+what is left starts with a further amount (`matchItem`). `1 can 400g
+chopped tomatoes` and `2 x 400g cans tomatoes` read past the pack's
+size, to chopped tomatoes and cans tomatoes; a unit word or a number
+with no amount before it is the name's, so `00 flour`, `gram flour`,
+`cup noodles`, `pound cake`, `clove oil`, `stick cinnamon` and `0 fat
+yogurt` keep their own keys, after an amount and unit or bare in the
+pantry. Done shopping writes `matchItem`'s item, so the pantry line
+keys as the list line did, and reading it again gives the same.
+
+What it deliberately does not match: a line that may be another food.
+An extra line on the list is the cheap mistake; a false match would
+leave off something Eric needs. So `can tomatoes`, `handful parsley`
+(no `of`) and `2 400g cans tomatoes` (cans tomatoes) do not match
+tomatoes or parsley on hand; a number straight before a unit word is
+still an amount and unit (`2 pound cake` is 2 lb of cake, `2 cup
+noodles` 2 cups of noodles), as before. Plurals, kinds and synonyms
+are #391's proposal, not this. Every realistic line whose key changed
+is pinned in `match.spec.ts`.
+
+Kitchen remembers where the list files an item (`sections`) by key,
+so an item whose key changed files under From recipes once, then where
+Eric puts it. Those are the lines mis-read before: a bare fraction
+(`1/2 teaspoon salt`), `1½`, `.5`, a range from a fraction, a line
+with a pack size after its amount (`1 can 400g chopped tomatoes`), a
+count of packs (`2 x 400g`), a number run into a name (`7-Up`, `2%
+milk`), a zero (`00 flour`) and a bare unit word (`Pound cake`, `can
+tomatoes`).
 
 **Suggestions (#132, 2026-10-18; epic #125).** Recipes to cook, read
 from the recipes' text, the plans' made history and the pantry,

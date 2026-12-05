@@ -12,7 +12,7 @@
 // marked `always`; a planned dinner skips what is here. Only the lines
 // named change, so it merges with typing and Claude's edits (#37).
 // Amounts are kept as written and not counted yet (#133).
-import { matchKey } from './match';
+import { matchItem, matchKey } from './match';
 import { ingredients } from './recipes';
 import { insertUnder } from './sections';
 
@@ -93,8 +93,8 @@ function boughtName(text: string): string {
     .replace(/\s+×\s*[\d.]+$/, '')
     .replace(/\s*★\s*/g, ' ')
     .trim();
-  const parsed = ingredients(`## Ingredients\n- ${bare}`)[0];
-  return (parsed?.item || bare).trim();
+  // The item as the list keyed it, so the pantry line keys the same (2026-12-05).
+  return matchItem(bare);
 }
 
 /**
