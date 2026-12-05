@@ -20,7 +20,12 @@ import { OWNER } from '../src/personas';
 // yesterday is a day they were there for: the clock is never set ahead
 // of the real one, which the emulator's tokens are stamped by.
 
-test.use({ timezoneId: 'UTC' });
+// Reduced motion too (2026-12-05): a noticed line fades in (step 8),
+// and it can arrive after a sweep has begun, when waiting for the
+// animations then running does not help; a full run caught that a
+// second time. With no motion the line is whole the moment it is
+// there, and the sweeps read the page at rest.
+test.use({ timezoneId: 'UTC', reducedMotion: 'reduce' });
 
 const DAY = 24 * 60 * 60 * 1000;
 
