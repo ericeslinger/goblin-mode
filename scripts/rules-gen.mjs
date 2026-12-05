@@ -24,19 +24,26 @@ const bundled = await build({
   logLevel: 'warning',
 });
 const source = bundled.outputFiles[0].text;
-const { renderRulesBlock, spliceGenerated } = await import(
+const { rulesFor } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 );
 
-const { block, warnings } = renderRulesBlock();
+// The validators, then the records region (2026-12-05, #392): each
+// registered record's match block, the notes' fence and meta.
+const path = 'firestore.rules';
+const current = readFileSync(path, 'utf8');
+const { rules: next, warnings, missing } = rulesFor(current);
 if (warnings.length > 0) {
   for (const w of warnings) console.error(`error: ${w}`);
   process.exit(1);
 }
-
-const path = 'firestore.rules';
-const current = readFileSync(path, 'utf8');
-const next = spliceGenerated(current, block);
+// A record's hand-written checks must be in the rules, in scope of the
+// records region, or every write to it would be refused for a function
+// the rules cannot call.
+if (missing.length > 0) {
+  for (const fn of missing) console.error(`error: firestore.rules does not define ${fn} in scope`);
+  process.exit(1);
+}
 if (check) {
   if (next !== current) {
     console.error('error: firestore.rules is stale; run `npm run rules:gen`');

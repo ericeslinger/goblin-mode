@@ -95,6 +95,9 @@ stack playbook and the `house-style` plugin (enabled in
   a note exists the moment it is created offline.
 - **New Firestore access goes through `DB`** (`app/data/db.ts`,
   2026-12-01, #349), specced with `FakeDb`; no new per-service token.
+- **New structured data is declared in the records registry**
+  (`packages/schema/src/records/registry.ts`, 2026-12-05, #392): its
+  rules, rules tests, census, app store and tools seam come from there.
 
 ## Prose
 

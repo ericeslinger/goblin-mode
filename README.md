@@ -350,12 +350,21 @@ nothing plain (not understood); and how many hold no text at all (a
 run with no outcome yet, a habit log of ticks). Under it, for each kind, the fields and
 how many documents hold each plain (`''` counted apart) or not
 understood; for runs, those still under a plain item id, by status.
+Since 2026-12-05 (#392) it also reads every collection the records
+registry declares (DESIGN.md, Records and note meta), habits among
+them, and under `records by version:` counts each record by the
+version it is stored at (`v`, absent as 0): `current`, `old` (an
+upgrade step still reads it: keep that step), or newer than the
+census or not a version at all (not understood). With `--ids` it
+names those not current by path, never a value but `v`. When no
+document of a version is left, the step that reads it can go, in a
+change of its own.
 Then `Read N documents for M users.`: check that it is about the size
 of the garden before believing the last line. It ends:
 
 - `Nothing stored plain.`, exit 0;
 - `Stored plain: N documents in K kinds.` and/or `Not understood: ...`,
-  exit 1;
+  or a record at an old or unknown version, exit 1;
 - `Read nothing: ...`, exit 2, when no user or no document was found
   (a wrong project, a mistyped `--uid`, an empty emulator), or on an
   error.

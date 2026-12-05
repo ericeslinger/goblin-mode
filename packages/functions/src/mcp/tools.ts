@@ -71,6 +71,7 @@ import {
 } from './note-text';
 import { ToolError } from './tool-error';
 import type { ToolsContext } from './tools/context';
+import { recordsOf } from './records';
 import {
   addAttachment,
   getAttachmentText,
@@ -313,7 +314,20 @@ export class NotesTools {
       requireModule: (id, what) => this.requireModule(id, what),
       checkStage: (parent, stage, tx, tags) => this.checkStage(parent, stage, tx, tags),
       activity: (tool, summary, notes, reminders) => this.activity(tool, summary, notes, reminders),
+      records: (def) => this.records().of(def),
+      recordsBatch: (writes, how) => this.records().batch(writes, how),
     };
+  }
+
+  /**
+   * The registered records' reads and writes (2026-12-05, #392):
+   * records.ts, handed this request's Firestore, codec and activity
+   * entries.
+   */
+  private records() {
+    return recordsOf(this.db, this.uid, this.codec, (tool, summary) =>
+      this.activity(tool, summary, []),
+    );
   }
 
   // The note text boundary (2026-11-12). Every note document the tools
