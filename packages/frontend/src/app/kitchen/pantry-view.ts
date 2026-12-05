@@ -1,6 +1,7 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { plainText } from '@mossgoblin/editor/grammar';
-import { editPantry, itemText, matchKey, OTHER, pantryItems } from '@mossgoblin/schema';
+import { editPantry, itemText, OTHER, pantryItems } from '@mossgoblin/schema';
+import { IngredientsService } from './ingredients.service';
 import { pantrySections, shownSections, wordlessLine } from './kitchen-lines';
 
 /**
@@ -144,6 +145,7 @@ export class PantryView {
   readonly editText = output<void>();
 
   protected readonly said = signal('');
+  private readonly ingredients = inject(IngredientsService);
   private readonly all = computed(() => pantrySections(this.body()));
   protected readonly shown = computed(() => shownSections(this.all()));
   /** "2 more lines without words", over every section, or ''. */
@@ -180,16 +182,20 @@ export class PantryView {
     const amount = parts.amount;
     if (!item) return;
     const body = this.body();
-    if (pantryItems(body).some((p) => p.key === matchKey(item))) {
+    // Through the names index (#392 stage 2b): "EVOO" is on hand as olive oil.
+    const key = this.ingredients.itemKey();
+    if (pantryItems(body, key).some((p) => p.key === key(item))) {
       this.said.set(`${item} is on hand already.`);
       return;
     }
     const section = select.value || OTHER;
     const always = parts.always;
     this.edited.emit(
-      editPantry(body, {
-        add: [{ item, section, ...(always ? { always } : amount ? { amount } : {}) }],
-      }),
+      editPantry(
+        body,
+        { add: [{ item, section, ...(always ? { always } : amount ? { amount } : {}) }] },
+        key,
+      ),
     );
     input.value = '';
     this.said.set(`Added ${item} to ${section}.`);

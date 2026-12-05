@@ -49,7 +49,12 @@ import { DB, type Data, type Db, type Query, type Write } from './db';
  *   a field written by a newer build is never dropped by an older one.
  *   Each carries this build's `v`, unless the document was heard at a
  *   newer one; a document heard at an older one is brought forward in
- *   the same merge, from its opened text (review of #395). An empty map
+ *   the same merge, from its opened text (review of #395). A document
+ *   this store has not heard this session, in a collection it has not
+ *   listened to whole, is written without `v`, which a merge leaves as
+ *   stored, and stamped once read from the persistent cache (2026-12-05,
+ *   #392 stage 2b, carried from the review of #395): `v` is never
+ *   stamped as this build's over a newer one unread. An empty map
  *   is never sent, so a merge never wipes entries another device wrote;
  *   a required map is made with its first entry. A write is never
  *   awaited for input.
@@ -135,6 +140,15 @@ export interface RecordDocQuery<T> {
   readonly read: Signal<RecordRead<T> | undefined>;
   readonly heard: Signal<boolean>;
   stop(): void;
+}
+
+/** A write made ready (`RecordStore.prepare`). */
+export interface PreparedWrite {
+  op: RecordOp;
+  /** Held for the key, or behind a held write to the same document. */
+  hold: boolean;
+  /** Written without `v`: the document was never heard; stamp it once read. */
+  unheard: boolean;
 }
 
 /** What a store asks of RecordStores: the writes held for the key. */
@@ -232,6 +246,13 @@ let heldCount = 0;
 export class RecordStore<T> {
   /** The documents as last heard, by `uid/id`: their version decides `v`. */
   private readonly seen = new Map<string, Data>();
+  /**
+   * The gardeners whose whole collection a listener has heard: a document
+   * not among what it heard is not in the cache, so is new to this device.
+   */
+  private readonly listed = new Set<string>();
+  /** Documents being read from the cache to stamp their `v`, by `uid/id`. */
+  private readonly stamping = new Set<string>();
 
   constructor(
     readonly def: RecordDef,
@@ -299,6 +320,8 @@ export class RecordStore<T> {
       {},
       (docs) => {
         for (const d of docs) this.heard(uid, d.id, d.data);
+        // Heard whole: a document not here is not in the cache either.
+        if (!query.where?.length && query.limit === undefined) this.listed.add(uid);
         raw.set(docs);
         heard.set(true);
       },
@@ -364,12 +387,14 @@ export class RecordStore<T> {
     set: RecordData,
     opts: { remove?: readonly string[]; whole?: boolean } = {},
   ): RecordWrite {
-    const { op, hold } = this.prepare(uid, id, set, opts);
+    const { op, hold, unheard } = this.prepare(uid, id, set, opts);
     if (hold) {
       this.host.hold([{ uid, collection: this.collection, id, ...op }]);
       return { held: true };
     }
-    return { held: false, done: this.send(uid, id, op, this.key()) };
+    const done = this.send(uid, id, op, this.key());
+    if (unheard) this.stampOnceRead(uid, id, done);
+    return { held: false, done };
   }
 
   /**
@@ -382,7 +407,7 @@ export class RecordStore<T> {
     id: string,
     set: RecordData,
     opts: { remove?: readonly string[]; whole?: boolean } = {},
-  ): { op: RecordOp; hold: boolean } {
+  ): PreparedWrite {
     if (opts.whole && !recordIdOk(this.def, id, set)) {
       throw new RangeError(`${this.def.name}: ${id} is not an id it may have`);
     }
@@ -403,15 +428,62 @@ export class RecordStore<T> {
       }
     }
     const key = this.key();
-    const stamped = this.versioned(uid, id, set, key);
+    const unheard = this.unheard(uid, id);
+    const stamped = unheard ? set : this.versioned(uid, id, set, key);
     const op: RecordOp = { set: stamped, ...(opts.remove?.length ? { remove: opts.remove } : {}) };
     const needsKey = plainSealedPaths(this.def, stamped).length > 0;
     const hold = this.host.holding(uid, this.collection, id) || (needsKey && !key);
-    if (opts.whole) this.check(uid, id, stamped, key, hold);
+    // Whole at this version, as it will be once stamped.
+    const whole = unheard ? { ...stamped, v: this.def.version } : stamped;
+    if (opts.whole) this.check(uid, id, whole, key, hold);
     // Written at this version now: not brought forward again.
     const was = this.seen.get(`${uid}/${id}`);
     if (was && 'v' in stamped) this.seen.set(`${uid}/${id}`, { ...was, v: stamped['v'] });
-    return { op, hold };
+    return { op, hold, unheard };
+  }
+
+  /**
+   * Whether a write to record `id` must not carry `v` yet (2026-12-05,
+   * #392 stage 2b, carried from the review of #395): a versioned record
+   * this store has not heard this session, in a collection no listener
+   * of it has heard whole. It may be a newer build's, at a higher `v`
+   * this build would lower, so `v` waits for a read of the cache.
+   */
+  private unheard(uid: string, id: string): boolean {
+    return this.def.version >= 1 && !this.seen.has(`${uid}/${id}`) && !this.listed.has(uid);
+  }
+
+  /**
+   * Once `written` lands in the cache, record `id` read from the
+   * persistent cache (never the network, so offline too) and, when it is
+   * older than this build's version or has none, its `v` stamped in a
+   * merge of its own, with what its upgrade adds from its opened text.
+   * A newer one is left as stored. Nothing is lost meanwhile: the write
+   * itself went out at once, without `v`, which a merge never lowers.
+   */
+  stampOnceRead(uid: string, id: string, written: Promise<void> = Promise.resolve()): void {
+    const at = `${uid}/${id}`;
+    if (this.def.version < 1 || this.stamping.has(at)) return;
+    this.stamping.add(at);
+    // The write is in the cache at once; its server answer is not waited for.
+    void written.catch(() => undefined);
+    void Promise.resolve()
+      .then(() => this.db.getDoc(`${this.pathOf(uid)}/${id}`, { cache: true }))
+      .then((data) => {
+        if (data === undefined) return;
+        if (!this.seen.has(at)) this.heard(uid, id, data);
+        const from = recordVersion(data);
+        if (from === undefined || from >= this.def.version) return;
+        const key = this.key();
+        const opened = openRecord(this.def, key, uid, id, data);
+        if (opened.locked.length) return;
+        const set = { ...forwardOf(this.def, opened.data), v: this.def.version };
+        if (plainSealedPaths(this.def, set).length && !key) return;
+        this.seen.set(at, { ...data, v: this.def.version });
+        return this.send(uid, id, { set }, key);
+      })
+      .catch((err: unknown) => console.warn(`${this.def.name} not stamped`, String(err)))
+      .finally(() => this.stamping.delete(at));
   }
 
   /**
@@ -550,8 +622,11 @@ export class RecordStores implements HeldHost {
     }
     const ready = writes.map((w) => {
       const store = this.of(w.def);
-      const { op, hold } = store.prepare(uid, w.id, w.set, { remove: w.remove, whole: w.create });
-      return { store, id: w.id, op, hold };
+      const { op, hold, unheard } = store.prepare(uid, w.id, w.set, {
+        remove: w.remove,
+        whole: w.create,
+      });
+      return { store, id: w.id, op, hold, unheard };
     });
     if (ready.some((r) => r.hold)) {
       const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -567,7 +642,9 @@ export class RecordStores implements HeldHost {
     } catch (err) {
       return { held: false, done: Promise.reject(err) };
     }
-    return { held: false, done: this.db.commit(sent) };
+    const done = this.db.commit(sent);
+    for (const r of ready) if (r.unheard) r.store.stampOnceRead(uid, r.id, done);
+    return { held: false, done };
   }
 
   /** Lets a set-aside write go, its text with it: the gardener's act, after a notice. */
@@ -707,6 +784,10 @@ export class RecordStores implements HeldHost {
         ? this.db.commit(writes)
         : this.db.set(write.path, write.data, { merge: true });
       sent.push(...group.map(([gk]) => gk));
+      // Held while never heard, so written without `v`: stamped once read.
+      group.forEach(([, x], i) => {
+        if (!('v' in x.set)) stores[i]!.stampOnceRead(uid, x.id, landed);
+      });
       landed.catch((err: unknown) => {
         console.warn(`held record write not written`, String(err));
         // Back in the kept writes, its text with it, set aside.

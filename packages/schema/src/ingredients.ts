@@ -1,0 +1,423 @@
+// Kitchen's ingredients and a recipe's meta (#392 stage 2b, Eric,
+// 2026-12-05; DESIGN.md, Kitchen, Ingredients). An ingredient is a
+// record of its own, `users/{uid}/ingredients/{id}`: its names (the
+// first shown), its store section and how it is bought (section 11 of
+// the design, Eric, 2026-12-05: sold by the dozen or the quart, bought
+// as another ingredient, never bought, always on hand). A recipe stays
+// text; its meta (`Note.meta.recipe`) records which ingredient an item
+// is where Eric pinned one. Both are declared in the records registry
+// (records/registry.ts), which gives them their rules, rules tests,
+// census line, app store and tools seam.
+//
+// Truth for names, sections and buying moves here; the pantry, the plan
+// and the list are still notes and read through `itemKeyer`, which
+// matches as `matchKey` always has when no ingredient knows a line.
+import { z } from 'zod';
+import { normalizeName } from './concepts';
+import { matchItem, matchKey } from './match';
+import { AgentName, Author, Timestamp } from './model';
+import { unitOf } from './recipes';
+import { type RecordData, RecordMapKey, sealedText } from './records/def';
+import { type DataKey, keyedDigest, toBase64Url } from './sealed';
+
+/** The longest name, section and amount Eric or an assistant may give, in characters. */
+export const INGREDIENT_NAME_MAX = 100;
+export const INGREDIENT_SECTION_MAX = 100;
+export const INGREDIENT_AMOUNT_MAX = 200;
+/** The longest word an ingredient is sold by ("dozen", "quart"). */
+export const INGREDIENT_SOLD_WORD_MAX = 40;
+/** At most this many names, the first shown. */
+export const INGREDIENT_NAMES_MAX = 20;
+/**
+ * The longest a sealed value of those may be as stored: a sealed value
+ * is longer than its text (nonce, tag, base64url), and 100 characters
+ * of any script stay well under it.
+ */
+export const INGREDIENT_TEXT_STORED_MAX = 1000;
+/** An ingredient's id: `i-` and 22 base64url characters of a keyed digest. */
+export const INGREDIENT_ID_BODY = 'i-[A-Za-z0-9_-]{22}';
+export const INGREDIENT_ID = new RegExp(`^${INGREDIENT_ID_BODY}$`);
+/** At most this many items a recipe's meta records (a recipe rarely has 40). */
+export const RECIPE_ITEMS_MAX = 200;
+
+/** Whether `u` is one of the recipe parser's units, as it names them ('cup', 'tbsp'). */
+export const isUnit = (u: string) => unitOf(u) === u;
+
+/** On hand: always (never shopped for, never used up), have, out (stage 3 uses the last two). */
+export const Stock = z.enum(['always', 'have', 'out']);
+export type Stock = z.infer<typeof Stock>;
+
+/**
+ * How it is sold (design section 11.1, Eric, 2026-12-05). `word` is what
+ * the list will say ("dozen", "quart", "bunch"), sealed; `size` and
+ * `unit` say how much of the recipe's measure one holds (12 and no unit
+ * for a dozen eggs; 4 and 'cup' for a quart of buttermilk). No `sold`:
+ * bought by the count, in the recipe's own unit.
+ */
+export const IngredientSold = z.object({
+  word: sealedText(INGREDIENT_TEXT_STORED_MAX).optional(),
+  size: z.number().positive().max(100_000).optional(),
+  unit: z.string().max(20).refine(isUnit, 'one of the parser units').optional(),
+});
+
+/**
+ * Bought as another ingredient (lemon juice as lemons): that one's id,
+ * and how much of this one one of those gives (3, 'tbsp'), when known.
+ */
+export const IngredientFrom = z.object({
+  id: z.string().regex(INGREDIENT_ID),
+  per: z.number().positive().max(100_000).optional(),
+  unit: z.string().max(20).refine(isUnit, 'one of the parser units').optional(),
+});
+
+/**
+ * An ingredient as stored (`Ingredient` in the registry and the rules;
+ * named so beside the parser's `Ingredient`, one line read), at `users/{uid}/ingredients/{id}` (design
+ * 5.1 and 11.1). Its text (names, section, amount, the word it is sold
+ * by) is sealed; numbers, units, ids and flags are plain.
+ */
+export const IngredientRecord = z.object({
+  v: z.literal(1),
+  /** Its names, the first shown ("Also called" are the rest); each sealed. */
+  names: z.array(sealedText(INGREDIENT_TEXT_STORED_MAX)).min(1).max(INGREDIENT_NAMES_MAX),
+  /** The store section, as Eric names it ("Produce"); sealed. */
+  section: sealedText(INGREDIENT_TEXT_STORED_MAX).optional(),
+  /** On hand. Stage 2b sets only `always`; `have` and `out` come with the pantry (stage 3). */
+  stock: Stock.optional(),
+  /** What is left, in his words ("half a bag"); sealed. Stage 3. */
+  amount: sealedText(INGREDIENT_TEXT_STORED_MAX).optional(),
+  /** Put on every week's list (the list's ★ staple today). Stage 4. */
+  weekly: z.boolean().optional(),
+  /** Never bought (water): never on a list, never in On hand. */
+  never: z.boolean().optional(),
+  sold: IngredientSold.optional(),
+  from: IngredientFrom.optional(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  updatedBy: Author,
+  agent: AgentName.optional(),
+});
+
+/** An ingredient as read: its text opened. */
+export type IngredientValue = z.infer<typeof IngredientRecord>;
+
+/**
+ * A recipe's meta, `Note.meta.recipe` (design 5.2): which ingredient an
+ * item of the recipe is, keyed by `recipeItemKey` (a keyed digest of the
+ * item's key as parsed, so an amount edited keeps it and no name is in
+ * the clear), valued by an ingredient id. `pinned` are the keys Eric (or
+ * an assistant he asked) chose. Plain: digests and ids only.
+ */
+export const RecipeMeta = z.object({
+  v: z.literal(1),
+  items: z.record(RecordMapKey, z.string().regex(INGREDIENT_ID)),
+  pinned: z.array(RecordMapKey).max(RECIPE_ITEMS_MAX).optional(),
+});
+export type RecipeMetaValue = z.infer<typeof RecipeMeta>;
+
+/** 22 base64url characters of a keyed digest of `parts`. */
+function digestId(key: DataKey, parts: readonly string[]): string {
+  return toBase64Url(keyedDigest(key, parts)).slice(0, 22);
+}
+
+/**
+ * The id of the ingredient a name makes (design 5.1): fixed for life,
+ * derived on the device from the gardener's key and the name, so two
+ * devices making "salt" offline write one document, and no id says a
+ * name. A later first name does not move it.
+ */
+export function ingredientId(key: DataKey, name: string): string {
+  return `i-${digestId(key, ['ingredient', normalizeName(name)])}`;
+}
+
+/**
+ * The key a recipe's meta records an item under (design 5.2): a keyed
+ * digest of the line's `matchKey`, so "2 onions" and "3 onions" are the
+ * one item and nothing about it is in the clear.
+ */
+export function recipeItemKey(key: DataKey, text: string): string {
+  return digestId(key, ['recipe-item', matchKey(text)]);
+}
+
+/** One ingredient as the names index takes it: its id and names, opened. */
+export interface IngredientNames {
+  id: string;
+  names: readonly string[];
+}
+
+/** Every ingredient's names, by key (the matcher's), for resolving lines. */
+export interface NamesIndex {
+  /** Each name's key to the ingredient that has it: the lower id when two do. */
+  readonly byKey: ReadonlyMap<string, string>;
+  /** Each ingredient's first name's key: what a line it is matches as. */
+  readonly canonical: ReadonlyMap<string, string>;
+  /** Names two ingredients claim, by key, with the ids (an offline race, or a name added twice). */
+  readonly clashes: ReadonlyMap<string, readonly string[]>;
+}
+
+/** The names index over `list` (design 5.1). */
+export function namesIndex(list: readonly IngredientNames[]): NamesIndex {
+  const byKey = new Map<string, string>();
+  const canonical = new Map<string, string>();
+  const clashes = new Map<string, string[]>();
+  // The lower id first, so it keeps a name two claim (design 5.1).
+  for (const ing of [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const keys = ing.names.map((n) => matchKey(n)).filter(Boolean);
+    if (!keys.length) continue;
+    canonical.set(ing.id, keys[0]);
+    for (const k of new Set(keys)) {
+      const had = byKey.get(k);
+      if (had === undefined) byKey.set(k, ing.id);
+      else if (had !== ing.id) clashes.set(k, [...(clashes.get(k) ?? [had]), ing.id]);
+    }
+  }
+  return { byKey, canonical, clashes };
+}
+
+/** An index with no ingredients: every line keys as `matchKey` says. */
+export const NO_NAMES: NamesIndex = namesIndex([]);
+
+/** How a line came to its ingredient. */
+export type MatchHow = 'pinned' | 'exact' | 'other name' | 'probably';
+
+/** A line resolved: its key, and the ingredient it is, if any, and how. */
+export interface Resolution {
+  /** `matchKey` of the line. */
+  key: string;
+  /** The item as written, for naming a new ingredient. */
+  item: string;
+  ingredient?: string;
+  how?: MatchHow;
+}
+
+/**
+ * Words before a food that make it probably the same food, not surely
+ * (design 5.4, #391's modifier rule): "fresh basil" is probably basil.
+ * A match through one is "probably": shown on the recipe for Eric to
+ * pin, never used to leave a line off the list or to use something up.
+ */
+const MODIFIERS = new Set([
+  'fresh',
+  'large',
+  'small',
+  'medium',
+  'ripe',
+  'whole',
+  'organic',
+  'chopped',
+  'diced',
+  'minced',
+  'sliced',
+  'grated',
+  'dried',
+  'ground',
+]);
+
+/** Keys near `key`: a parenthetical off, a plural folded, a modifier off. Never `key`. */
+export function nearKeys(key: string): string[] {
+  const out = new Set<string>();
+  const plurals = (k: string) => {
+    const forms = [k];
+    if (/ies$/.test(k)) forms.push(k.replace(/ies$/, 'y'));
+    if (/(?:ch|sh|s|x|z|o)es$/.test(k)) forms.push(k.replace(/es$/, ''));
+    if (/s$/.test(k) && !/ss$/.test(k)) forms.push(k.replace(/s$/, ''));
+    if (!/s$/.test(k)) forms.push(`${k}s`);
+    return forms;
+  };
+  const bare = key
+    .replace(/\s*\([^()]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = bare.split(' ');
+  const stems = [bare];
+  if (words.length > 1 && MODIFIERS.has(words[0])) stems.push(words.slice(1).join(' '));
+  for (const s of stems) for (const f of plurals(s)) if (f && f !== key) out.add(f);
+  return [...out];
+}
+
+/** A recipe's pins as the resolver reads them. */
+export interface RecipePins {
+  items: Readonly<Record<string, string>>;
+  pinned?: readonly string[];
+}
+
+/**
+ * Which ingredient line `text` is (design 5.4 step 2): the recipe's
+ * meta first (`pins`, under `pinKey`, the line's `recipeItemKey`), else
+ * the names index through the matcher (its first name, exact; another
+ * of its names; probably, through a near key), else none.
+ */
+export function resolveItem(
+  text: string,
+  index: NamesIndex,
+  pins?: RecipePins,
+  pinKey?: string,
+): Resolution {
+  const key = matchKey(text);
+  const item = matchItem(text);
+  const pinned = pins && pinKey !== undefined ? pins.items[pinKey] : undefined;
+  if (pinned) return { key, item, ingredient: pinned, how: 'pinned' };
+  const id = index.byKey.get(key);
+  if (id !== undefined) {
+    return {
+      key,
+      item,
+      ingredient: id,
+      how: index.canonical.get(id) === key ? 'exact' : 'other name',
+    };
+  }
+  for (const near of nearKeys(key)) {
+    const probable = index.byKey.get(near);
+    if (probable !== undefined) return { key, item, ingredient: probable, how: 'probably' };
+  }
+  return { key, item };
+}
+
+/** What a line is for, as a key every reader matches by (`matchKey` until an ingredient knows it). */
+export type ItemKey = (text: string) => string;
+
+/**
+ * The key today's Kitchen matches by (the list's feed and dedupe, on
+ * hand, use-up, Done shopping, suggestions), with the names index: a
+ * line an ingredient knows by any of its names keys as that
+ * ingredient's first name, so "EVOO" on a recipe meets "olive oil" on
+ * hand. A line no ingredient knows keys as `matchKey` says, as before
+ * ingredients (so nothing changes until one is made). A "probably"
+ * match never changes a key.
+ */
+export function itemKeyer(index: NamesIndex): ItemKey {
+  if (!index.byKey.size) return matchKey;
+  return (text) => {
+    const key = matchKey(text);
+    const id = index.byKey.get(key);
+    return id === undefined ? key : (index.canonical.get(id) ?? key);
+  };
+}
+
+/**
+ * Where each ingredient with a section is filed, by its key as
+ * `itemKeyer` gives it: what the list's feed reads before what Kitchen
+ * learned from the list (`kitchen.config.sections`, now the fallback).
+ */
+export function ingredientSections(
+  index: NamesIndex,
+  list: readonly { id: string; section?: string }[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const ing of list) {
+    const key = index.canonical.get(ing.id);
+    if (key && ing.section?.trim()) out[key] = ing.section.trim();
+  }
+  return out;
+}
+
+/** Names as an ingredient keeps them: trimmed, none empty, one per key, the first kept first. */
+export function cleanNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const name = raw.replace(/\s+/g, ' ').trim();
+    const key = matchKey(name);
+    if (!name || !key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+/** How it is sold, as a change gives it; null takes it off. */
+export interface SoldChange {
+  word?: string;
+  size?: number;
+  unit?: string;
+}
+
+/** What a change to an ingredient sets; null takes a field off, absent leaves it. */
+export interface IngredientChange {
+  names?: readonly string[];
+  section?: string | null;
+  sold?: SoldChange | null;
+  /** Bought as another ingredient: its id, and how much of this one one gives. */
+  from?: { id: string; per?: number; unit?: string } | null;
+  never?: boolean;
+  always?: boolean;
+}
+
+/**
+ * The merge a change to an ingredient makes, the same for the app's
+ * Ingredients screen and the update_ingredient tool: the fields to set
+ * and the dotted paths to take off, or why it is refused. How it is sold
+ * and what it is bought as are written field by field, a field not given
+ * taken off, so the merge leaves nothing of the old one behind.
+ */
+export function ingredientWrite(
+  change: IngredientChange,
+): { set: RecordData; remove: string[] } | { refused: string } {
+  const set: RecordData = {};
+  const remove: string[] = [];
+  if (change.names !== undefined) {
+    const names = cleanNames(change.names);
+    if (!names.length) return { refused: 'An ingredient keeps at least one name.' };
+    if (names.length > INGREDIENT_NAMES_MAX) {
+      return { refused: `An ingredient has at most ${INGREDIENT_NAMES_MAX} names.` };
+    }
+    if (names.some((n) => n.length > INGREDIENT_NAME_MAX)) {
+      return { refused: `A name is at most ${INGREDIENT_NAME_MAX} characters.` };
+    }
+    set['names'] = names;
+  }
+  if (change.section !== undefined) {
+    const section = change.section?.replace(/\s+/g, ' ').trim();
+    if (section && section.length > INGREDIENT_SECTION_MAX) {
+      return { refused: `A section is at most ${INGREDIENT_SECTION_MAX} characters.` };
+    }
+    if (section) set['section'] = section;
+    else remove.push('section');
+  }
+  if (change.sold !== undefined) {
+    const word = change.sold?.word?.replace(/\s+/g, ' ').trim();
+    const size = change.sold?.size;
+    const unit = change.sold?.unit?.trim();
+    if (word && word.length > INGREDIENT_SOLD_WORD_MAX) {
+      return { refused: `What it is sold by is at most ${INGREDIENT_SOLD_WORD_MAX} characters.` };
+    }
+    if (size !== undefined && !(Number.isFinite(size) && size > 0 && size <= 100_000)) {
+      return { refused: 'How much one holds is a number above 0.' };
+    }
+    if (unit && !isUnit(unit)) return { refused: `${unit} is not a unit Kitchen knows.` };
+    if (!word && size === undefined && !unit) remove.push('sold');
+    else {
+      set['sold'] = {
+        ...(word ? { word } : {}),
+        ...(size !== undefined ? { size } : {}),
+        ...(unit ? { unit } : {}),
+      };
+      if (!word) remove.push('sold.word');
+      if (size === undefined) remove.push('sold.size');
+      if (!unit) remove.push('sold.unit');
+    }
+  }
+  if (change.from !== undefined) {
+    if (change.from === null) remove.push('from');
+    else {
+      const { id, per, unit } = change.from;
+      if (!INGREDIENT_ID.test(id)) return { refused: 'That is not an ingredient here.' };
+      if (per !== undefined && !(Number.isFinite(per) && per > 0 && per <= 100_000)) {
+        return { refused: 'How much one gives is a number above 0.' };
+      }
+      if (unit && !isUnit(unit)) return { refused: `${unit} is not a unit Kitchen knows.` };
+      set['from'] = { id, ...(per !== undefined ? { per } : {}), ...(unit ? { unit } : {}) };
+      if (per === undefined) remove.push('from.per');
+      if (!unit) remove.push('from.unit');
+    }
+  }
+  if (change.never !== undefined) {
+    if (change.never) set['never'] = true;
+    else remove.push('never');
+  }
+  if (change.always !== undefined) {
+    if (change.always) set['stock'] = 'always';
+    else remove.push('stock');
+  }
+  return { set, remove };
+}

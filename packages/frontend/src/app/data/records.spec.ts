@@ -10,6 +10,7 @@ import {
   defineRecord,
   isCollectionHome,
   isSealed,
+  sealRecord,
   sealedText,
 } from '@mossgoblin/schema';
 import { z } from 'zod';
@@ -137,10 +138,36 @@ describe('RecordStore', () => {
     );
   });
 
-  it('writes plain fields at once without the key', () => {
+  it('writes plain fields at once without the key, stamping v once read', async () => {
     const { db, stores } = recordStores();
     expect(stores.of(shelf).write('u1', 's-1', { stock: 'have' }).held).toBe(false);
+    // Never heard: written at once without v, then stamped from the cache.
+    expect(db.server.get('users/u1/shelves/s-1')).toEqual({ stock: 'have' });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(db.server.get('users/u1/shelves/s-1')).toEqual({ stock: 'have', v: 2 });
+  });
+
+  it('stamps a document it has heard, or one its whole collection says is new, at once', () => {
+    const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+    const store = stores.of(shelf);
+    store.listen('u1').reads();
+    store.write('u1', 's-1', { stock: 'have' });
+    expect(db.writes[0].data?.['v']).toBe(2);
+    expect(db.getDoc).not.toHaveBeenCalled();
+  });
+
+  it('stamps an older document forward once read, its upgrade from its opened text', async () => {
+    const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+    const store = stores.of(shelf);
+    // Another device's older build left it at version 0, unheard here.
+    const names = [sealRecord(shelf, TEST_NOTE_KEY, 'u1', 's-1', { names: ['salt'] })['names']];
+    db.put('users/u1/shelves/s-1', { names: names[0], updatedAt: new FakeStamp(1) });
+    store.write('u1', 's-1', { stock: 'out' });
+    expect(db.writes[0].data).toEqual({ stock: 'out' });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const stored = db.server.get('users/u1/shelves/s-1')!;
+    expect(stored['v']).toBe(2);
+    expect(isSealed(stored['label'])).toBe(true);
   });
 
   it('is made from inside a computed without writing a signal there', () => {

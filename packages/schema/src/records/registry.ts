@@ -12,8 +12,8 @@
 // Habits are the first, re-declared here as they were built by hand
 // (#324), without changing a stored byte: their ids, their fields, the
 // sealed answer under each day and the per-day checks are what they
-// were. Kitchen's ingredients, weeks and recipe meta come next, each a
-// definition here (the design's stage 2 and 4).
+// were. Kitchen's ingredients and recipe meta followed (stage 2b of
+// #392, 2026-12-05); its weeks come at stage 4.
 import {
   HABIT_ANSWER_STORED_MAX,
   HABIT_CHOICES_MAX,
@@ -26,7 +26,15 @@ import {
   HabitLog,
 } from '../model';
 import { habitLogId } from '../habits';
-import { type RecordDef, defineRecord, isCollectionHome } from './def';
+import {
+  INGREDIENT_ID_BODY,
+  INGREDIENT_NAMES_MAX,
+  INGREDIENT_TEXT_STORED_MAX,
+  IngredientRecord,
+  RECIPE_ITEMS_MAX,
+  RecipeMeta,
+} from '../ingredients';
+import { type RecordDef, SEALED_STAND_IN, defineRecord, isCollectionHome } from './def';
 
 /** HABIT_ID without its anchors, as an id pattern is written. */
 const HABIT_ID_BODY = HABIT_ID.source.replace(/^\^/, '').replace(/\$$/, '');
@@ -151,8 +159,117 @@ export const HabitLogDef = defineRecord({
   },
 });
 
+/** A sealed stand-in `size` characters long, which `sealedText` takes. */
+const sealedAt = (size: number) => SEALED_STAND_IN.padEnd(size, 'A');
+
+/** An ingredient id for the examples: `i-` and 22 characters. */
+const EXAMPLE_INGREDIENT = 'i-' + 'A'.repeat(22);
+
+/**
+ * An ingredient (#392 stage 2b, 2026-12-05; ingredients.ts): its names,
+ * section and how it is bought. Names, section, amount and the word it
+ * is sold by are sealed; numbers, units, ids and flags plain. Its id is
+ * a keyed digest of its first name, which the rules cannot derive, so
+ * they hold it to its pattern only.
+ */
+export const IngredientDef = defineRecord({
+  name: 'Ingredient',
+  module: 'kitchen',
+  home: { collection: 'ingredients', id: { pattern: INGREDIENT_ID_BODY } },
+  schema: IngredientRecord,
+  version: 1,
+  // A document with no `v` reads as 0: none is written so (every writer
+  // stamps it), but the rules take one, so it reads as it is.
+  upgrade: { 0: (old) => old },
+  sealed: ['names', 'section', 'amount', 'sold.word'],
+  sealedLists: ['names'],
+  maps: {
+    sold: { keys: ['word', 'size', 'unit'] },
+    from: { keys: ['id', 'per', 'unit'] },
+  },
+  bounds: {
+    names: { min: 1, max: INGREDIENT_NAMES_MAX },
+    section: { max: INGREDIENT_TEXT_STORED_MAX },
+    amount: { max: INGREDIENT_TEXT_STORED_MAX },
+    agent: { min: 1, max: 100 },
+  },
+  example: (now) => ({
+    id: EXAMPLE_INGREDIENT,
+    data: {
+      v: 1,
+      names: [SEALED_STAND_IN],
+      section: SEALED_STAND_IN,
+      amount: SEALED_STAND_IN,
+      sold: { word: SEALED_STAND_IN, size: 12 },
+      from: { id: 'i-' + 'B'.repeat(22), per: 3, unit: 'tbsp' },
+      createdAt: now(),
+      updatedAt: now(),
+      updatedBy: 'user',
+    },
+  }),
+  // Every name, the section, the amount and the word at their stored
+  // bound, bought as another ingredient, every flag set.
+  worstCase: (now) => ({
+    id: 'i-' + 'z'.repeat(22),
+    writes: [
+      {
+        v: 1,
+        names: Array.from({ length: INGREDIENT_NAMES_MAX }, () =>
+          sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        ),
+        section: sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        amount: sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        stock: 'always',
+        weekly: true,
+        never: true,
+        sold: { word: sealedAt(INGREDIENT_TEXT_STORED_MAX), size: 4, unit: 'cup' },
+        from: { id: EXAMPLE_INGREDIENT, per: 3, unit: 'tbsp' },
+        createdAt: now(),
+        updatedAt: now(),
+        updatedBy: 'claude',
+        agent: 'a'.repeat(100),
+      },
+    ],
+  }),
+});
+
+/**
+ * A recipe's meta, `Note.meta.recipe` (#392 stage 2b; ingredients.ts):
+ * which ingredient an item is, by keyed digest, and which Eric pinned.
+ * Written with its note (`noteMetaWrite`), never by a RecordStore.
+ */
+export const RecipeMetaDef = defineRecord({
+  name: 'RecipeMeta',
+  module: 'kitchen',
+  home: { metaOf: 'recipe' },
+  schema: RecipeMeta,
+  version: 1,
+  // As for an ingredient: a `v` of 0, which the rules take, reads as it is.
+  upgrade: { 0: (old) => old },
+  maps: { items: { maxKeys: RECIPE_ITEMS_MAX } },
+  bounds: { pinned: { max: RECIPE_ITEMS_MAX } },
+  example: () => ({
+    id: 'r1',
+    data: { v: 1, items: { ['k'.repeat(22)]: EXAMPLE_INGREDIENT }, pinned: ['k'.repeat(22)] },
+  }),
+  // Every item a recipe may record, each pinned.
+  worstCase: () => {
+    const keys = Array.from({ length: RECIPE_ITEMS_MAX }, (_, i) => `${i}`.padStart(22, 'k'));
+    return {
+      id: 'r1',
+      writes: [
+        {
+          v: 1,
+          items: Object.fromEntries(keys.map((k) => [k, EXAMPLE_INGREDIENT])),
+          pinned: keys,
+        },
+      ],
+    };
+  },
+});
+
 /** Every registered record, in the order the rules give them. */
-export const RECORDS: readonly RecordDef[] = [HabitDef, HabitLogDef];
+export const RECORDS: readonly RecordDef[] = [HabitDef, HabitLogDef, IngredientDef, RecipeMetaDef];
 
 /** The registered record kept in `collection`, if any. */
 export function recordOfCollection(collection: string): RecordDef | undefined {

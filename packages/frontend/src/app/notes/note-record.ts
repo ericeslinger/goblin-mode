@@ -1,6 +1,8 @@
 import {
   NoteMode,
   ProjectKind,
+  RecipeMetaDef,
+  type RecipeMetaValue,
   ProjectStatus,
   SEALED_FIELDS,
   type TitleSource,
@@ -9,6 +11,7 @@ import {
   isSealed,
   isSealedValue,
   isShareId,
+  readRecord,
   withFieldValue,
 } from '@mossgoblin/schema';
 import type { FieldOpener } from './opened-texts';
@@ -107,6 +110,25 @@ export interface NoteRecord {
    * shared (2026-11-26): the link's secret part.
    */
   shareId?: string;
+  /**
+   * A recipe's meta (#392 stage 2b, 2026-12-05): which ingredient its
+   * items are where one was pinned, read leniently at this build's
+   * version; absent when it has none or it does not read.
+   */
+  recipeMeta?: RecipeMetaValue;
+}
+
+/** A recipe's stored meta as this build reads it, or undefined. */
+function recipeMetaOf(id: string, meta: unknown): RecipeMetaValue | undefined {
+  const raw =
+    meta && typeof meta === 'object' ? (meta as Record<string, unknown>)['recipe'] : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  // Note meta holds no sealed text: read with no key, as a record is.
+  return readRecord<RecipeMetaValue>(RecipeMetaDef, raw as Record<string, unknown>, {
+    key: undefined,
+    uid: '',
+    id,
+  }).value;
 }
 
 /** What a note this device cannot open shows in place of its title. */
@@ -234,5 +256,6 @@ export function toRecord(
       ? { baseHash: data['baseHash'] }
       : {}),
     ...(isShareId(data['shareId']) ? { shareId: data['shareId'] } : {}),
+    ...(recipeMetaOf(id, data['meta']) ? { recipeMeta: recipeMetaOf(id, data['meta']) } : {}),
   };
 }

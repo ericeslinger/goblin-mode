@@ -154,7 +154,11 @@ hand-written check that bounds it); the hand-written rules functions
 it also calls; the note kinds it replaces (the fence); and a valid
 example and its worst-case writes. Habits and their month logs are the
 first two entries, declared as they were stored: nothing was migrated
-and no stored byte changed.
+and no stored byte changed. Kitchen's ingredients (`Ingredient`,
+version 1) and a recipe's meta (`RecipeMeta`, `Note.meta.recipe`,
+version 1) came next (#392 stage 2b, 2026-12-05; Kitchen,
+Ingredients), each with an identity step from 0 so a document without
+`v` reads.
 
 *What a definition must say (review of #395, 2026-12-05).*
 `recordDefProblems` refuses one at odds with itself, so `rules:gen` and
@@ -180,11 +184,17 @@ writer agrees with the rules:
   upgrade in the same merge, made from its opened text; a document
   heard at a newer version is written without `v`, which stays as
   stored. The app decides from the document as its store last heard
-  it, the tools from the stored one in their transaction. The app
-  takes a document it never heard to be its own version or new, so a
-  write to one a newer build raised meanwhile is refused (it would
-  lower `v`); only a record made on two devices by two builds, offline,
-  at one derived id, meets it.
+  it, the tools from the stored one in their transaction.
+- A document the app never heard (stamped once read, review of #395,
+  2026-12-05, #392 stage 2b) is written at once without `v`, so the
+  keystroke never waits and a merge never lowers a newer `v`; the store
+  then reads it from the persistent cache only (`getDoc` with `cache`,
+  offline-safe), marks it heard, and sends `v` (and an older one's
+  upgrade) when it is older than this build, leaving a newer one as it
+  is. A whole-collection listen counts as having heard every document
+  in it, so a document it does not hold is new and stamped at once.
+  This replaced the first rule, under which a document never heard was
+  taken to be this build's or new.
 - The rules take `v` absent (a document from before versions, read as
   0) or a whole number up to the newest version, and on update never a
   lower one, nor one dropped. Rules are deployed with the newest build,
@@ -216,7 +226,7 @@ From each entry, with no hand work per record:
   note turned into one, of a kind a record replaces (none yet), and a
   note's `meta` holding only registered kinds, each a map with a whole
   `v` up to its version that never decreases, its maps capped and its
-  strings and lists bounded (none yet registered, so a note has none).
+  strings and lists bounded (`recipe` since #392 stage 2b, 2026-12-05).
   Note meta holds no sealed text until `sealed-note.ts` learns its
   paths; the registry refuses one that does.
 - **Rules tests.** `packages/rules-tests/src/records.rules.spec.ts`
@@ -225,10 +235,16 @@ From each entry, with no hand work per record:
   id, an unknown field, a key outside a map's list, a map over its size,
   too many changed entries and a string or list past its bound are
   refused; the worst-case writes pass; the fence holds. No registered
-  record is versioned or fenced yet, so (review of #395) the same table
-  also runs in a second environment whose rules are firestore.rules
-  with both regions made again from the registry plus a test-only
-  record at version 2 that fences a kind (`rulesFor`): a create at the
+  record fences a kind yet, and none is past version 1, so (review of
+  #395) the same table also runs in a second environment whose rules
+  are firestore.rules with both regions made again from the registry
+  plus a test-only record at version 2 that fences a kind and, since
+  #392 stage 2b (2026-12-05), a test-only note meta at version 2
+  (`rulesFor`). Every registered meta kind, there and in the deployed
+  rules, is written with its note, kept by a body-only merge, refused
+  without `v`, at a lower, fractional or too high one, past a map's cap
+  or a bound, and an unknown kind or a meta that is not a map is
+  refused. For the record: a create at the
   version, this build's merge into an older document, an older build's
   merge leaving a newer `v`, a document with none, and refused a lower,
   dropped, too high or fractional `v`, and the fence's cases. Module
@@ -303,8 +319,9 @@ From each entry, with no hand work per record:
 **Note meta, its write path (review of #395, 2026-12-05).** A note's
 meta (`Note.meta.<kind>`, Kitchen's recipe meta first) lives and dies
 with its note, so it is written with it and never by a RecordStore or
-`ctx.records`, which refuse a meta definition. Nothing registers one
-yet; this is the seam, and what the first one brings:
+`ctx.records`, which refuse a meta definition. Kitchen's recipe meta
+is the first registered (#392 stage 2b, 2026-12-05), and its two
+writers are the callers below:
 
 - **One step both writers share.** `noteMetaWrite(def, stored, set,
   remove)` (`records/meta.ts`), pure: from the kind's meta as the
@@ -312,7 +329,8 @@ yet; this is the seam, and what the first one brings:
   entry of a map, never a whole meta and never an empty map), stamped
   with `v` and brought forward as a record is, the dotted paths to
   delete from the note's root, and the meta after it, checked whole.
-- **In the app**, a NotesService method beside `updateRecipe` takes
+- **In the app**, a NotesService method beside `updateRecipe`
+  (`pinRecipeItem`, a recipe item pinned to an ingredient) takes
   the stored meta from `storedDoc(id)` (the cache's view, as
   `writeRecipe` takes `source`), calls the step, and sends its `set`,
   with `updatedAt`, `updatedBy` and `deviceId`, through `api.set(...,
@@ -321,9 +339,13 @@ yet; this is the seam, and what the first one brings:
   `sealWrite`, which seals the note's own text fields and leaves meta
   alone. A delete in `remove` is `removeField()` at its path. A locked
   note's meta is refused there as any write to it is.
-- **On the server**, NotesTools' note write (`writeNote`, in its
-  transaction) gives the stored note's meta to the same step and merges
-  its `set` into the note's update.
+- **On the server**, `update_note` with `ingredients` (pins), in its
+  transaction, gives the stored note's meta to the same step
+  (`recipePinsUpdate`, `mcp/tools/ingredient.ts`) and adds its `set` to
+  the note's update as dotted fields (`meta.recipe.items.<key>`), so
+  each pin merges as its own field and another device's pins stay; the
+  note is checked whole with the meta after it, and written through
+  `writeNote` with the rest.
 - **In the rules**, `isNoteMeta`, generated, on the notes' create and
   update: only registered kinds, each a map with a whole `v` up to its
   version that never decreases, its maps capped, its strings and lists
@@ -3238,6 +3260,86 @@ made (never made first), then by name. In the week, picking a dinner
 offers the top three for that day, each with what it would need
 bought; a tap plans it. Claude's `suggest_recipes` gives the same
 ranking, five by default.
+
+**Ingredients (#392 stage 2b, Eric, 2026-12-05).** Kitchen keeps its
+ingredients as records, `users/{uid}/ingredients/{id}` (`Ingredient`
+in the records registry, `packages/schema/src/ingredients.ts`): names,
+the first shown and the rest Also called (EVOO for olive oil); a store
+section; how it is sold (`sold`: the word the list will say, how much
+one holds, in which unit); what it is bought as (`from`: another
+ingredient, and how much of this one one gives, lemon juice as lemons
+at 3 tbsp); never bought; and `stock`, of which this stage sets only
+`always`. Names, section, amount and the sold word are sealed; numbers,
+units, ids and flags are plain. An id is `i-` and 22 characters of a
+keyed digest of the first name, so two devices make the same one and
+no id says a name; the rules check its pattern only, as they cannot
+derive it.
+
+*How an ingredient is bought, split (Eric, 2026-12-05).* Eric's report
+on the week of Dec 5 list (water on it, "3 eggs" where a dozen was
+meant, recipe wording on every line, no section order) was answered
+by a split he agreed to the same day. The facts are optional fields
+on the ingredient, their shape checked and nothing more. Deciding them
+is the assistant's: INSTRUCTIONS and garden-this tell it to fill a
+missing fact it knows (eggs by the dozen, lemon juice as lemons at
+about 3 tbsp each, water never bought, kosher salt about double the
+volume of table salt, never double the weight) and never to invent a
+conversion it is unsure of; Eric corrects them on the Ingredients
+screen. Gathering, summing, rounding up to the pack and ordering by
+section are deterministic code, stage 4 (`weekNeeds`). Conversion
+tables, a food database and a pack for every ingredient are not built.
+This stage stores the facts; the list does not yet read `never`,
+`from` or `sold`, and its wording is as before.
+
+*Matching through them.* One names index over the ingredients
+(`namesIndex`; a name two claim goes to the lower id) and one resolver
+(`resolveItem`): a recipe's pin first, then the index through the
+matcher, by the first name (exact) or another (other name), then
+probably, by a near key (a parenthetical dropped, a plural folded, a
+leading word such as fresh or chopped dropped), else none.
+`itemKeyer` keys a line as its ingredient's first name for an exact
+or other-name match and as `matchKey` otherwise, and the list's feed,
+dedupe and sections, on hand, use-up, Done shopping and suggestions
+take it in the app (IngredientsService, one listener while Kitchen is
+on) and in the tools (`mcp/tools/ingredient.ts`), with `matchKey`
+itself when there are no ingredients, so nothing changes until Eric
+or Claude makes one. A probable match never changes a key: it is shown
+on the recipe to be pinned. An ingredient's section files it on the
+list before what Kitchen learned from the list
+(`kitchen.config.sections`), and after the list's own headings.
+
+*A recipe's pins.* A recipe stays text. Which ingredient a line is,
+where Eric (or Claude, asked) chose, is its meta, `Note.meta.recipe`
+(`RecipeMeta`): `items`, a keyed digest of the line's `matchKey` to an
+ingredient id, so an amount edited keeps the pin and no name is in the
+clear, and `pinned`, those keys. A recipe's front shows "Ingredients
+to check": each line that matches nothing or only probably, with a
+choice of ingredient and Pin, and for a new one Add to Kitchen, which
+makes the ingredient and pins it (`app-recipe-ingredients`). The pin is
+written with the note (Records and note meta, its write path); the
+text is never touched. Lines resolve on read: pins are not written
+forward when the text changes, and the list keys by the index, not by
+pins (a pin is read by the recipe front and `get_note`).
+
+*The screen.* Ingredients is a screen the Recipes tab leads to
+(`/kitchen/ingredients`), not a fifth tab, which would not fit a
+phone's width; it draws the tabs with Recipes current. It lists the
+ingredients by section, those with none last, each a disclosure
+button; opened, Also called (each other name with Remove, and Add a
+name), and a form for the section, how it is sold, what it is bought
+as, Never bought and Always on hand, saved as one merge of what
+changed. A change made before the key waits on the device and says
+so; one the server refused is set aside and shown there with Try
+again and Discard it (RecordStores, Held for the key).
+
+*The tools.* `update_ingredient` sets the facts by any of an
+ingredient's names, making it when none has the name; `get_pantry`
+gives each item's `also`, and `update_pantry` `also` adds names;
+`get_note` on a recipe gives each line with its ingredient and how it
+matched; `update_note` `ingredients` pins lines. All reach ingredients
+through `ctx.records`, whose activity summaries name no ingredient.
+Not in this stage: the migration and its census, the pantry moving to
+`stock`, and the week record.
 
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat
@@ -7299,7 +7401,7 @@ it, one backticked tool name per row.
 | --- | --- | --- |
 | `search_notes` | Notes whose title, text or synonyms hold every word of a query | Search paragraph below |
 | `list_notes` | Recent notes, newest first, optionally since a time or of one kind | Search paragraph below, Recipes (#127) |
-| `get_note` | One note in full with its kind, links, backlinks and Drive files; `takes`, how it takes new material (mode, set or inherited, and `modeBrief`); its `source.url`, and a recipe's `importState` and `importError` (2026-11-15); `shared: true` when Eric shared a public copy, never its link (2026-11-26) | Links and concepts (#28), Document modes (#231), Importing a recipe (#128), Sharing a public copy |
+| `get_note` | One note in full with its kind, links, backlinks and Drive files; `takes`, how it takes new material (mode, set or inherited, and `modeBrief`); its `source.url`, and a recipe's `importState` and `importError` (2026-11-15); `shared: true` when Eric shared a public copy, never its link (2026-11-26); a recipe's `ingredients`, each line with the ingredient it is and how it matched, with Kitchen on (#392 stage 2b, 2026-12-05) | Links and concepts (#28), Document modes (#231), Importing a recipe (#128), Sharing a public copy, Ingredients |
 | `create_note` | A new markdown note (`updatedBy: 'claude'`); one whose first line is a `# ` heading is named by it, over a title given, and the result says so (2026-12-05) | As built, below; Titles |
 | `create_concept` | A new person, project or other concept; refused if a name is taken; a project's stages, item tags and stage; a deleted concept's name brings it back from Trash (#217) | Organize tools (#34), Projects (#41), Stages and items |
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
@@ -7307,10 +7409,11 @@ it, one backticked tool name per row.
 | `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
 | `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389) |
 | `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
-| `get_pantry` | What is on hand: each item, its amount as written, always, its section; Kitchen only | On hand (#131) |
-| `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; Kitchen only | On hand (#131) |
+| `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); Kitchen only | On hand (#131), Ingredients |
+| `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); Kitchen only | On hand (#131), Ingredients |
+| `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05); Kitchen only | Ingredients |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |
-| `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128) |
+| `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |
 | `list_concepts` | Concepts with type, other names and link counts | Organize tools (#34) |
 | `get_backlinks` | Notes linking to a note, each with its sentence | Organize tools (#34) |
 | `get_context` | Eric's Context for Claude, the context note's text, with his put backs and reroutes under Corrections; with Habits on, today's habits, each due, done or skipped (2026-11-21) | Context for Claude (#113), Learn from the correction (#239), Habits (#324) |

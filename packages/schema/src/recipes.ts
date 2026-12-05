@@ -37,11 +37,15 @@ const UNITS: Record<string, string> = Object.fromEntries(
   ).flatMap(([unit, ...spellings]) => spellings.map((s) => [s, unit])),
 );
 
+/** The units the parser knows, each by the one name it reads them as ('cup', 'tbsp'). */
+export const UNIT_NAMES: readonly string[] = [...new Set(Object.values(UNITS))];
+
 /**
  * The unit a word spells, any case ("Tbsp", "CUPS"), except the one
  * letters, where case is the difference: T is a tablespoon, t a teaspoon.
+ * Exported since 2026-12-05 (#392): how an ingredient is sold names one.
  */
-function unitOf(word: string): string | undefined {
+export function unitOf(word: string): string | undefined {
   if (Object.hasOwn(UNITS, word)) return UNITS[word];
   const lower = word.toLowerCase();
   return lower.length > 1 && Object.hasOwn(UNITS, lower) ? UNITS[lower] : undefined;

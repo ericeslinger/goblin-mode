@@ -1,0 +1,173 @@
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  INGREDIENT_NAMES_MAX,
+  INGREDIENT_NAME_MAX,
+  type IngredientChange,
+  IngredientDef,
+  type IngredientValue,
+  cleanNames,
+  ingredientId,
+  ingredientSections,
+  ingredientWrite,
+  itemKeyer,
+  matchKey,
+  namesIndex,
+} from '@mossgoblin/schema';
+import { AuthService } from '../auth.service';
+import { type RecordQuery, type RecordWrite, RecordStores } from '../data/records';
+import { ModulesService } from '../modules/modules.service';
+import { NoteKeyService } from '../notes/note-key.service';
+
+export type { IngredientChange, SoldChange } from '@mossgoblin/schema';
+
+/** An ingredient as the app shows it: its id, opened, and whether it waits on this device. */
+export type IngredientRow = IngredientValue & { id: string; held: boolean };
+
+/** Why a change was not made, in words for the screen; undefined when it was. */
+export type Refusal = string | undefined;
+
+/**
+ * Kitchen's ingredients (#392 stage 2b, Eric, 2026-12-05; DESIGN.md,
+ * Kitchen, Ingredients): one live read of `ingredients` while Kitchen
+ * is on, through the record store and the persistent cache, opened with
+ * the note key; the names index over them in memory; and the writes, each
+ * a merge of the fields changed, never awaited. A write of text before
+ * the key is here is held on this device (RecordStores), and one the
+ * server refused is set aside, shown by the Ingredients screen with
+ * Retry and Discard.
+ *
+ * The rest of Kitchen reads `itemKey` wherever it matches lines (the
+ * list's feed and dedupe, on hand, use-up, Done shopping, suggestions):
+ * a line an ingredient knows by any name keys as that ingredient, and
+ * one none knows keys as `matchKey` says, as before ingredients.
+ */
+@Injectable({ providedIn: 'root' })
+export class IngredientsService {
+  private readonly stores = inject(RecordStores);
+  private readonly auth = inject(AuthService);
+  private readonly keys = inject(NoteKeyService);
+  private readonly modules = inject(ModulesService);
+  private readonly store = this.stores.of(IngredientDef);
+  private readonly live = signal<RecordQuery<IngredientValue> | undefined>(undefined);
+
+  constructor() {
+    effect((onCleanup) => {
+      const uid = this.auth.user()?.uid;
+      if (!uid || !this.modules.kitchen()) return;
+      const query = untracked(() => this.store.listen(uid));
+      this.live.set(query);
+      onCleanup(() => {
+        query.stop();
+        this.live.set(undefined);
+      });
+    });
+  }
+
+  /** Every ingredient read, a held write laid over it. */
+  readonly reads = computed(() => this.live()?.reads() ?? []);
+  /** The cache or the server has answered. */
+  readonly heard = computed(() => this.live()?.heard() ?? false);
+  /** The ingredients that read whole, by first name. */
+  readonly all = computed<readonly IngredientRow[]>(() =>
+    this.reads()
+      .flatMap((r) => (r.value ? [{ ...r.value, id: r.id, held: !!r.held }] : []))
+      .sort((a, b) => a.names[0].localeCompare(b.names[0])),
+  );
+  /** Ingredients read but not whole here (a name sealed with another key, a shape not understood). */
+  readonly unreadable = computed(() => this.reads().filter((r) => !r.value).length);
+  /** Every name to its ingredient (design 5.1). */
+  readonly index = computed(() => namesIndex(this.all()));
+  /** How Kitchen keys a line: as its ingredient, else as `matchKey` says. */
+  readonly itemKey = computed(() => itemKeyer(this.index()));
+  /** Where each ingredient with a section files, by key. */
+  readonly sections = computed(() => ingredientSections(this.index(), this.all()));
+  /** Writes set aside on this device (refused, or held too long): never their text. */
+  readonly failed = computed(() =>
+    this.stores.failed().filter((f) => f.collection === 'ingredients'),
+  );
+  /** Something waits on this device for the key. */
+  readonly waiting = computed(() => this.stores.waitingForKey());
+
+  /** Ingredient `id`, if read. */
+  find(id: string): IngredientRow | undefined {
+    return this.all().find((i) => i.id === id);
+  }
+
+  /** The ingredient that has `name` among its names, if any. */
+  named(name: string): IngredientRow | undefined {
+    const id = this.index().byKey.get(matchKey(name));
+    return id === undefined ? undefined : this.find(id);
+  }
+
+  /**
+   * A new ingredient called `name`, made on this device (its id derived
+   * from the key and the name, so a second device makes the same one).
+   * Refused without the key, before the ingredients are read, or when
+   * one has the name already. Gives its id, or why not.
+   */
+  add(name: string, extra: readonly string[] = []): { id: string } | { refused: string } {
+    const uid = this.auth.user()?.uid;
+    const key = this.keys.key();
+    const names = cleanNames([name, ...extra]);
+    if (!names.length) return { refused: 'Give it a name.' };
+    if (names.some((n) => n.length > INGREDIENT_NAME_MAX)) {
+      return { refused: `A name is at most ${INGREDIENT_NAME_MAX} characters.` };
+    }
+    if (!uid || !key) return { refused: 'One moment: this device is still opening your data.' };
+    if (!this.heard()) return { refused: 'One moment: your ingredients are still loading.' };
+    const had = this.named(names[0]);
+    if (had) return { refused: `${had.names[0]} is here already.` };
+    const id = ingredientId(key, names[0]);
+    if (this.find(id)) return { refused: `${names[0]} is here already.` };
+    const now = new Date();
+    this.report(
+      this.store.create(uid, id, {
+        names: names.slice(0, INGREDIENT_NAMES_MAX),
+        createdAt: now,
+        updatedAt: now,
+        updatedBy: 'user',
+      }),
+    );
+    return { id };
+  }
+
+  /**
+   * Changes ingredient `id` as `change` says: one merge of the fields
+   * named, a field set to null taken off. Gives why not, or undefined.
+   */
+  update(id: string, change: IngredientChange): Refusal {
+    const uid = this.auth.user()?.uid;
+    if (!uid) return 'One moment: you are not signed in yet.';
+    // Stage 2b sets only `always`: taking it off leaves another stock as it is.
+    const made = ingredientWrite(
+      change.always === false && this.find(id)?.stock !== 'always'
+        ? { ...change, always: undefined }
+        : change,
+    );
+    if ('refused' in made) return made.refused;
+    this.report(
+      this.store.write(
+        uid,
+        id,
+        { ...made.set, updatedAt: new Date(), updatedBy: 'user' },
+        { remove: made.remove },
+      ),
+    );
+    return undefined;
+  }
+
+  /** Tries a set-aside write again: Eric's act, from the notice. */
+  retry(key: string): void {
+    this.stores.retry(key);
+  }
+
+  /** Lets a set-aside write go, its words with it: Eric's act, from the notice. */
+  discard(key: string): void {
+    this.stores.discard(key);
+  }
+
+  private report(write: RecordWrite): void {
+    if (!write.held)
+      write.done.catch((err: unknown) => console.warn('ingredient not written', err));
+  }
+}

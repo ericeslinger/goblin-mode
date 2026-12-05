@@ -1,9 +1,10 @@
+import { FakeIngredients, FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { TestBed } from '@angular/core/testing';
 import { addDish, planSlots, removeDish } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
-import { FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
 import { GroceryService } from './grocery.service';
 
 const LIST = 'Shopping list\n\n## Produce\n\n- [ ] limes\n';
@@ -16,6 +17,7 @@ function setup(notes: NoteRecord[]) {
   TestBed.configureTestingModule({
     providers: [
       { provide: NotesService, useValue: fake },
+      { provide: IngredientsService, useValue: new FakeIngredients() },
       { provide: ModulesService, useValue: modules },
       // Wednesday, Oct 21: the week of Oct 19.
       { provide: NOW, useValue: () => new Date(2026, 9, 21, 12).getTime() },

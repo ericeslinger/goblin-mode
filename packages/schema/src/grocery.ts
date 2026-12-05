@@ -12,6 +12,7 @@
 // planned into a newer week starts one and the old one is archived.
 import { STAPLE } from './checklist';
 import { normalizeName } from './concepts';
+import type { ItemKey } from './ingredients';
 import { matchKey } from './match';
 import { shortDate } from './mealplan';
 import { type Ingredient, ingredients, isRange } from './recipes';
@@ -45,24 +46,25 @@ export function scaledText(ing: Ingredient, ratio = 1): string {
   return `${text} ×${amountText(ratio)}`;
 }
 
-/** The item a recipe's ingredient stands for: its text's `matchKey` (#392). */
-function ingredientKey(ing: Ingredient): string {
-  return matchKey(ing.text);
-}
-
 /**
  * The lines a planned dinner adds: its recipe's ingredients, scaled.
- * Only the item (#207): the dinner is named on the list's back.
+ * Only the item (#207): the dinner is named on the list's back. Each
+ * keyed by `key`: `matchKey`, or since #392 stage 2b (2026-12-05) the
+ * names index's `itemKeyer`, so an ingredient's other names meet.
  */
-export function dinnerLines(recipeBody: string, ratio = 1): { key: string; line: string }[] {
+export function dinnerLines(
+  recipeBody: string,
+  ratio = 1,
+  key: ItemKey = matchKey,
+): { key: string; line: string }[] {
   return ingredients(recipeBody).map((ing) => ({
-    key: ingredientKey(ing),
+    key: key(ing.text),
     line: `- [ ] ${scaledText(ing, ratio)}`,
   }));
 }
 
 /** Item to section, from where the list files things now. */
-export function listSections(body: string): Record<string, string> {
+export function listSections(body: string, key: ItemKey = matchKey): Record<string, string> {
   const out: Record<string, string> = {};
   let heading = '';
   for (const l of body.split('\n')) {
@@ -73,18 +75,18 @@ export function listSections(body: string): Record<string, string> {
     }
     const task = TASK.exec(l);
     if (task && heading && heading !== FROM_RECIPES && !/^meal plan$/i.test(heading)) {
-      out[matchKey(task[2])] = heading;
+      out[key(task[2])] = heading;
     }
   }
   return out;
 }
 
 /** The unticked items on the list, by key. */
-function openItems(body: string): Set<string> {
+function openItems(body: string, key: ItemKey): Set<string> {
   const out = new Set<string>();
   for (const l of body.split('\n')) {
     const task = TASK.exec(l);
-    if (task && task[1] === ' ') out.add(matchKey(task[2]));
+    if (task && task[1] === ' ') out.add(key(task[2]));
   }
   return out;
 }
@@ -101,14 +103,15 @@ export function addDinner(
   add: readonly { key: string; line: string }[],
   remembered: Readonly<Record<string, string>> = {},
   skip: ReadonlySet<string> = new Set(),
+  key: ItemKey = matchKey,
 ): { body: string; added: number; lines: string[] } {
-  const open = openItems(listBody);
-  const sections = { ...remembered, ...listSections(listBody) };
+  const open = openItems(listBody, key);
+  const sections = { ...remembered, ...listSections(listBody, key) };
   const bySection = new Map<string, string[]>();
-  for (const { key, line } of add) {
-    if (open.has(key) || skip.has(key)) continue;
-    open.add(key);
-    const section = sections[key] ?? FROM_RECIPES;
+  for (const { key: k, line } of add) {
+    if (open.has(k) || skip.has(k)) continue;
+    open.add(k);
+    const section = sections[k] ?? FROM_RECIPES;
     bySection.set(section, [...(bySection.get(section) ?? []), line]);
   }
   const lines = listBody.split('\n');
@@ -244,8 +247,10 @@ export function replanGrocery(
   /** The plan's other dinners: one that needs an item taken off gets its own line. */
   others: readonly PlannedDinner[] = [],
   wrote: Readonly<Record<string, string[]>> = {},
+  /** How lines key (#392 stage 2b): `matchKey`, or the names index's `itemKeyer`. */
+  itemKey: ItemKey = matchKey,
 ): { body: string; added: number; removed: number; wrote: Record<string, string[]> } {
-  const lines = (d: PlannedDinner) => dinnerLines(d.recipeBody, d.ratio ?? 1);
+  const lines = (d: PlannedDinner) => dinnerLines(d.recipeBody, d.ratio ?? 1, itemKey);
   const record: Record<string, string[]> = { ...wrote };
   const key = (d: PlannedDinner) => (d.slot ? dishKey(d.slot, d.recipe) : undefined);
   // The slot's record from before #389 goes to its first dish's own key.
@@ -280,7 +285,7 @@ export function replanGrocery(
     const keyOf = new Map(lines(d).map((l) => [l.line, l.key]));
     const recorded = (record[own] ?? []).map((line) => ({
       line,
-      key: keyOf.get(line) ?? matchKey(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')),
+      key: keyOf.get(line) ?? itemKey(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')),
     }));
     const out = removeDinner(body, recorded);
     body = out.body;
@@ -294,7 +299,7 @@ export function replanGrocery(
   };
   let added = 0;
   for (const d of fresh) {
-    const next = addDinner(body, lines(d), remembered, skip);
+    const next = addDinner(body, lines(d), remembered, skip, itemKey);
     body = next.body;
     added += next.added;
     // Recorded even when nothing went on: fed, so never fed again.
@@ -309,7 +314,7 @@ export function replanGrocery(
     if (!keys.size) break;
     if (other.made) continue;
     const wanted = lines(other).filter((l) => keys.has(l.key));
-    const next = addDinner(body, wanted, remembered, skip);
+    const next = addDinner(body, wanted, remembered, skip, itemKey);
     body = next.body;
     added += next.added;
     note(other, next.lines);
@@ -414,17 +419,21 @@ export interface ItemSource {
  * no dinner needs is left out. `dinners` name their meal in `day`
  * ("Mon", "Mon lunch").
  */
-export function listSources(listBody: string, dinners: readonly PlannedDinner[]): ItemSource[] {
+export function listSources(
+  listBody: string,
+  dinners: readonly PlannedDinner[],
+  key: ItemKey = matchKey,
+): ItemSource[] {
   const needs = dinners.map((d) => ({
     label: `${d.recipe} (${d.day})`,
-    keys: new Set(ingredients(d.recipeBody).map(ingredientKey)),
+    keys: new Set(ingredients(d.recipeBody).map((i) => key(i.text))),
   }));
   const out: ItemSource[] = [];
   for (const l of listBody.split('\n')) {
     const task = TASK.exec(l);
     if (!task || task[1] !== ' ') continue;
-    const key = matchKey(task[2]);
-    const by = [...new Set(needs.filter((n) => n.keys.has(key)).map((n) => n.label))];
+    const k = key(task[2]);
+    const by = [...new Set(needs.filter((n) => n.keys.has(k)).map((n) => n.label))];
     if (by.length) out.push({ item: task[2], dinners: by });
   }
   return out;

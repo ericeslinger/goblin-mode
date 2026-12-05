@@ -584,11 +584,14 @@ export class MealPlanHeader {
   );
 
   /** The pantry's items, for suggestions (#132). */
-  private readonly have = computed(() => onHand(this.notes.find(PANTRY_ID)?.body ?? ''));
+  private readonly have = computed(() =>
+    onHand(this.notes.find(PANTRY_ID)?.body ?? '', this.grocery.itemKey()),
+  );
 
-  /** The top three recipes to cook on a slot's day (#132). */
+  /** The top three recipes to cook on a slot's day (#132), keyed as the list keys. */
   protected suggestionsFor(s: Slot): Suggestion[] {
-    return suggestRecipes(this.recipes(), this.notes.made(), this.have(), s.date, 3);
+    const key = this.grocery.itemKey();
+    return suggestRecipes(this.recipes(), this.notes.made(), this.have(), s.date, 3, key);
   }
 
   protected label(s: Slot): string {

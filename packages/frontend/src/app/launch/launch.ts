@@ -888,7 +888,7 @@ export class Launch {
     // Done shopping on the grocery list: where its items were filed is
     // kept first, for the next week's dinners (#130).
     if (change.keep && this.record()?.id === this.grocery.listId()) {
-      this.grocery.remember(listSections(this.capture.current()));
+      this.grocery.remember(listSections(this.capture.current(), this.grocery.itemKey()));
       // What was bought is on hand now (#131).
       this.grocery.bought(this.capture.current());
     }

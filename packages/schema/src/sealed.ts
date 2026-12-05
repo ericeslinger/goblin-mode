@@ -395,7 +395,8 @@ function lengthPrefixed(parts: string[]): Uint8Array<ArrayBuffer> {
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 let b64urlIndex: Map<string, number> | undefined;
 
-function toBase64Url(bytes: Uint8Array): string {
+/** Base64url without padding (exported 2026-12-05, #392, for derived record ids). */
+export function toBase64Url(bytes: Uint8Array): string {
   let out = '';
   let i = 0;
   for (; i + 2 < bytes.length; i += 3) {

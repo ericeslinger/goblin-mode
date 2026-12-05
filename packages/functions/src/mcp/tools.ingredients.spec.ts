@@ -1,0 +1,230 @@
+import {
+  IngredientDef,
+  type IngredientValue,
+  PANTRY_ID,
+  ingredientId,
+  isSealed,
+  readRecord,
+  recipeItemKey,
+} from '@mossgoblin/schema';
+import { Timestamp } from 'firebase-admin/firestore';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { type Store, fakeDb } from '../testing/fake-firestore';
+import { TEST_KEY, openedNote, testKeyFor } from '../testing/test-key';
+import { NotesTools } from './tools';
+
+// Kitchen's ingredients as Claude reaches them (#392 stage 2b,
+// 2026-12-05): update_ingredient, get_pantry's and update_pantry's
+// `also`, a recipe's ingredients in get_note, and its pins through
+// update_note, written as the recipe's meta with the note. Against the
+// small in-memory Firestore, with the spec key.
+
+const UID = 'u1';
+const T = Date.parse('2026-12-05T14:00:00Z');
+type Data = Record<string, unknown>;
+
+let store: Store;
+
+const notePath = (id: string) => `users/${UID}/notes/${id}`;
+const ingPath = (id: string) => `users/${UID}/ingredients/${id}`;
+const MODULES = `users/${UID}/settings/modules`;
+const idOf = (name: string) => ingredientId(TEST_KEY, name);
+/** Ingredient `name`'s record as stored, opened. */
+const ingredient = (name: string) =>
+  readRecord<IngredientValue>(IngredientDef, store.get(ingPath(idOf(name)))!, {
+    key: TEST_KEY,
+    uid: UID,
+    id: idOf(name),
+  }).value;
+const summaries = () =>
+  [...store.entries()]
+    .filter(([p]) => p.startsWith(`users/${UID}/activity/`))
+    .map(([, d]) => String(d['summary']));
+
+function put(id: string, body: string, over: Data = {}) {
+  store.set(notePath(id), {
+    kind: 'text',
+    body,
+    title: body.split('\n')[0],
+    titleSource: 'words',
+    links: [],
+    tags: [],
+    archived: false,
+    createdAt: Timestamp.fromMillis(T - 60_000),
+    updatedAt: Timestamp.fromMillis(T - 60_000),
+    updatedBy: 'user',
+    deviceId: 'phone',
+    ...over,
+  });
+}
+
+const RECIPE =
+  '## Ingredients\n\n- 2 tbsp EVOO\n- 1 bunch fresh basil\n- 3 cloves garlic\n\n## Method\n';
+
+function tools() {
+  let t = T;
+  return new NotesTools(fakeDb(store), UID, () => (t += 1000), undefined, undefined, testKeyFor);
+}
+
+beforeEach(() => {
+  store = new Map();
+  store.set(MODULES, {
+    kitchen: { enabled: true, config: {} },
+    updatedAt: Timestamp.fromMillis(T),
+  });
+});
+
+describe('update_ingredient', () => {
+  it('makes an ingredient with its facts, its names sealed, and changes it by any name', async () => {
+    const t = tools();
+    const made = await t.updateIngredient({
+      name: 'eggs',
+      also: ['egg'],
+      section: 'Dairy',
+      sold: { word: 'dozen', size: 12 },
+    });
+    expect(made).toEqual({
+      made: true,
+      ingredient: {
+        id: idOf('eggs'),
+        name: 'eggs',
+        also: ['egg'],
+        section: 'Dairy',
+        sold: { word: 'dozen', size: 12 },
+      },
+    });
+    const stored = store.get(ingPath(idOf('eggs')))!;
+    expect((stored['names'] as unknown[]).every(isSealed)).toBe(true);
+    expect(JSON.stringify(stored)).not.toMatch(/Dairy|dozen|"eggs"/);
+    expect(stored).toMatchObject({ v: 1, updatedBy: 'claude' });
+    // Changed by another of its names; a fact taken off with null.
+    const changed = await t.updateIngredient({ name: 'Egg', section: null, always: true });
+    expect(changed.made).toBe(false);
+    expect(ingredient('eggs')).toMatchObject({ names: ['eggs', 'egg'], stock: 'always' });
+    expect(ingredient('eggs')?.section).toBeUndefined();
+    expect(summaries().sort()).toEqual([
+      'Added an ingredient to Kitchen',
+      "Changed an ingredient's buying facts",
+    ]);
+    expect(summaries().join(' ')).not.toMatch(/eggs|Dairy/);
+  });
+
+  it('sets what one is bought as, by the other ingredient’s name, and refuses one not there', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'lemons', also: ['lemon'] });
+    await expect(
+      t.updateIngredient({ name: 'lemon juice', boughtAs: { ingredient: 'limes' } }),
+    ).rejects.toThrow(/no ingredient is called limes/);
+    const juice = await t.updateIngredient({
+      name: 'lemon juice',
+      boughtAs: { ingredient: 'lemon', per: 3, unit: 'tbsp' },
+    });
+    expect(juice.ingredient).toMatchObject({
+      boughtAs: { ingredient: 'lemons', per: 3, unit: 'tbsp' },
+    });
+    expect(ingredient('lemon juice')?.from).toEqual({ id: idOf('lemons'), per: 3, unit: 'tbsp' });
+  });
+
+  it('refuses a name another ingredient has, a unit Kitchen does not know, and Kitchen off', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'olive oil', also: ['EVOO'] });
+    await expect(t.updateIngredient({ name: 'oil', also: ['evoo'] })).rejects.toThrow(
+      /evoo already names another ingredient, olive oil/,
+    );
+    await expect(
+      t.updateIngredient({ name: 'water', sold: { size: 1, unit: 'jugs' } }),
+    ).rejects.toThrow(/jugs is not a unit/);
+    store.set(MODULES, { kitchen: { enabled: false }, updatedAt: Timestamp.fromMillis(T) });
+    await expect(t.updateIngredient({ name: 'water', never: true })).rejects.toThrow(/Kitchen/);
+  });
+});
+
+describe('the pantry by other names', () => {
+  it('gives an item other names, reads them back as also, and dedupes by them', async () => {
+    const t = tools();
+    await t.updatePantry({ add: [{ item: 'olive oil', section: 'Dry goods' }] });
+    const named = await t.updatePantry({ also: [{ item: 'olive oil', names: ['EVOO'] }] });
+    expect(named.items).toEqual([
+      expect.objectContaining({ item: 'olive oil', section: 'Dry goods', also: ['EVOO'] }),
+    ]);
+    expect(ingredient('olive oil')?.names).toEqual(['olive oil', 'EVOO']);
+    const body = openedNote(UID, PANTRY_ID, store.get(notePath(PANTRY_ID)))!['body'];
+    // On hand already, by another name: the pantry is left as it was.
+    const again = await t.updatePantry({ add: [{ item: 'EVOO' }] });
+    expect(again.changed).toBe(false);
+    expect(openedNote(UID, PANTRY_ID, store.get(notePath(PANTRY_ID)))!['body']).toBe(body);
+  });
+
+  it('suggests a recipe whose line names what is on hand by another name', async () => {
+    const t = tools();
+    put('r1', RECIPE, { kind: 'recipe', title: 'Pesto', titleSource: 'user' });
+    await t.updatePantry({
+      add: [{ item: 'olive oil' }, { item: 'garlic' }, { item: 'basil' }],
+      also: [{ item: 'olive oil', names: ['EVOO'] }],
+    });
+    const ideas = (await t.suggestRecipes({ date: '2026-12-05' })) as unknown as {
+      missing: string[];
+    }[];
+    // fresh basil is only probably basil, so it is still to buy.
+    expect(ideas[0].missing).toEqual(['fresh basil']);
+  });
+});
+
+describe('a recipe’s ingredients and pins', () => {
+  it('reads each line with its ingredient and how it matched', async () => {
+    const t = tools();
+    put('r1', RECIPE, { kind: 'recipe', title: 'Pesto', titleSource: 'user' });
+    await t.updateIngredient({ name: 'olive oil', also: ['EVOO'] });
+    await t.updateIngredient({ name: 'basil' });
+    const note = (await t.getNote({ id: 'r1' })) as { ingredients: Data[] };
+    expect(note.ingredients).toEqual([
+      expect.objectContaining({
+        line: '2 tbsp EVOO',
+        how: 'other name',
+        ingredient: expect.objectContaining({ name: 'olive oil', also: ['EVOO'] }),
+      }),
+      expect.objectContaining({ line: '1 bunch fresh basil', how: 'probably' }),
+      { line: '3 cloves garlic', item: 'garlic' },
+    ]);
+  });
+
+  it('pins a line in the recipe meta with the note, its text untouched', async () => {
+    const t = tools();
+    put('r1', RECIPE, { kind: 'recipe', title: 'Pesto', titleSource: 'user' });
+    await t.updateIngredient({ name: 'basil' });
+    const before = openedNote(UID, 'r1', store.get(notePath('r1')))!['body'];
+    await expect(
+      t.updateNote({ id: 'r1', ingredients: [{ item: 'thyme', ingredient: 'basil' }] }),
+    ).rejects.toThrow(/no ingredient line for thyme/);
+    const done = await t.updateNote({
+      id: 'r1',
+      ingredients: [{ item: 'fresh basil', ingredient: 'basil' }],
+    });
+    expect(done.updated).toContain('meta');
+    const stored = openedNote(UID, 'r1', store.get(notePath('r1')))!;
+    expect(stored['body']).toBe(before);
+    const k = recipeItemKey(TEST_KEY, '1 bunch fresh basil');
+    expect(stored['meta']).toEqual({
+      recipe: { v: 1, items: { [k]: idOf('basil') }, pinned: [k] },
+    });
+    const note = (await t.getNote({ id: 'r1' })) as { ingredients: Data[] };
+    expect(note.ingredients[1]).toMatchObject({ how: 'pinned', ingredient: { name: 'basil' } });
+    // A second pin merges beside the first.
+    await t.updateIngredient({ name: 'garlic' });
+    await t.updateNote({
+      id: 'r1',
+      ingredients: [{ item: '3 cloves garlic', ingredient: 'garlic' }],
+    });
+    const meta = openedNote(UID, 'r1', store.get(notePath('r1')))!['meta'] as Data;
+    expect(Object.keys((meta['recipe'] as Data)['items'] as Data)).toHaveLength(2);
+  });
+
+  it('pins nothing on a note that is not a recipe', async () => {
+    const t = tools();
+    put('n1', 'just words');
+    await t.updateIngredient({ name: 'basil' });
+    await expect(
+      t.updateNote({ id: 'n1', ingredients: [{ item: 'basil', ingredient: 'basil' }] }),
+    ).rejects.toThrow(/only a recipe/);
+  });
+});

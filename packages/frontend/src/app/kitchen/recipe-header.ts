@@ -17,6 +17,7 @@ import {
   untouchedRecipe,
 } from '@mossgoblin/schema';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
+import { RecipeIngredients } from './recipe-ingredients';
 import { RecipePaste } from './recipe-paste';
 
 /**
@@ -24,11 +25,13 @@ import { RecipePaste } from './recipe-paste';
  * what the text holds; while an import reads its page, or after one
  * failed, a line saying so (#128), a way to paste the page instead
  * (2026-11-14), and Dismiss, which makes it an ordinary recipe
- * (2026-11-15). Servings and the source are on the back (#112).
+ * (2026-11-15). Servings and the source are on the back (#112). Since
+ * #392 stage 2b (2026-12-05), the items Kitchen cannot tie to an
+ * ingredient for sure, with a pin (RecipeIngredients).
  */
 @Component({
   selector: 'app-recipe-header',
-  imports: [RecipePaste],
+  imports: [RecipeIngredients, RecipePaste],
   template: `
     <section class="recipe" aria-label="Recipe">
       <label class="name">
@@ -46,6 +49,8 @@ import { RecipePaste } from './recipe-paste';
         />
       </label>
       <p class="meta">{{ summary() }}</p>
+      <!-- Items Kitchen is unsure of, with a pin (#392 stage 2b). -->
+      <app-recipe-ingredients [note]="note()" />
       @if (reading()) {
         <p class="import" role="status">Reading the recipe from {{ site() }}…</p>
       } @else if (setAside()) {

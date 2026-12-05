@@ -202,6 +202,16 @@ export class NoteCodec {
     });
   }
 
+  /**
+   * What `derive` makes of the key, for ids and keys made from it (an
+   * ingredient's id from its name, a recipe item's pin key, #392 stage
+   * 2b, 2026-12-05); the key itself never leaves. Without the key,
+   * throws SealedRecordTextError for record `what`.
+   */
+  async keyed<T>(what: string, derive: (key: DataKey) => T): Promise<T> {
+    return derive(await this.dataKey('', () => new SealedRecordTextError(what, '', 'no-key')));
+  }
+
   /** The text of `value`, field `field` of note `noteId`; plain passes through. */
   async open(noteId: string, field: SealedField, value: string): Promise<string> {
     if (!isSealed(value)) return value;

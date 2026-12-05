@@ -22,7 +22,8 @@ import { KitchenTabs } from './kitchen-tabs';
  * only on a recipe that was made; and Add recipe, which makes one as
  * Browse's Recipes lens does (`NotesService.createRecipe`: a generated
  * id, written offline, a name already taken refused) and opens it. The
- * Fish of the week placeholder is not in it.
+ * Fish of the week placeholder is not in it. Since #392 stage 2b
+ * (2026-12-05) it leads to Kitchen's ingredients.
  */
 @Component({
   selector: 'app-kitchen-recipes',
@@ -50,6 +51,8 @@ import { KitchenTabs } from './kitchen-tabs';
           @if (!adding()) {
             <button type="button" class="primary" (click)="startAdding()">Add recipe</button>
           }
+          <!-- What the recipes are made of, by name and how it is bought (#392 stage 2b). -->
+          <a class="ingredients" routerLink="/kitchen/ingredients">Ingredients</a>
         </div>
         @if (adding()) {
           <form class="add" (submit)="$event.preventDefault(); add(name)">
@@ -123,6 +126,13 @@ import { KitchenTabs } from './kitchen-tabs';
     .search {
       flex: 1 1 10em;
       min-width: 0;
+    }
+    .ingredients {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 var(--space-1);
+      color: var(--accent);
     }
     input {
       font: inherit;

@@ -19,6 +19,7 @@ import {
   openSealedText,
   planBody,
   planTitle,
+  recipeItemKey,
   sealText,
   textHash,
 } from '@mossgoblin/schema';
@@ -1804,6 +1805,60 @@ describe('NotesService', () => {
           true,
         ],
       ]);
+    });
+  });
+
+  describe('a recipe item pinned to an ingredient (#392 stage 2b, 2026-12-05)', () => {
+    const ING = 'i-' + 'A'.repeat(22);
+    const OTHER = 'i-' + 'B'.repeat(22);
+    const recipe = (more: Record<string, unknown> = {}) => ({
+      id: 'r1',
+      data: {
+        kind: 'recipe',
+        body: sealText(TEST_NOTE_KEY, aadFor('u1', 'r1', 'body'), '- 2 tbsp EVOO\n- 1 lemon'),
+        ...more,
+      },
+    });
+
+    it('writes the pin to the recipe meta with the note, its text untouched', () => {
+      const t = setup();
+      t.signIn('u1');
+      t.push([recipe()]);
+      expect(t.notes.pinRecipeItem('r1', '2 tbsp EVOO', ING)).toBe(true);
+      const k = recipeItemKey(TEST_NOTE_KEY, '2 tbsp EVOO');
+      const [[, path, data, merge]] = t.api.set.mock.calls;
+      expect([path, merge]).toEqual(['users/u1/notes/r1', true]);
+      expect(data).toEqual({
+        meta: { recipe: { v: 1, items: { [k]: ING }, pinned: [k] } },
+        updatedAt: 'SERVER_TIME',
+        updatedBy: 'user',
+        deviceId: t.notes.deviceId(),
+      });
+      // Read back from the note, as a recipe's front reads it.
+      t.push([recipe({ meta: data['meta'] })]);
+      expect(t.notes.find('r1')?.recipeMeta).toEqual({ v: 1, items: { [k]: ING }, pinned: [k] });
+    });
+
+    it('adds a second pin to those stored, merging only its own entry', () => {
+      const t = setup();
+      t.signIn('u1');
+      const k1 = recipeItemKey(TEST_NOTE_KEY, '2 tbsp EVOO');
+      t.push([recipe({ meta: { recipe: { v: 1, items: { [k1]: ING }, pinned: [k1] } } })]);
+      expect(t.notes.pinRecipeItem('r1', '1 lemon', OTHER)).toBe(true);
+      const k2 = recipeItemKey(TEST_NOTE_KEY, '1 lemon');
+      expect(t.api.set.mock.calls[0][2]['meta']).toEqual({
+        recipe: { v: 1, items: { [k2]: OTHER }, pinned: [k1, k2] },
+      });
+    });
+
+    it('pins nothing on a note that is not a recipe, or without the key', () => {
+      const t = setup();
+      t.signIn('u1');
+      t.push([{ id: 'n1', data: { body: 'plain' } }, recipe()]);
+      expect(t.notes.pinRecipeItem('n1', 'salt', ING)).toBe(false);
+      t.key.set(undefined);
+      expect(t.notes.pinRecipeItem('r1', '1 lemon', ING)).toBe(false);
+      expect(t.api.set).not.toHaveBeenCalled();
     });
   });
 

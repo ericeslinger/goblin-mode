@@ -7,6 +7,10 @@
 // text boundary in tools.ts, reached through ToolsContext. The pure
 // rules are the schema's (`schema.` names the four whose names these
 // functions share).
+//
+// Since #392 stage 2b (2026-12-05) their matching reads Kitchen's
+// ingredients (tools/ingredient.ts): a line keys as the ingredient that
+// knows it by any name, else as `matchKey` did before.
 import {
   Note,
   FISH_BODY,
@@ -73,6 +77,7 @@ import { screenRecipe } from '../../kitchen/screen';
 import type { NoteSnap } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
+import { addAlso, alsoOf, ingredientsOf } from './ingredient';
 import {
   type Data,
   MAX_NAME,
@@ -875,19 +880,21 @@ async function replanGrocery(
   // The week's key (its first day), not the module's `week` function.
   let week = listStart;
   // What is on hand is not shopped for (#131).
-  const pantry = await pantryBody(ctx);
+  const [pantry, ings] = await Promise.all([pantryBody(ctx), ingredientsOf(ctx)]);
   await ctx.editBody(list, 'plan_meal', (body, title) => {
-    sections = listSections(body);
-    const remembered = { ...config.sections, ...sections };
+    sections = listSections(body, ings.key);
+    // An ingredient's own section first, then where the list files it.
+    const remembered = { ...config.sections, ...ings.sections, ...sections };
     const planned = rest.flat();
     const next = schema.replanGrocery(
       body,
       from,
       to,
       remembered,
-      onHand(pantry),
+      onHand(pantry, ings.key),
       planned,
       config.wrote,
+      ings.key,
     );
     counts = { added: next.added, removed: next.removed };
     wrote = next.wrote;
@@ -972,12 +979,13 @@ export async function logMeal(
  */
 export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
   const dinners = (await Promise.all(made.map((s) => dishesOf(ctx, s, s.day)))).flat();
-  const keys = new Set(dinners.flatMap((d) => [...recipeKeys(d.recipeBody)]));
+  const ings = await ingredientsOf(ctx);
+  const keys = new Set(dinners.flatMap((d) => [...recipeKeys(d.recipeBody, ings.key)]));
   // No pantry, or an archived one: nothing to use up (review on #140).
   if (!keys.size || !(await pantryBody(ctx))) return [];
   let used: string[] = [];
   await ctx.editBody(PANTRY_ID, 'check_item', (body) => {
-    const next = schema.useUp(body, keys);
+    const next = schema.useUp(body, keys, ings.key);
     used = next.used;
     if (!next.used.length) return undefined;
     return { body: next.body, summary: `Took ${next.used.join(', ')} off what is on hand` };
@@ -1037,10 +1045,11 @@ async function ensurePantry(ctx: ToolsContext): Promise<boolean> {
 export async function suggestRecipes(ctx: ToolsContext, args: { date: string; limit?: number }) {
   await ctx.requireModule('kitchen', 'suggesting recipes');
   if (!isIsoDate(args.date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
-  const [recipes, plans, pantry] = await Promise.all([
+  const [recipes, plans, pantry, ings] = await Promise.all([
     ctx.queryNotes(ctx.notes().where('kind', '==', 'recipe')),
     ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan')),
     pantryBody(ctx),
+    ingredientsOf(ctx),
   ]);
   const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
   // Sealed recipes and plans that do not open are left out, and counted.
@@ -1059,28 +1068,38 @@ export async function suggestRecipes(ctx: ToolsContext, args: { date: string; li
       body: String(d.get('body') ?? ''),
     })),
     made,
-    onHand(pantry),
+    onHand(pantry, ings.key),
     args.date,
     Math.min(Math.max(1, args.limit ?? 5), 20),
+    ings.key,
   );
   return withSkipped(suggested, skipped, 'read');
 }
 
-/** What is on hand (#131): each item, its amount as written, always, its section. */
+/**
+ * What is on hand (#131): each item, its amount as written, always, its
+ * section, and since #392 stage 2b (2026-12-05) `also`, the other names
+ * its ingredient knows it by.
+ */
 export async function getPantry(ctx: ToolsContext, _args: object = {}) {
   await ctx.requireModule('kitchen', 'reading what is on hand');
-  const body = await pantryBody(ctx);
+  const [body, ings] = await Promise.all([pantryBody(ctx), ingredientsOf(ctx)]);
   return {
     id: PANTRY_ID,
     exists: body !== '',
-    items: pantryItems(body).map(({ line: _, key: __, ...p }) => p),
+    items: pantryItems(body, ings.key).map(({ line: _, key: __, ...p }) => {
+      const also = alsoOf(ings, p.item);
+      return also.length ? { ...p, also } : p;
+    }),
   };
 }
 
 /**
  * Changes what is on hand (#131): items added (to a section, with an
  * amount or always), removed, or marked always. Only the lines named
- * change. The pantry is made if missing.
+ * change. The pantry is made if missing. Since #392 stage 2b
+ * (2026-12-05) `also` gives an item's ingredient other names (made if
+ * none has the item's name), written first, so the edit matches by them.
  */
 export async function updatePantry(
   ctx: ToolsContext,
@@ -1088,18 +1107,25 @@ export async function updatePantry(
     add?: { item: string; amount?: string; always?: boolean; section?: string }[];
     remove?: string[];
     always?: string[];
+    also?: { item: string; names: string[] }[];
   },
 ) {
   await ctx.requireModule('kitchen', 'changing what is on hand');
-  if (!args.add?.length && !args.remove?.length && !args.always?.length) {
-    throw new ToolError('say what to add, remove or mark always');
+  const { also = [], ...lines } = args;
+  if (!args.add?.length && !args.remove?.length && !args.always?.length && !also.length) {
+    throw new ToolError('say what to add, remove, mark always or call by another name');
+  }
+  await addAlso(ctx, also);
+  if (!lines.add?.length && !lines.remove?.length && !lines.always?.length) {
+    return { changed: true, ...(await getPantry(ctx)) };
   }
   const made = await ensurePantry(ctx);
+  const ings = await ingredientsOf(ctx);
   const result = await ctx.editBody(
     PANTRY_ID,
     'update_pantry',
     (body) => {
-      const next = editPantry(body, args);
+      const next = editPantry(body, lines, ings.key);
       if (next === body) return undefined;
       const parts = [
         args.add?.length && `added ${args.add.map((a) => a.item).join(', ')}`,
@@ -1110,5 +1136,5 @@ export async function updatePantry(
     },
     { made },
   );
-  return { changed: result.changed, ...(await getPantry(ctx)) };
+  return { changed: result.changed || also.length > 0, ...(await getPantry(ctx)) };
 }

@@ -8,10 +8,14 @@ import {
   byQueue,
   conceptId,
   habitsConfig,
+  ingredientSections,
+  itemKeyer,
   kitchenConfig,
   madeHistory,
+  matchKey,
   moduleOn,
   nameIndex,
+  namesIndex,
   orderAfter,
   orderBefore,
   paths,
@@ -50,6 +54,7 @@ import type { ProposalRecord } from '../claude/proposals.service';
 import type { NoteRecord, NotesService, PublicCopyWrite } from '../notes/notes.service';
 import type { Transcription } from '../attachments/attachments.service';
 import type { ShareMedia } from '../public-copy/share-copy';
+import type { IngredientChange, IngredientRow } from '../kitchen/ingredients.service';
 
 export function fakeFirebase(usingEmulators: boolean): FirebaseHandles {
   return {
@@ -116,6 +121,8 @@ export class FakeNotes {
     this.trashed(planId(start)) ? undefined : planId(start),
   );
   addRecipeNote = vi.fn((_id: string, _line: string) => undefined);
+  /** A recipe item pinned to an ingredient (#392 stage 2b), as NotesService. */
+  pinRecipeItem = vi.fn((id: string, _item: string, _ingredient: string) => !this.locked(id));
   ensurePantry = vi.fn(() => {
     if (this.trashed('pantry')) return undefined;
     this.written.add('pantry');
@@ -360,6 +367,46 @@ export class FakeModules {
   set = vi.fn((id: ModuleId, enabled: boolean) =>
     this.stored.update((s) => ({ ...s, [id]: enabled })),
   );
+}
+
+/**
+ * A stand-in IngredientsService (#392 stage 2b): the ingredients set in
+ * `list`, read at once, indexed as the service indexes them. With none,
+ * Kitchen keys lines by `matchKey`, as before ingredients.
+ */
+export class FakeIngredients {
+  readonly list = signal<IngredientRow[]>([]);
+  readonly heard = signal(true);
+  readonly reads = computed(() => this.list().map((value) => ({ id: value.id, value })));
+  readonly all = computed(() =>
+    [...this.list()].sort((a, b) => a.names[0].localeCompare(b.names[0])),
+  );
+  readonly unreadable = signal(0);
+  readonly index = computed(() => namesIndex(this.all()));
+  readonly itemKey = computed(() => itemKeyer(this.index()));
+  readonly sections = computed(() => ingredientSections(this.index(), this.all()));
+  readonly failed = signal<{ key: string; collection: string; failed: string }[]>([]);
+  readonly waiting = signal(false);
+  find = (id: string) => this.all().find((i) => i.id === id);
+  named = (name: string) => {
+    const id = this.index().byKey.get(matchKey(name));
+    return id === undefined ? undefined : this.find(id);
+  };
+  private n = 0;
+  add = vi.fn((name: string, extra: readonly string[] = []) => {
+    if (this.named(name)) return { refused: `${name} is here already.` };
+    const id = `i-${String(++this.n).padStart(22, '0')}`;
+    this.list.update((l) => [...l, { id, names: [name, ...extra], held: false } as IngredientRow]);
+    return { id };
+  });
+  update = vi.fn((id: string, change: IngredientChange): string | undefined => {
+    this.list.update((l) =>
+      l.map((i) => (i.id === id && change.names ? { ...i, names: [...change.names] } : i)),
+    );
+    return undefined;
+  });
+  retry = vi.fn((_key: string) => undefined);
+  discard = vi.fn((_key: string) => undefined);
 }
 
 /**

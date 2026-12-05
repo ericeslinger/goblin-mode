@@ -317,6 +317,14 @@ export const Note = z.object({
    * clears it, and sharing again makes a new id (shares.ts).
    */
   shareId: z.string().optional(),
+  /**
+   * The note's meta (2026-12-05, #392 stage 2b; DESIGN.md, Records and
+   * note meta): one typed, versioned entry per kind the registry
+   * declares (`recipe` first, `RecipeMeta`), written with the note
+   * through `noteMetaWrite`. The rules hold it to the registered kinds
+   * (`isNoteMeta`); each entry's inside is zod's, in every writer.
+   */
+  meta: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
 });
 export type Note = z.infer<typeof Note>;
 

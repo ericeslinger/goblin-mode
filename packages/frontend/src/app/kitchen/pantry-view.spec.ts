@@ -1,9 +1,14 @@
+import { FakeIngredients } from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { TestBed } from '@angular/core/testing';
 import { pantryItems } from '@mossgoblin/schema';
 import { PantryView } from './pantry-view';
 
 async function render(body: string) {
-  TestBed.configureTestingModule({ imports: [PantryView] });
+  TestBed.configureTestingModule({
+    imports: [PantryView],
+    providers: [{ provide: IngredientsService, useValue: new FakeIngredients() }],
+  });
   const fixture = TestBed.createComponent(PantryView);
   fixture.componentRef.setInput('body', body);
   const edits: string[] = [];

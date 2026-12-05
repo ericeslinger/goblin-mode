@@ -36,7 +36,10 @@ import {
   headingTitleOf,
   nameIndex,
   normalizeName,
+  noteMetaWrite,
   paths,
+  RecipeMetaDef,
+  recipeItemKey,
   resolveLinks,
   SEND_ASK_MAX,
   NoteMode,
@@ -1536,6 +1539,51 @@ export class NotesService {
       deviceId: this.deviceId(),
     };
     return this.api.set(this.fb.db, paths.note(this.uid, id), { ...update, ...stamp }, true);
+  }
+
+  /**
+   * Pins one item of recipe `id` to ingredient `ingredient` (#392 stage
+   * 2b, 2026-12-05): "this pepper is bell pepper". Written into the
+   * recipe's meta (`meta.recipe`) with the note, as a merge of that one
+   * item through `noteMetaWrite` (DESIGN.md, Records and note meta, Note
+   * meta): stamped with the meta's version, taken from the meta as the
+   * cache last stored it, through the write every note write goes
+   * through. The recipe's text is never touched. False when nothing was
+   * written: not a recipe, locked, or no key on this device yet (an
+   * item's key in the meta is a keyed digest of its words).
+   */
+  pinRecipeItem(id: string, item: string, ingredient: string): boolean {
+    const key = this.keys.key();
+    const note = this.find(id);
+    if (!this.uid || !key || note?.kind !== 'recipe' || note.locked) return false;
+    const k = recipeItemKey(key, item);
+    const meta = this.storedDoc(id)?.['meta'];
+    const raw =
+      meta && typeof meta === 'object' ? (meta as Record<string, unknown>)['recipe'] : undefined;
+    const stored =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : undefined;
+    const pinned = Array.isArray(stored?.['pinned']) ? (stored['pinned'] as string[]) : [];
+    let write: ReturnType<typeof noteMetaWrite>;
+    try {
+      write = noteMetaWrite(RecipeMetaDef, stored, {
+        items: { [k]: ingredient },
+        pinned: [...new Set([...pinned, k])],
+      });
+    } catch (err) {
+      report(err);
+      return false;
+    }
+    const stamp = {
+      updatedAt: this.api.serverTime(),
+      updatedBy: 'user',
+      deviceId: this.deviceId(),
+    };
+    this.api
+      .set(this.fb.db, paths.note(this.uid, id), { ...write.set, ...stamp }, true)
+      .catch(report);
+    return true;
   }
 
   /**
