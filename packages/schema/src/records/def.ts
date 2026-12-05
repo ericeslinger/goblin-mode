@@ -6,11 +6,43 @@
 // maps. The rules (`rules-gen`), the rules tests, the census, the app's
 // RecordStore and the tools' `ctx.records` are made from a definition,
 // so a new record gets each by being registered (registry.ts).
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { NoteKind } from '../model';
 import type { ModuleId } from '../modules';
+import { isSealed } from '../sealed';
 
 export type RecordData = Record<string, unknown>;
+
+/**
+ * A value of the sealed shape (`isSealed`), standing in for text that is
+ * not sealed yet or was opened, where a schema of the stored form is
+ * read: a held write's check, a record read after an upgrade step made
+ * new text.
+ */
+export const SEALED_STAND_IN = '\uE000mg1.' + 'A'.repeat(38);
+
+/**
+ * The stored form of text at a sealed path (2026-12-05, review of #395):
+ * a string of the sealed shape, at most `max` long as stored. A record's
+ * schema uses it at every sealed path, so plain text there is refused by
+ * every writer and dropped by every reader (`recordDefProblems` checks).
+ */
+export const sealedText = (max = 4000) =>
+  z
+    .string()
+    .max(max)
+    .refine((v) => isSealed(v), 'stored sealed');
+
+/**
+ * A key of a map without a fixed key list (2026-12-05, review of #395):
+ * plain words, never a dot, since a sealed path and a merge's field path
+ * read a dot as a step down (`recordDefProblems` checks).
+ */
+export const RecordMapKey = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+$/);
 
 /**
  * A map field of a record (top level only), checked shallowly by the
@@ -67,6 +99,14 @@ export interface MetaHome {
 
 export type RecordHome = CollectionHome | MetaHome;
 
+/**
+ * The bound of a top-level string or list field (2026-12-05, review of
+ * #395): its size at least `min` and at most `max`, generated into the
+ * rules, or `by` the hand-written check (one of `rules.checks`) that
+ * bounds it. Every string and list field has one, so none is forgotten.
+ */
+export type RecordBound = { readonly min?: number; readonly max: number } | { readonly by: string };
+
 export const isCollectionHome = (home: RecordHome): home is CollectionHome => 'collection' in home;
 
 /**
@@ -89,9 +129,13 @@ export interface RecordDef<S extends z.ZodObject = z.ZodObject> {
   readonly version: number;
   /**
    * Read old, write new (DESIGN.md, Versions and forward migration):
-   * step `n` takes a version-`n` document to version `n + 1`. Pure; the
+   * step `n` takes a version-`n` record to version `n + 1`. It is given
+   * the record opened, its sealed text as text (a value that did not
+   * open left out), and `upgradeRecord` stamps `v` after it. Pure; the
    * census says when no document of a version is left, and then its
-   * step goes. A step only adds optional fields; a change of meaning
+   * step goes. A step only adds optional fields, so the rules' required
+   * fields hold at every version and an older build's merge into an
+   * older document still passes them; a rename or a change of meaning
    * takes a new home instead.
    */
   readonly upgrade: Readonly<Record<number, (old: RecordData) => RecordData>>;
@@ -104,8 +148,17 @@ export interface RecordDef<S extends z.ZodObject = z.ZodObject> {
   readonly sealed: readonly string[];
   /** The sealed paths that hold a list, each element sealed on its own. */
   readonly sealedLists: readonly string[];
-  /** The map fields, by name, with their caps. */
+  /**
+   * Who seals the text at `sealed` when it is not the generic codec: a
+   * habit answer is padded first (habit-answer.ts), which the codec does
+   * not do, so `sealRecord`, `openRecord`, the app's RecordStores and
+   * the tools' `ctx.records` refuse a record that names one.
+   */
+  readonly sealedBy?: string;
+  /** The map fields, by name, with their caps: every map or object field. */
   readonly maps: Readonly<Record<string, RecordMapDef>>;
+  /** The bound of every top-level string and list field, by name. */
+  readonly bounds: Readonly<Record<string, RecordBound>>;
   /**
    * Hand-written rules functions of `(data)` the generated block calls
    * as well: the bounds and pairings the generator cannot express
@@ -140,9 +193,14 @@ export type RecordValue<D> = D extends RecordDef<infer S> ? z.infer<S> : never;
 /** A record as `defineRecord` takes it: the lists and maps may be left out. */
 export type RecordDefInput<S extends z.ZodObject> = Omit<
   RecordDef<S>,
-  'upgrade' | 'sealed' | 'sealedLists' | 'maps' | 'rules' | 'fences'
+  'upgrade' | 'sealed' | 'sealedLists' | 'maps' | 'bounds' | 'rules' | 'fences'
 > &
-  Partial<Pick<RecordDef<S>, 'upgrade' | 'sealed' | 'sealedLists' | 'maps' | 'rules' | 'fences'>>;
+  Partial<
+    Pick<
+      RecordDef<S>,
+      'upgrade' | 'sealed' | 'sealedLists' | 'maps' | 'bounds' | 'rules' | 'fences'
+    >
+  >;
 
 /** A definition, its lists and maps defaulted to none. */
 export function defineRecord<S extends z.ZodObject>(input: RecordDefInput<S>): RecordDef<S> {
@@ -151,6 +209,7 @@ export function defineRecord<S extends z.ZodObject>(input: RecordDefInput<S>): R
     sealed: [],
     sealedLists: [],
     maps: {},
+    bounds: {},
     rules: { checks: [] },
     fences: [],
     ...input,
@@ -179,7 +238,15 @@ export function pathMatches(patterns: readonly string[], path: string): string |
   });
 }
 
-type AnyDef = { type: string; innerType?: z.ZodType; valueType?: z.ZodType; shape?: unknown };
+type AnyDef = {
+  type: string;
+  innerType?: z.ZodType;
+  keyType?: z.ZodType;
+  valueType?: z.ZodType;
+  element?: z.ZodType;
+  values?: unknown[];
+  shape?: unknown;
+};
 const defOf = (s: z.ZodType) => (s as unknown as { _zod: { def: AnyDef } })._zod.def;
 
 /** `schema` without optional, nullable or default wrappers. */
@@ -207,18 +274,65 @@ export function mapEntrySchema(def: RecordDef, field: string): z.ZodType | undef
   return inner.type === 'record' ? inner.valueType : undefined;
 }
 
+/** A stored time any schema here takes, for checking an example. */
+const EXAMPLE_TIME = () => ({ seconds: 1_790_000_000, nanoseconds: 0 });
+
+/** The value at dotted `path`, undefined when a step is missing. */
+function valueAt(data: unknown, path: string): unknown {
+  let at = data;
+  for (const p of path.split('.')) {
+    if (!at || typeof at !== 'object') return undefined;
+    at = (at as RecordData)[p];
+  }
+  return at;
+}
+
+/** `data` with dotted `path` set to `value`, copied along the way. */
+function setAt(data: RecordData, path: string, value: unknown): RecordData {
+  const [head, ...rest] = path.split('.');
+  if (!rest.length) return { ...data, [head]: value };
+  const inner = (data[head] && typeof data[head] === 'object' ? data[head] : {}) as RecordData;
+  return { ...data, [head]: setAt(inner, rest.join('.'), value) };
+}
+
+/** A concrete path for sealed `pattern` in `data`: `*` its first key; undefined when none. */
+function concretePath(data: RecordData, pattern: string): string | undefined {
+  const out: string[] = [];
+  for (const part of pattern.split('.')) {
+    if (part !== '*') {
+      out.push(part);
+      continue;
+    }
+    const map = valueAt(data, out.join('.'));
+    const first = map && typeof map === 'object' ? Object.keys(map)[0] : undefined;
+    if (first === undefined) return undefined;
+    out.push(first);
+  }
+  return out.join('.');
+}
+
 /**
  * What is wrong with `def`, or nothing: each a sentence. The registry
  * spec and `rules-gen` refuse a definition with any, so a mistake is
- * caught before it shapes the rules.
+ * caught before it shapes the rules (review of #395, 2026-12-05: every
+ * map and object field declared with a cap, every string and list
+ * bounded, a literal `v`, the example whole, and plain text refused at
+ * each sealed path).
  */
 export function recordDefProblems(def: RecordDef): string[] {
   const out: string[] = [];
   const shape = def.schema.shape as Record<string, z.ZodType>;
   const say = (what: string) => out.push(`${def.name}: ${what}`);
+  const typeOf = (field: string) => (shape[field] ? defOf(unwrapped(shape[field])) : undefined);
   if (!/^[A-Z][A-Za-z0-9]*$/.test(def.name)) say('a name is one word in PascalCase');
   if (!Number.isInteger(def.version) || def.version < 0) say('a version is a whole number');
-  if (def.version >= 1 && !('v' in shape)) say(`version ${def.version} needs a 'v' field`);
+  if (def.version >= 1) {
+    const v = typeOf('v');
+    if (!v) say(`version ${def.version} needs a 'v' field`);
+    else if (v.type !== 'literal' || v.values?.length !== 1 || v.values[0] !== def.version) {
+      say(`'v' must be z.literal(${def.version}), the version it is stored at`);
+    }
+  }
   if (def.version === 0 && 'v' in shape) say("an unversioned record stores no 'v'");
   for (const k of Object.keys(def.upgrade)) {
     const n = Number(k);
@@ -231,13 +345,39 @@ export function recordDefProblems(def: RecordDef): string[] {
   }
   for (const p of def.sealedLists)
     if (!def.sealed.includes(p)) say(`${p} is a list but not sealed`);
+  for (const field of Object.keys(shape)) {
+    const t = typeOf(field)!.type;
+    if ((t === 'record' || t === 'object') && !(field in def.maps)) {
+      say(`map ${field} is not declared in maps, so the rules would not cap it`);
+    }
+    if ((t === 'string' || t === 'array') && !(field in def.bounds)) {
+      say(`${field} has no bound: give it { min, max } or the check that bounds it`);
+    }
+  }
+  for (const [field, b] of Object.entries(def.bounds)) {
+    const t = typeOf(field)?.type;
+    if (t !== 'string' && t !== 'array') say(`bound ${field} is not a string or list field`);
+    if ('by' in b) {
+      if (!def.rules.checks.includes(b.by))
+        say(`bound ${field} is by ${b.by}, not one of its checks`);
+    } else if (
+      !Number.isInteger(b.max) ||
+      b.max < 0 ||
+      (b.min !== undefined && (!Number.isInteger(b.min) || b.min < 0 || b.min > b.max))
+    ) {
+      say(`bound ${field} is not whole numbers, min to max`);
+    }
+  }
   for (const [field, m] of Object.entries(def.maps)) {
-    const s = shape[field];
-    const t = s ? defOf(unwrapped(s)).type : undefined;
+    const t = typeOf(field)?.type;
     if (t !== 'record' && t !== 'object') say(`map ${field} is not a map field`);
     if (m.keys === undefined && m.maxKeys === undefined) say(`map ${field} has no cap`);
     if (m.keys && m.keys.some((k) => !/^[A-Za-z0-9_-]+$/.test(k))) {
       say(`map ${field}'s keys must be plain words`);
+    }
+    const keyType = typeOf(field)?.keyType;
+    if (!m.keys && t === 'record' && keyType && keyType.safeParse('a.b').success) {
+      say(`map ${field}'s keys must refuse a dot (RecordMapKey)`);
     }
     if (m.entry && (!m.keys || m.maxChanged === undefined)) {
       say(`map ${field}'s entries are checked by key, so it needs fixed keys and maxChanged`);
@@ -258,6 +398,33 @@ export function recordDefProblems(def: RecordDef): string[] {
     // own aad (sealed-note.ts); not built until a meta kind needs one.
     if (def.sealed.length) say('note meta holds no sealed text yet');
     if (def.fences.length) say('a fence belongs to a collection record');
+  }
+  if (out.length) return out;
+  // The example: whole, at an id it may have, and with room for each
+  // sealed path, where sealed text parses and plain text does not.
+  const example = def.example(EXAMPLE_TIME);
+  const whole = def.schema.safeParse(example.data);
+  if (!whole.success) {
+    const at = [...new Set(whole.error.issues.map((i) => String(i.path[0] ?? '(record)')))];
+    say(`the example does not parse at ${at.join(', ')}`);
+    return out;
+  }
+  if (isCollectionHome(def.home) && !recordIdOk(def, example.id, example.data)) {
+    say(`the example's id ${example.id} is not one it may have`);
+  }
+  for (const pattern of def.sealed) {
+    const path = concretePath(example.data, pattern);
+    if (path === undefined) {
+      say(`the example has no ${pattern}, so its sealing cannot be checked`);
+      continue;
+    }
+    const list = def.sealedLists.includes(pattern);
+    const put = (text: string) => setAt(example.data, path, list ? [text] : text);
+    if (!def.schema.safeParse(put(SEALED_STAND_IN)).success) {
+      say(`${pattern} refuses sealed text where the example has room for it`);
+    } else if (def.schema.safeParse(put('plain words')).success) {
+      say(`${pattern} takes plain text: its schema must refuse it (sealedText)`);
+    }
   }
   return out;
 }

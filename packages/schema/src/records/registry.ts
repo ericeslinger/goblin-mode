@@ -42,6 +42,14 @@ export const HabitDef = defineRecord({
   schema: Habit,
   version: 0,
   rules: { checks: ['isHabitInBounds'] },
+  // As built by hand (#324): each bounded in isHabitInBounds, `time` by
+  // its pattern, `template` (a note id) held to at least 1 there only.
+  bounds: Object.fromEntries(
+    ['name', 'time', 'tz', 'choices', 'template', 'agent'].map((f) => [
+      f,
+      { by: 'isHabitInBounds' },
+    ]),
+  ),
   example: (now) => ({
     id: 'h1',
     data: {
@@ -85,7 +93,9 @@ export const HabitDef = defineRecord({
  * A habit's check-ins for one month (#324), at the derived id
  * `{habit}_{YYYY-MM}`, keyed by day; each answer sealed under its day's
  * own path (`habitAnswerAadFor` is this path's aad), padded first by
- * habit-answer.ts, which the generic codec does not do.
+ * habit-answer.ts, which the generic codec does not do: `sealedBy` keeps
+ * the codec, the app's RecordStores and `ctx.records` off it (review of
+ * #395), so an answer's length never leaks through an unpadded path.
  */
 export const HabitLogDef = defineRecord({
   name: 'HabitLog',
@@ -103,6 +113,7 @@ export const HabitLogDef = defineRecord({
   schema: HabitLog,
   version: 0,
   sealed: ['days.*.answer'],
+  sealedBy: 'habit-answer.ts',
   maps: {
     days: {
       keys: HABIT_DAY_KEYS,
@@ -113,6 +124,7 @@ export const HabitLogDef = defineRecord({
     },
   },
   rules: { checks: ['isHabitLogInBounds'] },
+  bounds: { habit: { by: 'isHabitLogInBounds' }, month: { by: 'isHabitLogInBounds' } },
   example: (now) => ({
     id: 'h1_2026-11',
     data: {
@@ -122,19 +134,16 @@ export const HabitLogDef = defineRecord({
       updatedAt: now(),
     },
   }),
-  // A full month, every answer at its stored bound, four days a write,
-  // as the app builds one.
+  // A full month built four days a write, as the app builds one, each
+  // entry the costliest the rules check: done, with an answer at its
+  // stored bound (review of #395), so the last writes are checked over a
+  // nearly full `days`.
   worstCase: (now) => {
-    const entry = (i: number) =>
-      i % 3 === 0
-        ? { state: 'done', at: now(), answer: sealedOf(HABIT_ANSWER_STORED_MAX) }
-        : i % 3 === 1
-          ? { state: 'done', at: now(), noteId: 'n'.repeat(64) }
-          : { state: 'skipped', at: now() };
+    const entry = () => ({ state: 'done', at: now(), answer: sealedOf(HABIT_ANSWER_STORED_MAX) });
     const writes = [];
     for (let from = 0; from < 31; from += 4) {
       const days = Object.fromEntries(
-        HABIT_DAY_KEYS.slice(from, from + 4).map((k, i) => [k, entry(from + i)]),
+        HABIT_DAY_KEYS.slice(from, from + 4).map((k) => [k, entry()]),
       );
       writes.push({ habit: 'h'.repeat(64), month: '2026-12', days, updatedAt: now() });
     }

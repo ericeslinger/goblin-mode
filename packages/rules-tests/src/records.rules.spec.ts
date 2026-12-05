@@ -8,46 +8,138 @@ import firebase from 'firebase/compat/app';
 import 'firebase/compat/firestore';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
-import { RECORDS, isCollectionHome } from '@mossgoblin/schema';
+import { z } from 'zod';
+import {
+  RECORDS,
+  type RecordDef,
+  RecordMapKey,
+  SEALED_STAND_IN,
+  Timestamp,
+  defineRecord,
+  isCollectionHome,
+  sealedText,
+} from '@mossgoblin/schema';
+// The rules generator, which the schema package's index leaves out.
+import { rulesFor } from '../../schema/src/rules/index';
 
 // The records registry's rules (2026-12-05, #392; DESIGN.md, Records and
 // note meta), table-driven: every registered collection record gets
 // these cases by being registered. Module-specific cases stay in
 // firestore.rules.spec.ts. Runs inside `npm run e2e`, against the e2e
-// Firestore emulator, under a project id of its own.
-let env: RulesTestEnvironment;
+// Firestore emulator, under project ids of its own.
+//
+// No registered record is versioned or fenced yet, so (review of #395)
+// a second environment loads firestore.rules with both generated
+// regions made again from the registry plus Shelf, a test-only record
+// at version 2 that fences a note kind, and runs the same table there
+// with the version, bound and fence cases. Shelf is never registered.
+
+const Shelf = z.object({
+  v: z.literal(2),
+  names: z.array(sealedText()).min(1).max(20),
+  note: sealedText().optional(),
+  stock: z.enum(['have', 'out']).optional(),
+  bins: z.record(RecordMapKey, z.object({ label: sealedText(), at: Timestamp })).optional(),
+  label: sealedText().optional(),
+  updatedAt: Timestamp,
+});
+
+const shelf = defineRecord({
+  name: 'Shelf',
+  module: 'kitchen',
+  home: { collection: 'shelves', id: { pattern: 's-[a-z0-9]{1,20}' } },
+  schema: Shelf,
+  version: 2,
+  upgrade: { 0: (old) => old, 1: (old) => old },
+  sealed: ['names', 'note', 'bins.*.label', 'label'],
+  sealedLists: ['names'],
+  maps: { bins: { maxKeys: 50 } },
+  bounds: { names: { min: 1, max: 20 }, note: { max: 4000 }, label: { max: 4000 } },
+  fences: ['mealplan'],
+  example: (now) => ({
+    id: 's-1',
+    data: {
+      v: 2,
+      names: [SEALED_STAND_IN],
+      note: SEALED_STAND_IN,
+      label: SEALED_STAND_IN,
+      bins: { a: { label: SEALED_STAND_IN, at: now() } },
+      updatedAt: now(),
+    },
+  }),
+  worstCase: (now) => ({
+    id: 's-' + 'z'.repeat(18),
+    writes: [
+      {
+        v: 2,
+        names: Array.from({ length: 20 }, () => SEALED_STAND_IN.padEnd(4000, 'A')),
+        note: SEALED_STAND_IN.padEnd(4000, 'A'),
+        label: SEALED_STAND_IN.padEnd(4000, 'A'),
+        updatedAt: now(),
+      },
+      {
+        bins: Object.fromEntries(
+          Array.from({ length: 50 }, (_, i) => [
+            `b${i}`,
+            { label: SEALED_STAND_IN.padEnd(400, 'A'), at: now() },
+          ]),
+        ),
+      },
+    ],
+  }),
+});
+
+const RULES = readFileSync(new URL('../../../firestore.rules', import.meta.url), 'utf8');
+
+let registry: RulesTestEnvironment;
+let fixture: RulesTestEnvironment;
 
 beforeAll(async () => {
   const [host, port] = (process.env['FIRESTORE_EMULATOR_HOST'] ?? '127.0.0.1:8180').split(':');
-  env = await initializeTestEnvironment({
-    projectId: 'demo-mossgoblin-records',
-    firestore: {
-      rules: readFileSync(new URL('../../../firestore.rules', import.meta.url), 'utf8'),
-      host,
-      port: Number(port),
-    },
-  });
+  const made = rulesFor(RULES, [...RECORDS, shelf]);
+  if (made.warnings.length || made.missing.length) {
+    throw new Error(`the fixture rules: ${[...made.warnings, ...made.missing].join('; ')}`);
+  }
+  const at = (projectId: string, rules: string) =>
+    initializeTestEnvironment({ projectId, firestore: { rules, host, port: Number(port) } });
+  registry = await at('demo-mossgoblin-records', RULES);
+  fixture = await at('demo-mossgoblin-records-fixture', made.rules);
 });
 
-beforeEach(() => env.clearFirestore());
-afterAll(() => env.cleanup());
+beforeEach(async () => {
+  await registry.clearFirestore();
+  await fixture.clearFirestore();
+});
+afterAll(async () => {
+  await registry.cleanup();
+  await fixture.cleanup();
+});
 
-const owner = () => env.authenticatedContext('owner').firestore();
-const intruder = () => env.authenticatedContext('intruder').firestore();
-const anonymous = () => env.unauthenticatedContext().firestore();
 const now = () => firebase.firestore.Timestamp.now();
 
-async function seed(path: string, data: object): Promise<void> {
-  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc(path).set(data));
+/** What a case needs of one environment. */
+function within(env: () => RulesTestEnvironment) {
+  return {
+    owner: () => env().authenticatedContext('owner').firestore(),
+    intruder: () => env().authenticatedContext('intruder').firestore(),
+    anonymous: () => env().unauthenticatedContext().firestore(),
+    seed: (path: string, data: object) =>
+      env().withSecurityRulesDisabled((ctx) => ctx.firestore().doc(path).set(data)),
+  };
 }
 
-for (const def of RECORDS) {
+/** A field of `data` a writer might change: never `v`. */
+const otherField = (data: Record<string, unknown>) => Object.keys(data).find((k) => k !== 'v')!;
+
+/** The standard cases of record `def`, against `env`'s rules. */
+function describeRecordRules(def: RecordDef, env: () => RulesTestEnvironment, where: string) {
   const home = def.home;
-  if (!isCollectionHome(home)) continue;
+  if (!isCollectionHome(home)) return;
+  const { owner, intruder, anonymous, seed } = within(env);
   const at = (id: string) => `users/owner/${home.collection}/${id}`;
   const example = () => def.example(now);
 
-  describe(`${def.name} (${home.collection}), from the registry`, () => {
+  describe(`${def.name} (${home.collection}), ${where}`, () => {
     it('the owner creates, reads, merges into and deletes one', async () => {
       const { id, data } = example();
       const ref = owner().doc(at(id));
@@ -115,17 +207,57 @@ for (const def of RECORDS) {
       });
     }
 
-    it.runIf(def.version >= 1)('never lowers v', async () => {
-      const { id, data } = example();
-      const ref = owner().doc(at(id));
-      await seed(at(id), { ...data, v: def.version + 1 });
-      await assertFails(ref.set({ ...data, v: def.version }, { merge: true }));
-      const { v: _v, ...unversioned } = data;
-      await assertFails(ref.set(unversioned));
-      // A merge that leaves v alone keeps it.
-      const [other] = Object.keys(unversioned);
-      await assertSucceeds(ref.set({ [other]: unversioned[other] }, { merge: true }));
-    });
+    for (const [field, b] of Object.entries(def.bounds)) {
+      if ('by' in b) continue;
+      it(`holds ${field} to its bound, ${b.min ?? 0} to ${b.max}`, async () => {
+        const { id, data } = example();
+        const ref = owner().doc(at(id));
+        const one = Array.isArray(data[field]) ? (data[field] as unknown[])[0] : undefined;
+        const sized = (n: number) =>
+          Array.isArray(data[field])
+            ? Array.from({ length: n }, () => one)
+            : SEALED_STAND_IN.padEnd(n, 'A').slice(0, n);
+        await assertSucceeds(ref.set({ ...data, [field]: sized(b.max) }));
+        await assertFails(ref.set({ ...data, [field]: sized(b.max + 1) }));
+        if (b.min) await assertFails(ref.set({ ...data, [field]: sized(b.min - 1) }));
+      });
+    }
+
+    if (def.version >= 1) {
+      const v = def.version;
+      it('takes this version, or an older build’s merge that leaves v as stored', async () => {
+        const { id, data } = example();
+        const ref = owner().doc(at(id));
+        const field = otherField(data);
+        // A new record at this version.
+        await assertSucceeds(ref.set(data));
+        // An older build's merge, which names no v: v stays as stored.
+        await assertSucceeds(ref.set({ [field]: data[field] }, { merge: true }));
+        // This build's merge into a document an older build left behind.
+        await seed(at(id), { ...data, v: v - 1 });
+        await assertSucceeds(ref.set({ [field]: data[field], v }, { merge: true }));
+        // A document from before versions, with none.
+        const { v: _v, ...unversioned } = data;
+        await ref.delete();
+        await assertSucceeds(ref.set(unversioned));
+      });
+
+      it('never lowers v, never drops it, never takes one past its own', async () => {
+        const { id, data } = example();
+        const ref = owner().doc(at(id));
+        const field = otherField(data);
+        await seed(at(id), data);
+        // An older build's merge that sends its own, lower, v.
+        await assertFails(ref.set({ [field]: data[field], v: v - 1 }, { merge: true }));
+        // A whole write without v over a versioned document.
+        const { v: _v, ...unversioned } = data;
+        await assertFails(ref.set(unversioned));
+        // A version no build has, or not a whole number.
+        for (const bad of [v + 1, v - 0.5, String(v), -1]) {
+          await assertFails(ref.set({ ...data, v: bad }));
+        }
+      });
+    }
 
     it('takes its worst-case writes, within the expressions a request may evaluate', async () => {
       const { id, writes } = def.worstCase(now);
@@ -135,49 +267,68 @@ for (const def of RECORDS) {
   });
 }
 
-describe('the cutover fence, from the registry', () => {
-  const fenced = [...new Set(RECORDS.flatMap((d) => d.fences))];
-  const note = (kind: string) => ({
-    kind,
-    body: 'x',
-    title: 'x',
-    titleSource: 'words',
-    links: [],
-    tags: [],
-    archived: false,
-    createdAt: now(),
-    updatedAt: now(),
-    updatedBy: 'user',
-    deviceId: 'phone',
-  });
+for (const def of RECORDS) describeRecordRules(def, () => registry, 'from the registry');
+describeRecordRules(shelf, () => fixture, 'a test-only record at version 2');
 
-  it('refuses a new note of a fenced kind, or a note made one; reads, edits and deletes old ones', async () => {
-    for (const kind of fenced) {
-      await assertFails(owner().doc('users/owner/notes/n1').set(note(kind)));
-      await seed('users/owner/notes/n2', note('text'));
-      await assertFails(owner().doc('users/owner/notes/n2').set(note(kind)));
-      await seed('users/owner/notes/old', note(kind));
-      await assertSucceeds(owner().doc('users/owner/notes/old').get());
-      await assertSucceeds(
-        owner().doc('users/owner/notes/old').set({ deletedAt: now() }, { merge: true }),
-      );
-      await assertSucceeds(owner().doc('users/owner/notes/old').delete());
-    }
-  });
-
-  it('lets every other kind be made', async () => {
-    for (const kind of ['text', 'recipe', 'mealplan', 'pantry'].filter(
-      (k) => !fenced.includes(k as never),
-    )) {
-      await assertSucceeds(owner().doc(`users/owner/notes/${kind}`).set(note(kind)));
-    }
-  });
-
-  it('refuses meta on a note while no meta kind is registered', async () => {
-    await assertFails(
-      owner()
-        .doc('users/owner/notes/n1')
-        .set({ ...note('recipe'), meta: { recipe: { v: 1 } } }),
-    );
-  });
+/** A valid note of `kind`. */
+const note = (kind: string) => ({
+  kind,
+  body: 'x',
+  title: 'x',
+  titleSource: 'words',
+  links: [],
+  tags: [],
+  archived: false,
+  createdAt: now(),
+  updatedAt: now(),
+  updatedBy: 'user',
+  deviceId: 'phone',
 });
+
+/** The fence and note meta, as `records` make them, against `env`. */
+function describeNoteRules(
+  records: readonly RecordDef[],
+  env: () => RulesTestEnvironment,
+  where: string,
+) {
+  const { owner, seed } = within(env);
+  const fenced = [...new Set(records.flatMap((d) => d.fences))];
+
+  describe(`the cutover fence and note meta, ${where}`, () => {
+    it.runIf(fenced.length > 0)(
+      'refuses a new note of a fenced kind, or a note made one; reads, edits and deletes old ones',
+      async () => {
+        for (const kind of fenced) {
+          await assertFails(owner().doc('users/owner/notes/n1').set(note(kind)));
+          await seed('users/owner/notes/n2', note('text'));
+          await assertFails(owner().doc('users/owner/notes/n2').set(note(kind)));
+          await seed('users/owner/notes/old', note(kind));
+          await assertSucceeds(owner().doc('users/owner/notes/old').get());
+          await assertSucceeds(
+            owner().doc('users/owner/notes/old').set({ deletedAt: now() }, { merge: true }),
+          );
+          await assertSucceeds(owner().doc('users/owner/notes/old').delete());
+        }
+      },
+    );
+
+    it('lets every other kind be made', async () => {
+      for (const kind of ['text', 'recipe', 'mealplan', 'pantry'].filter(
+        (k) => !fenced.includes(k as never),
+      )) {
+        await assertSucceeds(owner().doc(`users/owner/notes/${kind}`).set(note(kind)));
+      }
+    });
+
+    it('refuses meta on a note while no meta kind is registered', async () => {
+      await assertFails(
+        owner()
+          .doc('users/owner/notes/n1')
+          .set({ ...note('recipe'), meta: { recipe: { v: 1 } } }),
+      );
+    });
+  });
+}
+
+describeNoteRules(RECORDS, () => registry, 'from the registry');
+describeNoteRules([...RECORDS, shelf], () => fixture, 'with a test-only fence');

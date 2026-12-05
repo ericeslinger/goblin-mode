@@ -66,6 +66,7 @@ import {
   readRecord,
   refileNamesHash,
   sealRecord as sealRegisteredRecord,
+  openRecord as openRegisteredRecord,
   sealedPathsIn,
   recordAadFor,
   sealHabitAnswer,
@@ -408,6 +409,25 @@ export class NoteCodec {
       }
       throw err;
     }
+  }
+
+  /**
+   * Registered record `docId`, stored as `raw`, opened whole, for a
+   * writer that brings it forward (`forwardOf`): its upgrade steps read
+   * text. Throws SealedRecordTextError when a sealed value cannot be
+   * opened (no key, or one that did not open), so nothing is written
+   * forward from a record read in part.
+   */
+  async openRegistered(def: RecordDef, docId: string, raw: RecordData): Promise<RecordData> {
+    const sealed = sealedPathsIn(def, raw).some(({ value }) =>
+      [value].flat().some((v) => isSealed(v)),
+    );
+    const key = sealed
+      ? await this.dataKey(docId, () => new SealedRecordTextError(def.name, docId, 'no-key'))
+      : undefined;
+    const opened = openRegisteredRecord(def, key, this.uid, docId, raw);
+    if (opened.locked.length) throw new SealedRecordTextError(def.name, docId, 'did-not-open');
+    return opened.data;
   }
 
   /**

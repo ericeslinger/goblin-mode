@@ -13,6 +13,15 @@ export interface ValidatedCollection {
   /** Used in the function name: isValid<Name>. */
   name: string;
   schema: z.ZodObject;
+  /**
+   * A registered record's version, when 1 or more (2026-12-05, review of
+   * #395): its `v` is checked as a whole number from 0 to this, and may
+   * be absent (a document from before versions reads as 0), rather than
+   * as the schema's literal. An older build's merge into a document a
+   * newer one wrote leaves `v` as stored, so the rules take any version
+   * up to the newest; that `v` never decreases is the update rule's.
+   */
+  version?: number;
 }
 
 type AnySchema = z.ZodType & { _zod: { def: { type: string } } };
@@ -82,7 +91,11 @@ export function validatorFor(
     all.push(field);
     const def = schema._zod.def as { type: string; innerType?: AnySchema };
     const ref = `data.${field}`;
-    if (def.type === 'optional') {
+    if (field === 'v' && collection.version !== undefined) {
+      checks.push(
+        `(!('v' in data) || (${ref} is int && ${ref} >= 0 && ${ref} <= ${collection.version}))`,
+      );
+    } else if (def.type === 'optional') {
       checks.push(`(!('${field}' in data) || ${typeCheck(def.innerType!, ref, timestamp, warn)})`);
     } else {
       required.push(field);

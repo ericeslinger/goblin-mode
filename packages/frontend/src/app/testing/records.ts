@@ -10,8 +10,10 @@ import {
   type DataKey,
   type RecordData,
   type RecordDef,
+  fieldOptional,
   isCollectionHome,
   isSealed,
+  sealRecord,
   sealedPathsIn,
 } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
@@ -112,19 +114,34 @@ const get = (data: unknown, path: string): unknown =>
 
 /**
  * The standard cases for `def`'s store: a round trip with sealed text,
- * writes only ever merges, a newer build's field kept, a write of
- * sealed text held without the key and sent sealed when it comes, a bad
- * map entry dropped and not the record, a newer version read.
+ * writes only ever merges carrying the version, a newer build's field
+ * and version kept, an older version brought forward, a write of sealed
+ * text held without the key, read through it, and sent sealed when it
+ * comes, a map never wiped by an empty one, a dotted key refused, a bad
+ * map entry dropped and not the record. A record whose text another
+ * module seals (`sealedBy`) is refused a store instead.
  */
 export function describeRecord(def: RecordDef): void {
   const home = def.home;
   if (!isCollectionHome(home)) throw new RangeError(`${def.name} is note meta`);
   const now = () => RECORD_TIME;
 
+  if (def.sealedBy) {
+    describe(`the ${def.name} store (registered record)`, () => {
+      it(`is refused: its text is sealed by ${def.sealedBy}`, () => {
+        const { stores } = recordStores({ key: TEST_NOTE_KEY });
+        expect(() => stores.of(def)).toThrow(/sealed by/);
+      });
+    });
+    return;
+  }
+
   describe(`the ${def.name} store (registered record)`, () => {
     const example = def.example(now);
     const path = `users/u1/${home.collection}/${example.id}`;
+    // The example is the stored form; a writer sends words where it is sealed.
     const { data: worded, words } = withWords(def, example.data);
+    const versioned = def.version >= 1;
 
     it('writes a record and reads it back, its sealed text sealed and opened', () => {
       const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
@@ -141,39 +158,58 @@ export function describeRecord(def: RecordDef): void {
       for (const w of words) expect(get(read!.value, w.path)).toEqual(w.text);
     });
 
-    it('sends only merges, never a whole document', () => {
+    it('sends only merges, each carrying the version, never a whole document', () => {
       const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
       const store = stores.of(def);
-      store.create('u1', example.id, example.data);
+      store.create('u1', example.id, worded);
       const field = otherField(example.data);
-      store.write('u1', example.id, { [field]: example.data[field] });
+      store.write('u1', example.id, { [field]: worded[field] });
       expect(db.writes.length).toBeGreaterThan(0);
       for (const w of db.writes) {
         expect({ op: w.op, merge: w.merge }).toEqual({ op: 'set', merge: true });
+        if (versioned) expect(w.data?.['v']).toBe(def.version);
+        else expect(w.data).not.toHaveProperty('v');
       }
       // No whole-document set to call.
       expect((store as unknown as Record<string, unknown>)['set']).toBeUndefined();
     });
 
-    it('keeps a field a newer build wrote when this one writes', () => {
+    it('keeps a field and the version a newer build wrote when this one writes', () => {
       const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
       const store = stores.of(def);
-      store.create('u1', example.id, example.data);
+      store.create('u1', example.id, worded);
       db.put(path, {
         ...db.server.get(path),
         zzNewer: 'kept',
-        ...(def.version ? { v: def.version + 1 } : {}),
+        ...(versioned ? { v: def.version + 1 } : {}),
       });
-      const field = otherField(example.data);
-      store.write('u1', example.id, { [field]: example.data[field] });
-      expect(db.server.get(path)?.['zzNewer']).toBe('kept');
       const read = store.listenDoc('u1', example.id).read();
       expect(read?.value).toBeDefined();
-      if (def.version) expect(read?.newer).toBe(true);
+      if (versioned) expect(read?.newer).toBe(true);
+      const field = otherField(example.data);
+      store.write('u1', example.id, { [field]: worded[field] });
+      expect(db.server.get(path)?.['zzNewer']).toBe('kept');
+      // Heard at a newer version, its v is left as stored: never lowered.
+      if (versioned) {
+        expect(db.writes[db.writes.length - 1].data).not.toHaveProperty('v');
+        expect(db.server.get(path)?.['v']).toBe(def.version + 1);
+      }
+    });
+
+    it.runIf(versioned)('brings a document heard at an older version forward', () => {
+      const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+      const store = stores.of(def);
+      const older = sealRecord(def, TEST_NOTE_KEY, 'u1', example.id, worded);
+      db.put(path, { ...(asTimes(db, older) as RecordData), v: def.version - 1 });
+      store.listenDoc('u1', example.id).read();
+      const field = otherField(example.data);
+      store.write('u1', example.id, { [field]: worded[field] });
+      expect(db.server.get(path)?.['v']).toBe(def.version);
+      expect(store.listenDoc('u1', example.id).read()?.storedVersion).toBe(def.version);
     });
 
     it.runIf(words.length > 0)(
-      'holds sealed text without the key, and writes it sealed when it comes',
+      'holds sealed text without the key, reads through it, and writes it sealed when it comes',
       () => {
         const { db, key, stores, local } = recordStores();
         const store = stores.of(def);
@@ -181,12 +217,16 @@ export function describeRecord(def: RecordDef): void {
         expect(store.create('u1', example.id, worded)).toEqual({ held: true });
         // A later write to the same record waits behind it.
         const field = otherField(example.data);
-        expect(store.write('u1', example.id, { [field]: example.data[field] })).toEqual({
+        expect(store.write('u1', example.id, { [field]: worded[field] })).toEqual({
           held: true,
         });
         expect(db.writes.length).toBe(written);
         expect(stores.waitingForKey()).toBe(true);
         expect(local.get(HELD_RECORDS_KEY)).toBeDefined();
+        // Read while held: the words as written.
+        const held = store.listenDoc('u1', example.id).read();
+        expect(held?.held).toBe(true);
+        for (const w of words) expect(get(held!.value, w.path)).toEqual(w.text);
         key.set(TEST_NOTE_KEY);
         TestBed.tick();
         expect(stores.waitingForKey()).toBe(false);
@@ -198,10 +238,27 @@ export function describeRecord(def: RecordDef): void {
     );
 
     for (const [field, m] of Object.entries(def.maps)) {
+      it(`never wipes ${field} with an empty map`, () => {
+        const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+        const store = stores.of(def);
+        store.create('u1', example.id, worded);
+        const had = Object.keys((db.server.get(path)?.[field] as RecordData | undefined) ?? {});
+        store.write('u1', example.id, { [field]: {} });
+        expect(Object.keys((db.server.get(path)?.[field] as RecordData | undefined) ?? {})).toEqual(
+          had,
+        );
+        for (const w of db.writes) expect(w.data?.[field]).not.toEqual({});
+        if (!fieldOptional(def, field)) {
+          expect(() => store.create('u1', example.id, { ...worded, [field]: {} })).toThrow(
+            /first entry/,
+          );
+        }
+      });
+
       it(`drops an entry of ${field} that does not parse, not the record`, () => {
         const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
         const store = stores.of(def);
-        store.create('u1', example.id, example.data);
+        store.create('u1', example.id, worded);
         const bad = m.keys ? 'zz-not-a-key' : 'zz-bad';
         const map = { ...((db.server.get(path)?.[field] as RecordData) ?? {}), [bad]: { zz: 1 } };
         db.put(path, { ...db.server.get(path), [field]: map });
@@ -209,11 +266,30 @@ export function describeRecord(def: RecordDef): void {
         expect(read?.value).toBeDefined();
         expect(read?.dropped).toContain(`${field}.${bad}`);
       });
+
+      it(`refuses a key of ${field} holding a dot`, () => {
+        const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+        const store = stores.of(def);
+        expect(() => store.write('u1', example.id, { [field]: { 'a.b': {} } })).toThrow(
+          /cannot hold a dot/,
+        );
+        expect(db.writes).toEqual([]);
+      });
     }
 
     it('refuses an id the record may not have', () => {
       const { stores } = recordStores({ key: TEST_NOTE_KEY });
-      expect(() => stores.of(def).create('u1', '~bad~', example.data)).toThrow(/not an id/);
+      expect(() => stores.of(def).create('u1', '~bad~', worded)).toThrow(/not an id/);
     });
   });
+}
+
+/** `data` with every `Date` a stored time of `db`'s, as the server keeps it. */
+function asTimes(db: FakeDb, v: unknown): unknown {
+  if (v instanceof Date) return db.timestamp(v.getTime());
+  if (Array.isArray(v)) return v.map((x) => asTimes(db, x));
+  if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, asTimes(db, x)]));
+  }
+  return v;
 }

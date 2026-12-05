@@ -17,7 +17,7 @@ import type {
 } from 'firebase-admin/firestore';
 import type { ImportedRecipe } from '../../kitchen/recipe-import';
 import type { NoteCodec, NoteSnap } from '../note-text';
-import type { RecordAccess } from '../records';
+import type { RecordAccess, RecordsBatch } from '../records';
 import type { Data } from './shared';
 
 export interface ToolsContext {
@@ -134,6 +134,12 @@ export interface ToolsContext {
    * before the registry (note-boundary.spec.ts).
    */
   records<D extends RecordDef>(def: D): RecordAccess<RecordValue<D>>;
+  /**
+   * Writes across registered records (2026-12-05, review of #395), all
+   * or none: one transaction, each write a merge made as `records(def)
+   * .update` makes it, and one activity entry for them all.
+   */
+  recordsBatch: RecordsBatch;
   /**
    * The activity entry for a run, as a `set` for its batch or transaction.
    */

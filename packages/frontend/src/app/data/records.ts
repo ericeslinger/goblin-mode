@@ -13,49 +13,72 @@ import {
   type RecordDef,
   type RecordRead,
   type RecordValue,
+  SEALED_STAND_IN,
+  dottedKeys,
+  forwardOf,
   isCollectionHome,
+  openRecord,
   plainSealedPaths,
   readRecord,
   recordIdOk,
+  recordVersion,
+  refuseOwnSealing,
+  requiredMaps,
   sealRecord,
   sealedPathsIn,
+  withoutEmptyMaps,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { NoteKeyService } from '../notes/note-key.service';
 import { LocalStore } from '../platform/local-store';
-import { DB, type Data, type Db, type Query } from './db';
+import { DB, type Data, type Db, type Query, type Write } from './db';
 
 /**
  * The app's records (2026-12-05, Eric, #392; DESIGN.md, Records and note
- * meta, App access): one store per registered record
+ * meta, The app): one store per registered record
  * (`@mossgoblin/schema`'s RECORDS), over `DB`, through the persistent
  * cache.
  *
- * - Reads are lenient: each document is upgraded to its record's
- *   current version, parsed (a map entry that does not parse is dropped
- *   and named, not the document) and opened with the note key; a key
- *   that comes later opens what was read before.
+ * - Reads are lenient: each document is opened with the note key,
+ *   upgraded to its record's current version, and parsed (a map entry
+ *   that does not parse is dropped and named, not the document); a key
+ *   that comes later opens what was read before. A write held on this
+ *   device lies over what was read, so a held record reads as written.
  * - Writes are merges of the fields a writer changed and nothing else:
  *   there is no whole-document set here, and a create is a merge too, so
- *   a field written by a newer build is never dropped by an older one
- *   (an older build never sends what it does not know, and the rules
- *   refuse a `v` lowered). A write is never awaited for input.
+ *   a field written by a newer build is never dropped by an older one.
+ *   Each carries this build's `v`, unless the document was heard at a
+ *   newer one; a document heard at an older one is brought forward in
+ *   the same merge, from its opened text (review of #395). An empty map
+ *   is never sent, so a merge never wipes entries another device wrote;
+ *   a required map is made with its first entry. A write is never
+ *   awaited for input.
  * - A write that holds sealed text waits for the note key on this
- *   device, as a note's save does (`goblin.pendingSaves`): kept in
- *   HELD_RECORDS_KEY, in order, by document, and written sealed once
- *   the key is here. While one waits, every later write to the same
- *   document waits behind it, so none lands out of order.
+ *   device, as a note's save does (`goblin.pendingSaves`), kept in
+ *   HELD_RECORDS_KEY, each write under its own key, and written sealed,
+ *   in order, once the key is here. While one waits every later write
+ *   to the same document waits behind it, so none lands out of order.
+ *   One the server refuses, or one held past HELD_RECORDS_MAX_AGE_MS, is
+ *   kept with its text and named in `failed`, for a module's notice to
+ *   show; only `discard` lets it go.
  *
  * A write's partial is plain data, so it can be kept on the device: a
  * time is a `Date` (written as a Firestore time), and fields to delete
  * are named in `remove` as dotted paths.
  */
 
-/** A value of the sealed shape, standing in for text not sealed yet when a held record is checked. */
-const SEALED_STAND_IN = '\uE000mg1.' + 'A'.repeat(38);
-
 /** Where the writes waiting for the note key are kept on this device. */
 export const HELD_RECORDS_KEY = 'goblin.heldRecords';
+
+/**
+ * How long a held write may wait and still be written unseen (30 days):
+ * older, it might land over a month of other devices' changes, so it is
+ * set aside in `failed`, its text kept, for its gardener to look at.
+ */
+export const HELD_RECORDS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Firestore's most writes in one batch. */
+const BATCH_MAX = 500;
 
 /** One write: the fields it sets, and the dotted paths it deletes. */
 export interface RecordOp {
@@ -63,16 +86,41 @@ export interface RecordOp {
   remove?: readonly string[];
 }
 
-/** Writes held for the note key, for one document, in order. */
-interface HeldDoc {
+/** One write held on this device for the key, as kept. */
+export interface HeldWrite extends RecordOp {
   uid: string;
   collection: string;
   id: string;
-  ops: RecordOp[];
+  /** When it was held, ms; with `seq`, its order. */
+  at: number;
+  seq: number;
+  /** The batch it belongs to: written with its others, all or none. */
+  batch?: string;
+  /** Why it was not written (the server refused it, or it waited too long); never text. */
+  failed?: string;
+}
+
+/** A held write a notice may name: never its text. */
+export interface HeldNotice {
+  key: string;
+  collection: string;
+  id: string;
+  at: number;
+  failed: string;
 }
 
 /** What became of a write: held for the key, or sent (settling when the server has it). */
 export type RecordWrite = { held: true } | { held: false; done: Promise<void> };
+
+/** One write of a batch across records (`RecordStores.batch`). */
+export interface RecordBatchWrite {
+  def: RecordDef;
+  id: string;
+  set: RecordData;
+  remove?: readonly string[];
+  /** Checked whole, as `create` checks. */
+  create?: boolean;
+}
 
 /** A live read of records: what was heard, opened with the key as it is now. */
 export interface RecordQuery<T> {
@@ -83,10 +131,19 @@ export interface RecordQuery<T> {
 }
 
 export interface RecordDocQuery<T> {
-  /** Undefined while unheard or when there is no such document. */
+  /** Undefined while unheard or when there is no such document nor a held write. */
   readonly read: Signal<RecordRead<T> | undefined>;
   readonly heard: Signal<boolean>;
   stop(): void;
+}
+
+/** What a store asks of RecordStores: the writes held for the key. */
+interface HeldHost {
+  hold(writes: readonly Omit<HeldWrite, 'at' | 'seq'>[]): void;
+  /** A write to this document is held (or set aside): later ones wait behind it. */
+  holding(uid: string, collection: string, id: string): boolean;
+  /** The held writes to lay over this collection's reads, in order; tracked. */
+  heldIn(uid: string, collection: string): readonly HeldWrite[];
 }
 
 const isMap = (v: unknown): v is RecordData =>
@@ -141,21 +198,54 @@ function setPath(into: Data, path: string, value: unknown): Data {
   return { ...into, [head]: setPath(inner, rest.join('.'), value) };
 }
 
+/** `data` without dotted `path`. */
+function withoutPath(data: Data, path: string): Data {
+  const [head, ...rest] = path.split('.');
+  if (!(head in data)) return data;
+  if (!rest.length) {
+    const { [head]: _gone, ...left } = data;
+    return left;
+  }
+  return isMap(data[head]) ? { ...data, [head]: withoutPath(data[head], rest.join('.')) } : data;
+}
+
+/** `base` with `data` merged in, as a merged set stores it (no empty map in `data`). */
+function mergedInto(base: Data, data: Data): Data {
+  const out: Data = { ...base };
+  for (const [k, v] of Object.entries(data)) {
+    out[k] = isMap(v) ? mergedInto(isMap(out[k]) ? out[k] : {}, v) : v;
+  }
+  return out;
+}
+
+/** `data` with a sealed stand-in for each text at a sealed path, to check its stored form. */
+function standingIn(def: RecordDef, data: RecordData): RecordData {
+  return sealedPathsIn(def, data).reduce<RecordData>((at, { path, value }) => {
+    const stand = (v: unknown) => (typeof v === 'string' ? SEALED_STAND_IN : v);
+    return setPath(at, path, Array.isArray(value) ? value.map(stand) : stand(value));
+  }, data);
+}
+
+let heldCount = 0;
+
 /** One record's store; made by RecordStores.of. */
 export class RecordStore<T> {
+  /** The documents as last heard, by `uid/id`: their version decides `v`. */
+  private readonly seen = new Map<string, Data>();
+
   constructor(
     readonly def: RecordDef,
     private readonly db: Db,
     private readonly key: Signal<DataKey | undefined>,
-    private readonly hold: (doc: HeldDoc) => void,
-    private readonly holding: (uid: string, collection: string, id: string) => boolean,
+    private readonly host: HeldHost,
   ) {
     if (!isCollectionHome(def.home)) {
       throw new RangeError(`${def.name} is note meta: it is written with its note`);
     }
+    refuseOwnSealing(def);
   }
 
-  private get collection(): string {
+  get collection(): string {
     return (this.def.home as { collection: string }).collection;
   }
 
@@ -168,6 +258,37 @@ export class RecordStore<T> {
     return readRecord<T>(this.def, raw, { key: this.key(), uid, id });
   }
 
+  /**
+   * `read` with the writes held for its document laid over it, as the
+   * cache will hold them once written; a record only held reads too,
+   * once the held writes make it whole.
+   */
+  private overlaid(
+    id: string,
+    read: RecordRead<T> | undefined,
+    writes: readonly HeldWrite[],
+  ): RecordRead<T> | undefined {
+    const mine = writes.filter((w) => w.id === id);
+    if (!mine.length) return read;
+    let value: Data = read?.value ? { ...(read.value as Data) } : {};
+    for (const w of mine) {
+      value = mergedInto(value, withoutEmptyMaps(asStored(fromKept(w.set)) as Data));
+      for (const path of w.remove ?? []) value = withoutPath(value, path);
+    }
+    const blank = { id, dropped: [], locked: [], plain: [], newer: false };
+    if (this.def.schema.safeParse(standingIn(this.def, value)).success) {
+      return { ...(read ?? blank), value: value as T, held: true };
+    }
+    return read
+      ? { ...read, held: true }
+      : { ...blank, held: true, problem: 'held on this device, not whole yet' };
+  }
+
+  private heard(uid: string, id: string, data: Data | undefined): void {
+    if (data === undefined) this.seen.delete(`${uid}/${id}`);
+    else this.seen.set(`${uid}/${id}`, data);
+  }
+
   /** The records `query` finds, live; reopened whenever the key changes. */
   listen(uid: string, query: Query = {}): RecordQuery<T> {
     const raw = signal<readonly { id: string; data: Data }[]>([]);
@@ -177,13 +298,23 @@ export class RecordStore<T> {
       query,
       {},
       (docs) => {
+        for (const d of docs) this.heard(uid, d.id, d.data);
         raw.set(docs);
         heard.set(true);
       },
       (err) => console.warn(`${this.def.name} not read`, String(err)),
     );
     return {
-      reads: computed(() => raw().map((d) => this.read(uid, d.id, d.data))),
+      reads: computed(() => {
+        const writes = this.host.heldIn(uid, this.collection);
+        const docs = raw();
+        const reads = docs.map((d) => this.overlaid(d.id, this.read(uid, d.id, d.data), writes)!);
+        // A record only held shows in a read of the whole collection.
+        if (query.where?.length) return reads;
+        const ids = new Set(docs.map((d) => d.id));
+        const only = [...new Set(writes.map((w) => w.id))].filter((id) => !ids.has(id));
+        return [...reads, ...only.flatMap((id) => this.overlaid(id, undefined, writes) ?? [])];
+      }),
       heard: heard.asReadonly(),
       stop,
     };
@@ -197,6 +328,7 @@ export class RecordStore<T> {
       `${this.pathOf(uid)}/${id}`,
       {},
       (data) => {
+        this.heard(uid, id, data);
         raw.set(data);
         heard.set(true);
       },
@@ -204,8 +336,9 @@ export class RecordStore<T> {
     );
     return {
       read: computed(() => {
+        const writes = this.host.heldIn(uid, this.collection);
         const data = raw();
-        return data === undefined ? undefined : this.read(uid, id, data);
+        return this.overlaid(id, data === undefined ? undefined : this.read(uid, id, data), writes);
       }),
       heard: heard.asReadonly(),
       stop,
@@ -218,9 +351,6 @@ export class RecordStore<T> {
    * build made meanwhile keeps its fields. Throws on a bad id or shape.
    */
   create(uid: string, id: string, data: RecordData): RecordWrite {
-    if (!recordIdOk(this.def, id, data)) {
-      throw new RangeError(`${this.def.name}: ${id} is not an id it may have`);
-    }
     return this.write(uid, id, data, { whole: true });
   }
 
@@ -234,16 +364,73 @@ export class RecordStore<T> {
     set: RecordData,
     opts: { remove?: readonly string[]; whole?: boolean } = {},
   ): RecordWrite {
-    const op: RecordOp = { set, ...(opts.remove?.length ? { remove: opts.remove } : {}) };
-    const key = this.key();
-    const needsKey = plainSealedPaths(this.def, set).length > 0;
-    if (this.holding(uid, this.collection, id) || (needsKey && !key)) {
-      if (opts.whole) this.check(uid, id, set, key, true);
-      this.hold({ uid, collection: this.collection, id, ops: [op] });
+    const { op, hold } = this.prepare(uid, id, set, opts);
+    if (hold) {
+      this.host.hold([{ uid, collection: this.collection, id, ...op }]);
       return { held: true };
     }
-    if (opts.whole) this.check(uid, id, set, key, false);
-    return { held: false, done: this.send(uid, id, op, key) };
+    return { held: false, done: this.send(uid, id, op, this.key()) };
+  }
+
+  /**
+   * `set` made ready to write to record `id`: checked, carrying `v`,
+   * and whether it must be held for the key. Throws on a key holding a
+   * dot, and, `whole`, on a bad id or a record that is not whole.
+   */
+  prepare(
+    uid: string,
+    id: string,
+    set: RecordData,
+    opts: { remove?: readonly string[]; whole?: boolean } = {},
+  ): { op: RecordOp; hold: boolean } {
+    if (opts.whole && !recordIdOk(this.def, id, set)) {
+      throw new RangeError(`${this.def.name}: ${id} is not an id it may have`);
+    }
+    const dotted = dottedKeys(set);
+    if (dotted.length) {
+      throw new RangeError(`${this.def.name}: keys cannot hold a dot: ${dotted.join(', ')}`);
+    }
+    if (opts.whole) {
+      // Sent empty, a required map would wipe the entries of a record
+      // another device made meanwhile (review of #395).
+      for (const field of requiredMaps(this.def)) {
+        const map = set[field];
+        if (isMap(map) && !Object.keys(map).length) {
+          throw new RangeError(
+            `${this.def.name}: ${field} is made with its first entry, never empty, so a merge never wipes another device's`,
+          );
+        }
+      }
+    }
+    const key = this.key();
+    const stamped = this.versioned(uid, id, set, key);
+    const op: RecordOp = { set: stamped, ...(opts.remove?.length ? { remove: opts.remove } : {}) };
+    const needsKey = plainSealedPaths(this.def, stamped).length > 0;
+    const hold = this.host.holding(uid, this.collection, id) || (needsKey && !key);
+    if (opts.whole) this.check(uid, id, stamped, key, hold);
+    // Written at this version now: not brought forward again.
+    const was = this.seen.get(`${uid}/${id}`);
+    if (was && 'v' in stamped) this.seen.set(`${uid}/${id}`, { ...was, v: stamped['v'] });
+    return { op, hold };
+  }
+
+  /**
+   * `set` with this build's `v` (review of #395), unless the document
+   * was heard at a newer version, whose `v` a merge leaves as stored;
+   * heard at an older one, with what its upgrade adds, made from its
+   * opened text (left for a later write while any of it is shut). A
+   * document never heard is taken to be this build's or new.
+   */
+  private versioned(uid: string, id: string, set: RecordData, key: DataKey | undefined) {
+    const version = this.def.version;
+    if (version === 0) return set;
+    const raw = this.seen.get(`${uid}/${id}`);
+    const from = raw === undefined ? version : recordVersion(raw);
+    if (from !== undefined && from > version) return set;
+    if (raw === undefined || from === undefined || from === version) return { ...set, v: version };
+    const opened = openRecord(this.def, key, uid, id, raw);
+    if (opened.locked.length) return set;
+    return { ...forwardOf(this.def, opened.data), ...set, v: version };
   }
 
   /** Throws when `data`, sealed, is not a whole record of the schema. */
@@ -256,12 +443,7 @@ export class RecordStore<T> {
   ) {
     // Held, the text is not sealed yet: stand a sealed value in for each.
     const sealed =
-      key && !held
-        ? sealRecord(this.def, key, uid, id, data)
-        : sealedPathsIn(this.def, data).reduce<RecordData>((at, { path, value }) => {
-            const stand = (v: unknown) => (typeof v === 'string' ? SEALED_STAND_IN : v);
-            return setPath(at, path, Array.isArray(value) ? value.map(stand) : stand(value));
-          }, data);
+      key && !held ? sealRecord(this.def, key, uid, id, data) : standingIn(this.def, data);
     const parsed = this.def.schema.safeParse(asStored(sealed));
     if (!parsed.success) {
       const at = [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? '(record)')))];
@@ -269,22 +451,31 @@ export class RecordStore<T> {
     }
   }
 
-  /** One merge write of `op`, sealed with `key`. */
-  send(uid: string, id: string, op: RecordOp, key: DataKey | undefined): Promise<void> {
-    let sealed: RecordData;
-    try {
-      sealed = key ? sealRecord(this.def, key, uid, id, op.set) : op.set;
-    } catch (err) {
-      return Promise.reject(err);
-    }
+  /**
+   * `op` as one merge write to record `id`, sealed with `key`. Throws
+   * when it cannot be sealed, or would put sealed text in the clear.
+   */
+  toWrite(uid: string, id: string, op: RecordOp, key: DataKey | undefined): Write {
+    const sealed = key ? sealRecord(this.def, key, uid, id, op.set) : op.set;
     const plain = plainSealedPaths(this.def, sealed);
     if (plain.length) {
       // Never reached through write(); a guard for replay.
-      return Promise.reject(new Error(`${this.def.name}: ${plain.join(', ')} would go plain`));
+      throw new Error(`${this.def.name}: ${plain.join(', ')} would go plain`);
     }
-    let data = withTimes(this.db, sealed) as Data;
+    let data = withTimes(this.db, withoutEmptyMaps(sealed)) as Data;
     for (const path of op.remove ?? []) data = setPath(data, path, this.db.deleteField());
-    return this.db.set(`${this.pathOf(uid)}/${id}`, data, { merge: true });
+    return { path: `${this.pathOf(uid)}/${id}`, data, merge: true };
+  }
+
+  /** One merge write of `op`, sealed with `key`. */
+  send(uid: string, id: string, op: RecordOp, key: DataKey | undefined): Promise<void> {
+    let write: Write;
+    try {
+      write = this.toWrite(uid, id, op, key);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return this.db.set(write.path, (write as { data: Data }).data, { merge: true });
   }
 }
 
@@ -294,7 +485,7 @@ export class RecordStore<T> {
  * their gardener. Kept per gardener, so signing out loses none.
  */
 @Injectable({ providedIn: 'root' })
-export class RecordStores {
+export class RecordStores implements HeldHost {
   private readonly db = inject(DB);
   private readonly keys = inject(NoteKeyService);
   private readonly auth = inject(AuthService);
@@ -302,12 +493,25 @@ export class RecordStores {
   private readonly stores = new Map<RecordDef, RecordStore<unknown>>();
   /** How many stores are made: a held write replays once its store is. */
   private readonly made = signal(0);
-  /** Held writes by `uid/collection/id`, as kept in HELD_RECORDS_KEY. */
-  private readonly held = signal<Record<string, HeldDoc>>(this.kept());
-  /** Held writes that could not be written once the key came: by document, never text. */
-  readonly failed = signal<readonly string[]>([]);
+  /** Held writes by their own key, as kept in HELD_RECORDS_KEY. */
+  private readonly held = signal<Record<string, HeldWrite>>(this.kept());
   /** Something waits on this device for the key. */
-  readonly waitingForKey = computed(() => Object.keys(this.held()).length > 0);
+  readonly waitingForKey = computed(() => Object.values(this.held()).some((w) => !w.failed));
+  /** The oldest write still waiting for the key, ms; undefined when none. */
+  readonly waitingSince = computed(() => {
+    const at = Object.values(this.held()).flatMap((w) => (w.failed ? [] : [w.at]));
+    return at.length ? Math.min(...at) : undefined;
+  });
+  /**
+   * Held writes set aside, the server having refused one or it having
+   * waited too long, each with why, never its text. Kept until
+   * `discard`, and every later write to its document waits behind it.
+   */
+  readonly failed = computed<readonly HeldNotice[]>(() =>
+    Object.entries(this.held()).flatMap(([key, w]) =>
+      w.failed ? [{ key, collection: w.collection, id: w.id, at: w.at, failed: w.failed }] : [],
+    ),
+  );
 
   constructor() {
     effect(() => {
@@ -315,7 +519,7 @@ export class RecordStores {
       const user = this.auth.user();
       const held = this.held();
       this.made();
-      if (!key || !user || !Object.keys(held).length) return;
+      if (!key || !user || !Object.values(held).some((w) => !w.failed)) return;
       untracked(() => this.replay(key, user.uid));
     });
   }
@@ -324,75 +528,206 @@ export class RecordStores {
   of<D extends RecordDef>(def: D): RecordStore<RecordValue<D>> {
     let store = this.stores.get(def);
     if (!store) {
-      store = new RecordStore<unknown>(
-        def,
-        this.db,
-        this.keys.key,
-        (doc) => this.hold(doc),
-        (uid, collection, id) => `${uid}/${collection}/${id}` in this.held(),
-      );
+      store = new RecordStore<unknown>(def, this.db, this.keys.key, this);
       this.stores.set(def, store);
-      this.made.update((n) => n + 1);
+      // Called from a template or a computed too: the count is not read here.
+      untracked(() => this.made.update((n) => n + 1));
     }
     return store as RecordStore<RecordValue<D>>;
   }
 
-  private kept(): Record<string, HeldDoc> {
-    const all = this.local.get<Record<string, HeldDoc>>(HELD_RECORDS_KEY);
-    if (!all || typeof all !== 'object') return {};
-    return Object.fromEntries(
-      Object.entries(all).filter(
-        ([, d]) => !!d && typeof d.uid === 'string' && Array.isArray(d.ops),
+  /**
+   * Writes across records (review of #395), all or none: one batch
+   * through the persistent cache. Held whole for the key when any of it
+   * must be, and replayed as one batch. Throws, writing nothing, when
+   * any write would throw alone, or a document is named twice.
+   */
+  batch(uid: string, writes: readonly RecordBatchWrite[]): RecordWrite {
+    if (writes.length > BATCH_MAX) throw new RangeError(`a batch is at most ${BATCH_MAX} writes`);
+    const docs = writes.map((w) => `${(w.def.home as { collection?: string }).collection}/${w.id}`);
+    if (new Set(docs).size !== docs.length) {
+      throw new RangeError('a batch names each record once: merge its writes into one');
+    }
+    const ready = writes.map((w) => {
+      const store = this.of(w.def);
+      const { op, hold } = store.prepare(uid, w.id, w.set, { remove: w.remove, whole: w.create });
+      return { store, id: w.id, op, hold };
+    });
+    if (ready.some((r) => r.hold)) {
+      const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      this.hold(
+        ready.map((r) => ({ uid, collection: r.store.collection, id: r.id, ...r.op, batch })),
+      );
+      return { held: true };
+    }
+    const key = this.keys.key();
+    let sent: Write[];
+    try {
+      sent = ready.map((r) => r.store.toWrite(uid, r.id, r.op, key));
+    } catch (err) {
+      return { held: false, done: Promise.reject(err) };
+    }
+    return { held: false, done: this.db.commit(sent) };
+  }
+
+  /** Lets a set-aside write go, its text with it: the gardener's act, after a notice. */
+  discard(key: string): void {
+    this.mutate((all) => {
+      const { [key]: _gone, ...rest } = all;
+      return rest;
+    });
+  }
+
+  /** Tries a set-aside write again, now: the gardener's act, after a notice. */
+  retry(key: string): void {
+    this.mutate((all) => {
+      const w = all[key];
+      if (!w) return all;
+      const { failed: _why, ...again } = w;
+      return { ...all, [key]: { ...again, at: Date.now() } };
+    });
+  }
+
+  hold(writes: readonly Omit<HeldWrite, 'at' | 'seq'>[]): void {
+    const at = Date.now();
+    this.mutate((all) => {
+      const next = { ...all };
+      for (const w of writes) {
+        const seq = heldCount++;
+        const kept: HeldWrite = { ...w, set: toKept(w.set) as RecordData, at, seq };
+        next[`${at}-${seq}-${Math.random().toString(36).slice(2, 8)}`] = kept;
+      }
+      return next;
+    });
+  }
+
+  holding(uid: string, collection: string, id: string): boolean {
+    return Object.values(this.held()).some(
+      (w) => w.uid === uid && w.collection === collection && w.id === id,
+    );
+  }
+
+  heldIn(uid: string, collection: string): readonly HeldWrite[] {
+    return order(
+      Object.values(this.held()).filter(
+        (w) => w.uid === uid && w.collection === collection && !w.failed,
       ),
     );
   }
 
-  private setHeld(next: Record<string, HeldDoc>): void {
-    this.held.set(next);
-    const kept = Object.fromEntries(
-      Object.entries(next).map(([k, d]) => [
-        k,
-        { ...d, ops: d.ops.map((op) => ({ ...op, set: toKept(op.set) as RecordData })) },
-      ]),
+  /** What HELD_RECORDS_KEY holds now: another tab's writes too. */
+  private kept(): Record<string, HeldWrite> {
+    const all = this.local.get<Record<string, HeldWrite>>(HELD_RECORDS_KEY);
+    if (!all || typeof all !== 'object') return {};
+    return Object.fromEntries(
+      Object.entries(all).filter(
+        ([, w]) =>
+          !!w &&
+          typeof w.uid === 'string' &&
+          typeof w.collection === 'string' &&
+          typeof w.id === 'string' &&
+          isMap(w.set) &&
+          typeof w.at === 'number',
+      ),
     );
-    if (Object.keys(kept).length) this.local.set(HELD_RECORDS_KEY, kept);
+  }
+
+  /**
+   * Changes the held writes as `change` says, on what storage holds now,
+   * so two tabs holding at once keep each other's (merge on write).
+   */
+  private mutate(change: (all: Record<string, HeldWrite>) => Record<string, HeldWrite>): void {
+    const next = change(this.kept());
+    if (Object.keys(next).length) this.local.set(HELD_RECORDS_KEY, next);
     else this.local.remove(HELD_RECORDS_KEY);
+    // Only when something changed: a new object each time would wake the
+    // effect that replays, for ever.
+    if (JSON.stringify(next) !== JSON.stringify(this.held())) this.held.set(next);
   }
 
-  private hold(doc: HeldDoc): void {
-    const k = `${doc.uid}/${doc.collection}/${doc.id}`;
-    const had = this.held()[k];
-    this.setHeld({ ...this.held(), [k]: had ? { ...had, ops: [...had.ops, ...doc.ops] } : doc });
+  /** The store kept in `collection`, if made on this load. */
+  private storeOf(collection: string): RecordStore<unknown> | undefined {
+    return [...this.stores.values()].find((s) => s.collection === collection);
   }
 
-  /** Every write held for `uid`, sealed and sent in order, each document's at once. */
+  /**
+   * Every write held for `uid`, sealed and sent in order: a batch's
+   * together, all or none. A document with a write set aside, or whose
+   * store is not made on this load, keeps all of its writes waiting.
+   */
   private replay(key: DataKey, uid: string): void {
-    const held = this.held();
-    const rest: Record<string, HeldDoc> = {};
-    for (const [k, doc] of Object.entries(held)) {
-      if (doc.uid !== uid) {
-        rest[k] = doc;
+    const all = this.kept();
+    const now = Date.now();
+    const sent: string[] = [];
+    const setAside: Record<string, string> = {};
+    const blocked = new Set<string>();
+    const docOf = (w: HeldWrite) => `${w.collection}/${w.id}`;
+    const mine = order(
+      Object.entries(all).filter(([, w]) => w.uid === uid),
+      ([, w]) => w,
+    );
+    const done = new Set<string>();
+    for (const [k, w] of mine) {
+      if (done.has(k)) continue;
+      const group = w.batch ? mine.filter(([, x]) => x.batch === w.batch) : [[k, w] as const];
+      for (const [gk] of group) done.add(gk);
+      const docs = group.map(([, x]) => docOf(x));
+      const block = () => docs.forEach((d) => blocked.add(d));
+      if (group.some(([, x]) => x.failed) || docs.some((d) => blocked.has(d))) {
+        block();
         continue;
       }
-      const def = [...this.stores.keys()].find(
-        (d) => isCollectionHome(d.home) && d.home.collection === doc.collection,
-      );
-      // Its store not made yet on this load: kept until one is.
-      if (!def) {
-        rest[k] = doc;
+      if (group.some(([, x]) => now - x.at > HELD_RECORDS_MAX_AGE_MS)) {
+        for (const [gk] of group) setAside[gk] = 'held too long to write unseen';
+        block();
         continue;
       }
-      const store = this.stores.get(def)!;
-      for (const op of doc.ops) {
-        const set = fromKept(op.set) as RecordData;
-        store.send(uid, doc.id, { ...op, set }, key).catch((err: unknown) => {
-          console.warn(`${def.name} held write not written`, String(err));
-          this.failed.update((list) => [...list, `${doc.collection}/${doc.id}`]);
-        });
+      const stores = group.map(([, x]) => this.storeOf(x.collection));
+      if (stores.some((s) => !s)) {
+        block();
+        continue;
       }
+      let writes: Write[];
+      try {
+        writes = group.map(([, x], i) =>
+          stores[i]!.toWrite(
+            uid,
+            x.id,
+            { set: fromKept(x.set) as RecordData, remove: x.remove },
+            key,
+          ),
+        );
+      } catch (err) {
+        for (const [gk] of group) setAside[gk] = `not sealed: ${(err as Error).name}`;
+        block();
+        continue;
+      }
+      const write = writes[0] as { path: string; data: Data };
+      const landed = w.batch
+        ? this.db.commit(writes)
+        : this.db.set(write.path, write.data, { merge: true });
+      sent.push(...group.map(([gk]) => gk));
+      landed.catch((err: unknown) => {
+        console.warn(`held record write not written`, String(err));
+        // Back in the kept writes, its text with it, set aside.
+        this.mutate((now) => ({
+          ...now,
+          ...Object.fromEntries(group.map(([gk, x]) => [gk, { ...x, failed: 'refused' }])),
+        }));
+      });
     }
-    // Only when something went: a new object each time would wake the
-    // effect that called this again, for ever.
-    if (Object.keys(rest).length !== Object.keys(held).length) this.setHeld(rest);
+    if (!sent.length && !Object.keys(setAside).length) return;
+    this.mutate((now) => {
+      const next = { ...now };
+      for (const k of sent) delete next[k];
+      for (const [k, why] of Object.entries(setAside))
+        if (next[k]) next[k] = { ...next[k], failed: why };
+      return next;
+    });
   }
+}
+
+/** `list` in the order its writes were held. */
+function order<X>(list: readonly X[], of: (x: X) => HeldWrite = (x) => x as HeldWrite): X[] {
+  return [...list].sort((a, b) => of(a).at - of(b).at || of(a).seq - of(b).seq);
 }

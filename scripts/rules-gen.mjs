@@ -24,39 +24,24 @@ const bundled = await build({
   logLevel: 'warning',
 });
 const source = bundled.outputFiles[0].text;
-const {
-  renderRulesBlock,
-  renderRecordsBlock,
-  spliceGenerated,
-  RECORDS,
-  RECORDS_BEGIN,
-  RECORDS_END,
-  missingChecks,
-} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { rulesFor } = await import(
+  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
+);
 
 // The validators, then the records region (2026-12-05, #392): each
 // registered record's match block, the notes' fence and meta.
-const validators = renderRulesBlock();
-const records = renderRecordsBlock();
-const warnings = [...validators.warnings, ...records.warnings];
+const path = 'firestore.rules';
+const current = readFileSync(path, 'utf8');
+const { rules: next, warnings, missing } = rulesFor(current);
 if (warnings.length > 0) {
   for (const w of warnings) console.error(`error: ${w}`);
   process.exit(1);
 }
-
-const path = 'firestore.rules';
-const current = readFileSync(path, 'utf8');
-const next = spliceGenerated(
-  spliceGenerated(current, validators.block),
-  records.block,
-  RECORDS_BEGIN,
-  RECORDS_END,
-);
-// A record's hand-written checks must be in the rules, or every write
-// to it would be refused for a function that is not there.
-const missing = missingChecks(RECORDS, next);
+// A record's hand-written checks must be in the rules, in scope of the
+// records region, or every write to it would be refused for a function
+// the rules cannot call.
 if (missing.length > 0) {
-  for (const fn of missing) console.error(`error: firestore.rules does not define ${fn}`);
+  for (const fn of missing) console.error(`error: firestore.rules does not define ${fn} in scope`);
   process.exit(1);
 }
 if (check) {

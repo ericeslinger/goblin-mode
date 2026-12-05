@@ -1158,15 +1158,20 @@ describe('the records seam', () => {
       expect(m.source, m.name).not.toMatch(/recordsOf\(|import (?!type)[^;]*from '\.\.\/records'/);
   });
 
-  it('writes a record only as a merge, in one transaction with its activity entry', () => {
+  it('writes records only as merges, in one transaction with one activity entry', () => {
     const seam = readFileSync(new URL('./records.ts', import.meta.url), 'utf8');
     const writes = [...seam.matchAll(/\b(\w+)\.(set|update|create|add|delete)\(/g)].map(
       (m) => m[0],
     );
     expect(writes.filter((w) => w !== 'FieldValue.delete(')).toEqual(['tx.set(', 'tx.set(']);
-    expect(seam).toMatch(/tx\.set\(ref, write, \{ merge: true \}\);\n\s*tx\.set\(\.\.\.activity\(/);
+    // A write or a batch of them (review of #395): each prepared merge,
+    // then one activity entry, in the one transaction.
+    expect(seam).toMatch(
+      /for \(const p of ready\) tx\.set\(p\.ref, p\.write, \{ merge: true \}\);\n\s*tx\.set\(\.\.\.activity\(/,
+    );
+    expect(seam).toMatch(/commit\(tx, ready, how\.tool, how\.summary\)/);
     // Sealed by the codec, and checked whole before it is sent.
-    expect(seam).toMatch(/await codec\.sealRegistered\(def, id, set\)/);
+    expect(seam).toMatch(/await codec\.sealRegistered\(def, id, plain\)/);
     expect(seam).toMatch(/def\.schema\.safeParse\(checked\)/);
   });
 });

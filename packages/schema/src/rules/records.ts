@@ -13,6 +13,7 @@
 // expressions a request may evaluate; the rules tests send it.
 import {
   type CollectionHome,
+  type RecordBound,
   type RecordDef,
   type RecordMapDef,
   fieldOptional,
@@ -38,12 +39,24 @@ function mapChecks(ref: string, field: string, m: RecordMapDef, optional: boolea
   return optional ? `(!('${field}' in ${ref}) || (${all}))` : all;
 }
 
+/** The size check of a bounded string or list `field` of `ref`, unless a hand check bounds it. */
+function boundCheck(ref: string, field: string, b: RecordBound, optional: boolean): string[] {
+  if ('by' in b) return [];
+  const at = `${ref}.${field}`;
+  const parts = [...(b.min ? [`${at}.size() >= ${b.min}`] : []), `${at}.size() <= ${b.max}`];
+  const all = parts.join(' && ');
+  return [optional ? `(!('${field}' in ${ref}) || (${all}))` : all];
+}
+
 /** The function checking a record's own fields: is<Name>Record(id, data). */
 function recordFunction(def: RecordDef, home: CollectionHome): string {
   const lines = [`id.matches('${home.id.pattern}')`, `isValid${def.name}(data)`];
   if (home.id.derive) lines.push(`id == ${home.id.derive.rules}`);
   for (const [field, m] of Object.entries(def.maps)) {
     lines.push(mapChecks('data', field, m, fieldOptional(def, field)));
+  }
+  for (const [field, b] of Object.entries(def.bounds)) {
+    lines.push(...boundCheck('data', field, b, fieldOptional(def, field)));
   }
   for (const check of def.rules.checks) lines.push(`${check}(data)`);
   return [
@@ -136,7 +149,8 @@ function noteFunctions(records: readonly RecordDef[]): string {
   const meta = kinds.length
     ? [
         `// A note's meta (\`Note.meta.<kind>\`): only the registered kinds, each`,
-        `// a map with a whole \`v\` that never decreases; its inside is zod's.`,
+        `// a map with a whole \`v\` up to its version that never decreases;`,
+        `// its maps capped, its lists and strings bounded; its inside is zod's.`,
         `function isNoteMeta(next, prev) {`,
         `  return !('meta' in next) || (next.meta is map`,
         `    && next.meta.keys().hasOnly(${quote(kinds)})`,
@@ -146,8 +160,12 @@ function noteFunctions(records: readonly RecordDef[]): string {
           const maps = Object.entries(d.maps).map(
             ([f, m]) => `\n        && ${mapChecks(e, f, m, fieldOptional(d, f))}`,
           );
+          const bounds = Object.entries(d.bounds).flatMap(([f, b]) =>
+            boundCheck(e, f, b, fieldOptional(d, f)).map((c) => `\n        && ${c}`),
+          );
+          const checks = d.rules.checks.map((c) => `\n        && ${c}(${e})`);
           return [
-            `    && (!('${k}' in next.meta) || (${e} is map && ${e}.v is int${maps.join('')}`,
+            `    && (!('${k}' in next.meta) || (${e} is map && ${e}.v is int && ${e}.v <= ${d.version}${maps.join('')}${bounds.join('')}${checks.join('')}`,
             `      && (!('meta' in prev) || !('${k}' in prev.meta) || ${e}.v >= prev.meta.${k}.v)))`,
           ];
         }),
@@ -201,7 +219,42 @@ export function recordsBlock(
   return { block, problems };
 }
 
-/** The hand-written checks the records call that `rules` does not define. */
+/**
+ * The block each function of `rules` is defined in, as the list of the
+ * blocks around it (their opening offsets), and the list at `at`. Skips
+ * comments and quoted strings, whose braces (`{1,64}`) are not blocks.
+ */
+function scopes(rules: string, at: number): { defined: Map<string, number[][]>; here: number[] } {
+  const defined = new Map<string, number[][]>();
+  const stack: number[] = [];
+  let here: number[] = [];
+  const fn = /function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/y;
+  for (let i = 0; i < rules.length; i++) {
+    if (i === at) here = [...stack];
+    const c = rules[i];
+    if (c === '/' && rules[i + 1] === '/') {
+      const end = rules.indexOf('\n', i);
+      if (at > i && (end === -1 || at < end)) here = [...stack];
+      i = end === -1 ? rules.length : end;
+    } else if (c === "'" || c === '"') {
+      const end = rules.indexOf(c, i + 1);
+      i = end === -1 ? rules.length : end;
+    } else if (c === '{') stack.push(i);
+    else if (c === '}') stack.pop();
+    else if (c === 'f' && !/[A-Za-z0-9_]/.test(rules[i - 1] ?? '')) {
+      fn.lastIndex = i;
+      const m = fn.exec(rules);
+      if (m) defined.set(m[1], [...(defined.get(m[1]) ?? []), [...stack]]);
+    }
+  }
+  return { defined, here };
+}
+
+/**
+ * The hand-written checks the records call that `rules` does not define
+ * where the records region can call them (review of #395): in the block
+ * that holds the region or one around it, not in a sibling `match`.
+ */
 export function missingChecks(records: readonly RecordDef[], rules: string): string[] {
   const named = [
     ...records.flatMap((d) => d.rules.checks),
@@ -209,5 +262,9 @@ export function missingChecks(records: readonly RecordDef[], rules: string): str
       Object.values(d.maps).flatMap((m) => (m.entry?.rules ? [m.entry.rules] : [])),
     ),
   ];
-  return [...new Set(named)].filter((fn) => !new RegExp(`^\\s*function ${fn}\\(`, 'm').test(rules));
+  const at = rules.indexOf(RECORDS_BEGIN);
+  const { defined, here } = scopes(rules, at);
+  const visible = (stack: number[]) =>
+    at === -1 || (stack.length <= here.length && stack.every((b, i) => here[i] === b));
+  return [...new Set(named)].filter((fn) => !(defined.get(fn) ?? []).some(visible));
 }

@@ -7,6 +7,8 @@ import { type DataKey, SealError, isSealed, openText, recordFieldAad, sealText }
 import {
   type RecordData,
   type RecordDef,
+  SEALED_STAND_IN,
+  fieldOptional,
   isCollectionHome,
   mapEntrySchema,
   pathMatches,
@@ -36,6 +38,61 @@ export function recordPathAad(
   if (!pathMatches(def.sealed, path))
     throw new RangeError(`not a sealed ${def.name} path: ${path}`);
   return recordFieldAad(uid, def.home.collection, id, path);
+}
+
+/**
+ * Throws for a record whose text another module seals (`sealedBy`): the
+ * generic codec would seal it unpadded and open it with its padding on.
+ */
+export function refuseOwnSealing(def: RecordDef): void {
+  if (def.sealedBy) {
+    throw new RangeError(`${def.name}'s sealed text is sealed by ${def.sealedBy}, not here`);
+  }
+}
+
+/**
+ * The dotted paths in `data` of keys holding a dot (review of #395): a
+ * sealed path and a merge's field path read a dot as a step down, so a
+ * writer refuses such a key and a reader drops it.
+ */
+export function dottedKeys(data: unknown, at = ''): string[] {
+  if (Array.isArray(data)) return data.flatMap((v) => dottedKeys(v, at));
+  if (!isMap(data)) return [];
+  return Object.entries(data).flatMap(([k, v]) => {
+    const path = at ? `${at}.${k}` : k;
+    return k.includes('.') ? [path] : dottedKeys(v, path);
+  });
+}
+
+/**
+ * `data` with every empty map taken out, at any depth (review of #395):
+ * a merge that names a map empty replaces the stored one, so a write
+ * never names one, and a merge never wipes entries another device wrote.
+ * A top-level field in `keep` stays even when empty: a new record's
+ * required map, which the rules want there.
+ */
+export function withoutEmptyMaps(data: RecordData, keep: readonly string[] = []): RecordData {
+  const prune = (v: unknown): unknown => {
+    if (!isMap(v)) return v;
+    const out: RecordData = {};
+    for (const [k, x] of Object.entries(v)) {
+      const p = prune(x);
+      if (!(isMap(p) && Object.keys(p).length === 0)) out[k] = p;
+    }
+    return out;
+  };
+  const out: RecordData = {};
+  for (const [k, v] of Object.entries(data)) {
+    const p = prune(v);
+    if (isMap(p) && Object.keys(p).length === 0 && !keep.includes(k)) continue;
+    out[k] = p;
+  }
+  return out;
+}
+
+/** The required map fields of `def`: kept empty in a new record's first write. */
+export function requiredMaps(def: RecordDef): string[] {
+  return Object.keys(def.maps).filter((f) => !fieldOptional(def, f));
 }
 
 /** Every concrete sealed path in `data`, with the pattern it is. */
@@ -81,8 +138,8 @@ function withoutPath(data: RecordData, path: string): RecordData {
 /**
  * `partial`, a write to record `id`, with every string at a sealed path
  * sealed (a list's elements one by one); anything else there (a delete
- * sentinel, a value already sealed and carried as it was) is left. Text
- * that reads as sealed is refused by `sealText`, never sealed twice.
+ * sentinel) is left. Text that reads as sealed is refused by `sealText`,
+ * never sealed twice nor stored as if it were sealed.
  */
 export function sealRecord(
   def: RecordDef,
@@ -91,6 +148,7 @@ export function sealRecord(
   id: string,
   partial: RecordData,
 ): RecordData {
+  refuseOwnSealing(def);
   let out = partial;
   for (const { path, pattern, value } of sealedPathsIn(def, partial)) {
     const aad = recordPathAad(def, uid, id, path);
@@ -120,7 +178,8 @@ export function plainSealedPaths(def: RecordDef, data: RecordData): string[] {
  * does not open (no key, another key, moved, tampered with) is taken
  * out and its path named in `locked`; a plain value at a sealed path is
  * read as it is and named in `plain` (the census counts it; a writer
- * seals it next time it writes that path).
+ * seals it next time it writes that path). A path that no sealed path
+ * matches once split (a map key holding a dot) does not open either.
  */
 export function openRecord(
   def: RecordDef,
@@ -129,6 +188,7 @@ export function openRecord(
   id: string,
   raw: RecordData,
 ): { data: RecordData; locked: string[]; plain: string[] } {
+  refuseOwnSealing(def);
   let data = raw;
   const locked: string[] = [];
   const plain: string[] = [];
@@ -142,7 +202,7 @@ export function openRecord(
       try {
         return { ok: true, v: openText(key, recordPathAad(def, uid, id, path), v) };
       } catch (err) {
-        if (err instanceof SealError) return { ok: false, v };
+        if (err instanceof SealError || err instanceof RangeError) return { ok: false, v };
         throw err;
       }
     };
@@ -178,8 +238,9 @@ export function recordVersion(data: RecordData): number | undefined {
 }
 
 /**
- * `data` brought up to `def.version` through its upgrade steps, in
- * memory. A document of a newer version than this build knows is given
+ * `data`, a record opened (its sealed text as text), brought up to
+ * `def.version` through its upgrade steps, in memory, `v` stamped after
+ * each. A document of a newer version than this build knows is given
  * back as it is, `newer`: an older build reads what it knows of it and
  * writes only the fields it changes, so it drops nothing.
  */
@@ -194,9 +255,35 @@ export function upgradeRecord(
   for (let v = from; v < def.version; v++) {
     const step = def.upgrade[v];
     if (!step) throw new RangeError(`${def.name} has no upgrade from version ${v}`);
-    out = step(out);
+    out = { ...step(out), v: v + 1 };
   }
   return { data: out, from, newer: false };
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * What a writer adds to its merge to bring record `opened` (as stored,
+ * opened, nothing left locked) to `def.version`: each top-level field an
+ * upgrade step adds or changes, in its opened form, and `v`. Empty for a
+ * record at this version or a newer one, and for one declared before
+ * versions.
+ */
+export function forwardOf(def: RecordDef, opened: RecordData): RecordData {
+  const from = recordVersion(opened);
+  if (def.version === 0 || from === undefined || from >= def.version) return {};
+  const { data } = upgradeRecord(def, opened);
+  return Object.fromEntries(Object.entries(data).filter(([k, v]) => !same(opened[k], v)));
+}
+
+/** The value at dotted `path`; undefined when a step is missing. */
+function valueAt(data: unknown, path: string): unknown {
+  let at = data;
+  for (const p of path.split('.')) {
+    if (!isMap(at)) return undefined;
+    at = at[p];
+  }
+  return at;
 }
 
 /** A record as read: its value, or why there is none, and what was left out. */
@@ -216,53 +303,94 @@ export interface RecordRead<T> {
   storedVersion?: number;
   /** Written by a newer build: read leniently, its unknown fields kept by merges. */
   newer: boolean;
+  /** The app's: writes held on this device for the key lie over the value. */
+  held?: boolean;
 }
 
 /**
  * Record `id`, stored as `raw`, as a reader takes it (DESIGN.md,
- * Records and note meta, App access): upgraded, parsed leniently, then
- * opened. The schema describes the stored form (a sealed path holds a
- * sealed string, and its bounds are the sealed value's, as a habit
- * answer's are), so it is read before anything is opened. An entry of a
- * declared map that does not parse (or a key outside its fixed list) is
- * dropped and named in `dropped`, not the document; a field the schema
- * does not know (a newer build's) is left out of the value, which a
- * reader never writes back whole. A sealed value that does not open is
- * left out too, and named in `locked`.
+ * Records and note meta, Reading): opened, upgraded, then parsed
+ * leniently in its stored form. Upgrade steps run on the opened record,
+ * so a step can read and write text (review of #395); the schema
+ * describes the stored form (a sealed path holds a sealed string, and
+ * its bounds are the sealed value's, as a habit answer's are), so it is
+ * checked against the stored values, with a sealed stand-in for text a
+ * step made. An entry of a declared map that does not parse, a key
+ * outside its fixed list or a key holding a dot is dropped and named in
+ * `dropped`, not the document; a field the schema does not know (a
+ * newer build's) is left out of the value, which a reader never writes
+ * back whole. A sealed value that does not open is left out too, and
+ * named in `locked`.
  */
 export function readRecord<T>(
   def: RecordDef<z.ZodObject>,
-  raw: RecordData,
+  stored: RecordData,
   opts: { key: DataKey | undefined; uid: string; id: string },
 ): RecordRead<T> {
-  const base = { id: opts.id, dropped: [] as string[], locked: [] as string[] };
-  let up: ReturnType<typeof upgradeRecord>;
-  try {
-    up = upgradeRecord(def, raw);
-  } catch (err) {
-    return { ...base, plain: [], newer: false, problem: (err as Error).message };
+  // A map key holding a dot names no path: dropped before anything reads it.
+  const dropped: string[] = [];
+  const base = { id: opts.id, dropped, locked: [] as string[], plain: [] as string[] };
+  let raw = stored;
+  for (const field of Object.keys(def.maps)) {
+    const map = raw[field];
+    if (!isMap(map) || !Object.keys(map).some((k) => k.includes('.'))) continue;
+    for (const k of Object.keys(map)) if (k.includes('.')) dropped.push(`${field}.${k}`);
+    raw = {
+      ...raw,
+      [field]: Object.fromEntries(Object.entries(map).filter(([k]) => !k.includes('.'))),
+    };
   }
-  const out = { ...base, plain: [] as string[], storedVersion: up.from, newer: up.newer };
-  if (up.from === undefined) return { ...out, problem: 'v is not a version' };
+  const from = recordVersion(raw);
+  if (from === undefined) return { ...base, newer: false, problem: 'v is not a version' };
+  const newer = from > def.version;
+  const out = { ...base, storedVersion: from, newer };
+  const opened = openRecord(def, opts.key, opts.uid, opts.id, raw);
   // A newer version's `v` is not this build's: read the rest under it.
-  let data = up.newer ? { ...up.data, v: def.version } : up.data;
+  let data: RecordData;
+  try {
+    data = newer ? { ...opened.data, v: def.version } : upgradeRecord(def, opened.data).data;
+  } catch (err) {
+    return { ...out, problem: (err as Error).message };
+  }
+  // The stored form: a value as stored where the step left it, a stand-in
+  // where a step made text, and what did not open back as it was.
+  let form = data;
+  for (const { path, value } of sealedPathsIn(def, data)) {
+    const stored = valueAt(raw, path);
+    if (stored !== undefined && same(valueAt(opened.data, path), value)) {
+      form = withPath(form, path, stored);
+    } else {
+      const stand = (v: unknown) => (typeof v === 'string' ? SEALED_STAND_IN : v);
+      form = withPath(form, path, Array.isArray(value) ? value.map(stand) : stand(value));
+    }
+  }
+  for (const path of opened.locked) {
+    const was = valueAt(raw, path);
+    if (was !== undefined && valueAt(data, path) === undefined) form = withPath(form, path, was);
+  }
   for (const [field, m] of Object.entries(def.maps)) {
-    const map = data[field];
+    const map = form[field];
     if (!isMap(map)) continue;
     const entry = mapEntrySchema(def, field);
     const kept: RecordData = {};
     for (const [k, v] of Object.entries(map)) {
       const keyOk = !m.keys || m.keys.includes(k);
       if (keyOk && (!entry || entry.safeParse(v).success)) kept[k] = v;
-      else out.dropped.push(`${field}.${k}`);
+      else dropped.push(`${field}.${k}`);
     }
-    data = { ...data, [field]: kept };
+    form = { ...form, [field]: kept };
   }
-  const parsed = def.schema.safeParse(data);
+  const parsed = def.schema.safeParse(form);
   if (!parsed.success) {
     const fields = [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? '(record)')))];
-    return { ...out, problem: `does not parse at ${fields.join(', ')}` };
+    const problem = `does not parse at ${fields.join(', ')}`;
+    return { ...out, locked: opened.locked, plain: opened.plain, problem };
   }
-  const opened = openRecord(def, opts.key, opts.uid, opts.id, parsed.data as RecordData);
-  return { ...out, locked: opened.locked, plain: opened.plain, value: opened.data as T };
+  // The value: as parsed, with the opened text in place of the stored.
+  let value = parsed.data as RecordData;
+  for (const { path } of sealedPathsIn(def, value)) {
+    const text = valueAt(data, path);
+    value = text === undefined ? withoutPath(value, path) : withPath(value, path, text);
+  }
+  return { ...out, dropped, locked: opened.locked, plain: opened.plain, value: value as T };
 }
