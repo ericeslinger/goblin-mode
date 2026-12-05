@@ -106,8 +106,7 @@ export class GroceryService {
     const dinners = plan
       ? planSlots(plan.body, start)
           .filter((s) => !s.made)
-          .map((s) => this.dinner(s, mealLabel(s.day, s.meal)))
-          .filter((d): d is PlannedDinner => !!d)
+          .flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal)))
       : [];
     return { start, items: listSources(note.body, dinners) };
   }
@@ -136,7 +135,9 @@ export class GroceryService {
    * One slot of the plan starting `start` changed from `before` to
    * `after` (#130). Returns how many lines went on and off the list, or
    * undefined if there is no list. Only the lines Kitchen recorded this
-   * slot's dinner writing come off (`wrote`, #207), so Eric's own stay.
+   * slot's dishes writing come off (`wrote`, #207), so Eric's own stay,
+   * and only a dish gone or changed takes its lines off (#389): one
+   * left as it was is left alone.
    *
    * The first dinner planned into a week newer than the list's (#207)
    * starts that week's list, from the Shopping list template with the
@@ -157,9 +158,9 @@ export class GroceryService {
   ): { added: number; removed: number } | undefined {
     const current = this.notes.find(this.listId() ?? '');
     if (!current) return undefined;
-    const from = this.dinner(before, label, start);
-    const to = this.dinner(after, label, start);
-    if (!from && !to) return { added: 0, removed: 0 };
+    const from = this.dishes(before, label, start);
+    const to = this.dishes(after, label, start);
+    if (!from.length && !to.length) return { added: 0, removed: 0 };
     if (!feedsList(current.periodStart, start)) return { added: 0, removed: 0 };
     let list: { id: string; body: string; start?: string } = {
       id: current.id,
@@ -167,10 +168,10 @@ export class GroceryService {
       start: current.periodStart,
     };
     let make: string | undefined;
-    if (to && !current.periodStart) {
+    if (to.length && !current.periodStart) {
       this.notes.setWeek(current.id, start);
       list.start = start;
-    } else if (to && listIsOlder(current.periodStart, start)) {
+    } else if (to.length && listIsOlder(current.periodStart, start)) {
       const week = this.weekList(current, start);
       if (week) {
         list = { id: week.id, body: week.body, start };
@@ -179,9 +180,7 @@ export class GroceryService {
     }
     const config = this.modules.kitchenConfig();
     const sections = listSections(list.body);
-    const rest = others
-      .map((s) => this.dinner(s, mealLabel(s.day, s.meal), start))
-      .filter((d): d is PlannedDinner => !!d);
+    const rest = others.flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal), start));
     const remembered = { ...config.sections, ...sections };
     // What is on hand is not shopped for (#131).
     const have = onHand(this.notes.find(PANTRY_ID)?.body ?? '');
@@ -241,13 +240,17 @@ export class GroceryService {
     return this.editPantry((body) => addBought(body, ticked)) ?? [];
   }
 
-  /** A dinner ticked made (#131): what its recipe used comes off, except `always`. */
+  /**
+   * A dinner ticked made (#131): what its recipes used comes off, every
+   * dish's (#389), except `always`.
+   */
   made(slot: Slot): string[] {
-    const dinner = this.dinner(slot, slot.day);
-    if (!dinner) return [];
+    const dishes = this.dishes(slot, slot.day);
+    if (!dishes.length) return [];
+    const keys = new Set(dishes.flatMap((d) => [...recipeKeys(d.recipeBody)]));
     return (
       this.editPantry((body) => {
-        const next = useUp(body, recipeKeys(dinner.recipeBody));
+        const next = useUp(body, keys);
         return { body: next.body, added: next.used };
       }) ?? []
     );
@@ -265,18 +268,27 @@ export class GroceryService {
     return next.added;
   }
 
-  /** A slot's dinner; given its plan's first day, with its key in `wrote` (#207). */
-  private dinner(slot: Slot | undefined, label: string, start?: string): PlannedDinner | undefined {
-    if (!slot?.recipe) return undefined;
-    const id = this.notes.names().get(normalizeName(slot.recipe));
-    const recipe = id === undefined ? undefined : this.notes.find(id);
-    if (recipe?.kind !== 'recipe') return undefined;
-    return {
-      recipe: slot.recipe,
-      recipeBody: recipe.body,
-      day: label,
-      ratio: slot.ratio,
-      ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
-    };
+  /**
+   * A slot's dishes (#389), each recipe that exists with its own ratio;
+   * given its plan's first day, with its slot's key in `wrote` (#207).
+   */
+  private dishes(slot: Slot | undefined, label: string, start?: string): PlannedDinner[] {
+    if (!slot) return [];
+    return slot.dishes.flatMap((dish, i) => {
+      const id = this.notes.names().get(normalizeName(dish.recipe));
+      const recipe = id === undefined ? undefined : this.notes.find(id);
+      if (recipe?.kind !== 'recipe') return [];
+      return [
+        {
+          recipe: dish.recipe,
+          recipeBody: recipe.body,
+          day: label,
+          ratio: dish.ratio,
+          ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
+          // The dish the line starts with: what the slot recorded before #389 is its.
+          ...(i === 0 && slot.recipe ? { first: true } : {}),
+        },
+      ];
+    });
   }
 }

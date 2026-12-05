@@ -25,7 +25,7 @@ function setup(notes: NoteRecord[]) {
 }
 
 const W = '2026-10-19';
-const MON = '2026-10-19/Mon/dinner';
+const MON = '2026-10-19/Mon/dinner#shakshuka';
 const slot = (text: string) => planSlots(`- [ ] Mon dinner: ${text}`, '2026-10-19')[0];
 
 describe('GroceryService (#130)', () => {
@@ -171,7 +171,7 @@ describe('GroceryService (#130)', () => {
     // Kitchen names the new list, and forgets what older weeks wrote.
     expect(modules.config()).toMatchObject({
       groceryList: id,
-      wrote: { '2026-10-26/Mon/dinner': ['- [ ] 2 onions', '- [ ] limes'] },
+      wrote: { '2026-10-26/Mon/dinner#shakshuka': ['- [ ] 2 onions', '- [ ] limes'] },
     });
   });
 
@@ -194,6 +194,87 @@ describe('GroceryService (#130)', () => {
     expect(notes.setWeek).not.toHaveBeenCalled();
     expect(modules.configureKitchen).not.toHaveBeenCalled();
     expect(modules.config().wrote).toEqual(wrote);
+  });
+
+  it('reads every dish of a slot: on the list, used up, and on the list’s back (#389)', () => {
+    const pantry: NoteRecord = {
+      ...noteRecord('pantry', '## Pantry\n\n- cornmeal\n- onions\n- rice\n'),
+      kind: 'pantry',
+      title: 'On hand',
+    };
+    const cornbread: NoteRecord = {
+      ...noteRecord('r2', '## Ingredients\n\n- 1 cup cornmeal\n- 2 eggs\n'),
+      kind: 'recipe',
+      title: 'Cornbread',
+    };
+    const biscuits: NoteRecord = {
+      ...noteRecord('r3', '## Ingredients\n\n- 2 cups flour\n'),
+      kind: 'recipe',
+      title: 'Biscuits',
+    };
+    const dated: NoteRecord = { ...list, periodStart: W };
+    const { grocery, notes, modules } = setup([dated, template, recipe, cornbread, biscuits]);
+    // Both dishes on: the onions and the eggs; Eric's limes were there.
+    expect(grocery.replan(W, slot(''), slot('[[Shakshuka]] + [[Cornbread]]'), 'Mon')).toEqual({
+      added: 3,
+      removed: 0,
+    });
+    const both = notes.save.mock.calls.at(-1)![1];
+    expect(both).toContain('- [ ] 2 onions\n- [ ] 1 cup cornmeal\n- [ ] 2 eggs');
+    expect(modules.config().wrote).toEqual({
+      [MON]: ['- [ ] 2 onions'],
+      '2026-10-19/Mon/dinner#cornbread': ['- [ ] 1 cup cornmeal', '- [ ] 2 eggs'],
+    });
+    // Its side changed: only the side's lines change.
+    notes.notes.set([{ ...dated, body: both }, template, recipe, cornbread, biscuits]);
+    expect(
+      grocery.replan(
+        W,
+        slot('[[Shakshuka]] + [[Cornbread]]'),
+        slot('[[Shakshuka]] + [[Biscuits]]'),
+        'Mon',
+      ),
+    ).toEqual({ added: 1, removed: 2 });
+    const swapped = notes.save.mock.calls.at(-1)![1];
+    expect(swapped).toContain('- [ ] 2 onions');
+    expect(swapped).toContain('- [ ] 2 cups flour');
+    expect(swapped).not.toContain('cornmeal');
+    // The list's back names each dish that wants an item.
+    const plan: NoteRecord = {
+      ...noteRecord('meals-2026-10-19', '- [ ] Mon dinner: [[Shakshuka]] + [[Biscuits]]\n'),
+      kind: 'mealplan',
+      periodStart: W,
+    };
+    notes.notes.set([{ ...dated, body: swapped }, template, recipe, biscuits, plan, pantry]);
+    expect(grocery.sources({ ...dated, body: swapped }).items).toEqual([
+      { item: 'limes', dinners: ['Shakshuka (Mon)'] },
+      { item: '2 onions', dinners: ['Shakshuka (Mon)'] },
+      { item: '2 cups flour', dinners: ['Biscuits (Mon)'] },
+    ]);
+    // Made: what both used comes off what is on hand.
+    notes.notes.set([dated, template, recipe, cornbread, pantry]);
+    expect(grocery.made(slot('[[Shakshuka]] + [[Cornbread]] (half)'))).toEqual([
+      'cornmeal',
+      'onions',
+    ]);
+    expect(notes.save.mock.calls.at(-1)![1]).toBe('## Pantry\n\n- rice\n');
+  });
+
+  it('takes a slot’s record from before #389 as its first dish’s', () => {
+    const body =
+      'Shopping list\n\n## Produce\n\n- [ ] limes\n\n## From recipes\n\n- [ ] 2 onions\n';
+    const { grocery, notes, modules } = setup([
+      { ...list, body, periodStart: W },
+      template,
+      recipe,
+    ]);
+    modules.configureKitchen({ wrote: { '2026-10-19/Mon/dinner': ['- [ ] 2 onions'] } });
+    expect(grocery.replan(W, slot('[[Shakshuka]]'), slot('out'), 'Mon')).toEqual({
+      added: 0,
+      removed: 1,
+    });
+    expect(notes.save.mock.calls.at(-1)![1]).not.toContain('onions');
+    expect(modules.config().wrote).toEqual({});
   });
 
   it('leaves things be with no list, and says which dinners want an item', () => {

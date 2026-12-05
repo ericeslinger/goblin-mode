@@ -3,6 +3,7 @@ import {
   FROM_RECIPES,
   addDinner,
   dinnerLines,
+  dishKey,
   feedsList,
   itemKey,
   listIsOlder,
@@ -129,19 +130,22 @@ describe('the grocery list (#130)', () => {
 
 describe('replanGrocery (#130)', () => {
   const SLOT = '2026-10-19/Mon/dinner';
-  const mon = { recipe: 'Shakshuka', recipeBody: RECIPE, day: 'Mon', slot: SLOT };
+  const MON = `${SLOT}#shakshuka`;
+  const mon = { recipe: 'Shakshuka', recipeBody: RECIPE, day: 'Mon', slot: SLOT, first: true };
 
   it('swaps one dinner’s lines for another’s, and leaves a same dinner alone', () => {
     const dal = '## Ingredients\n\n- 1 cup lentils\n';
-    const first = replanGrocery(LIST, undefined, mon);
+    const first = replanGrocery(LIST, [], [mon]);
     expect(first.added).toBe(3);
+    // By dish since #389.
+    expect(dishKey(SLOT, 'Shakshuka')).toBe(MON);
     expect(first.wrote).toEqual({
-      [SLOT]: ['- [ ] 2 onions, sliced', '- [ ] 2-3 cloves garlic', '- [ ] 400 g tomatoes'],
+      [MON]: ['- [ ] 2 onions, sliced', '- [ ] 2-3 cloves garlic', '- [ ] 400 g tomatoes'],
     });
     const same = replanGrocery(
       first.body,
-      mon,
-      { ...mon, recipe: 'shakshuka' },
+      [mon],
+      [{ ...mon, recipe: 'shakshuka' }],
       {},
       new Set(),
       [],
@@ -149,26 +153,18 @@ describe('replanGrocery (#130)', () => {
     );
     expect(same.body).toBe(first.body);
     expect(same.wrote).toEqual(first.wrote);
-    const dalMon = { recipe: 'Dal', recipeBody: dal, day: 'Mon', slot: SLOT };
-    const swapped = replanGrocery(first.body, mon, dalMon, {}, new Set(), [], first.wrote);
+    const dalMon = { recipe: 'Dal', recipeBody: dal, day: 'Mon', slot: SLOT, first: true };
+    const swapped = replanGrocery(first.body, [mon], [dalMon], {}, new Set(), [], first.wrote);
     // Shakshuka's three lines; Eric's salt stays (#207).
     expect(swapped).toMatchObject({
       added: 1,
       removed: 3,
-      wrote: { [SLOT]: ['- [ ] 1 cup lentils'] },
+      wrote: { [`${SLOT}#dal`]: ['- [ ] 1 cup lentils'] },
     });
     expect(swapped.body).toContain('- [ ] 1 cup lentils');
     expect(swapped.body).toContain('- [ ] salt');
     expect(swapped.body).not.toContain('onions');
-    const cleared = replanGrocery(
-      swapped.body,
-      dalMon,
-      undefined,
-      {},
-      new Set(),
-      [],
-      swapped.wrote,
-    );
+    const cleared = replanGrocery(swapped.body, [dalMon], [], {}, new Set(), [], swapped.wrote);
     expect(cleared).toMatchObject({ removed: 1, wrote: {} });
   });
 
@@ -181,50 +177,177 @@ describe('replanGrocery (#130)', () => {
     };
     const own = '## Produce\n\n- [ ] limes\n';
     // Eric's limes were there first: the dinner wrote nothing, takes nothing.
-    const skipped = replanGrocery(own, undefined, limes);
+    const skipped = replanGrocery(own, [], [limes]);
     expect(skipped).toMatchObject({ added: 0, wrote: {} });
-    expect(replanGrocery(own, limes, undefined, {}, new Set(), [], skipped.wrote).body).toBe(own);
+    expect(replanGrocery(own, [limes], [], {}, new Set(), [], skipped.wrote).body).toBe(own);
     // The dinner's own limes, the very same words, go when it does.
-    const put = replanGrocery('## Produce\n', undefined, limes);
+    const put = replanGrocery('## Produce\n', [], [limes]);
     expect(put.body).toContain('- [ ] limes');
-    const gone = replanGrocery(put.body, limes, undefined, {}, new Set(), [], put.wrote);
+    const gone = replanGrocery(put.body, [limes], [], {}, new Set(), [], put.wrote);
     expect(gone).toMatchObject({ removed: 1, wrote: {} });
     expect(gone.body).not.toContain('limes');
     // A slot with nothing recorded (planned before the record) takes nothing.
-    expect(replanGrocery(put.body, limes, undefined).body).toBe(put.body);
+    expect(replanGrocery(put.body, [limes], []).body).toBe(put.body);
   });
 
   it('puts back an item another dinner still needs when one comes off (review on #139)', () => {
     const TUE = '2026-10-19/Tue/dinner';
     const tue = { ...mon, day: 'Tue', slot: TUE };
-    const once = replanGrocery(LIST, undefined, mon);
+    const once = replanGrocery(LIST, [], [mon]);
     // Tuesday's onions were already listed, for Monday: Tuesday wrote nothing.
-    const both = replanGrocery(once.body, undefined, tue, {}, new Set(), [], once.wrote);
+    const both = replanGrocery(once.body, [], [tue], {}, new Set(), [], once.wrote);
     expect(both.body).toBe(once.body);
-    expect(both.wrote[TUE]).toBeUndefined();
-    const cleared = replanGrocery(both.body, mon, undefined, {}, new Set(), [tue], both.wrote);
+    expect(both.wrote[`${TUE}#shakshuka`]).toBeUndefined();
+    const cleared = replanGrocery(both.body, [mon], [], {}, new Set(), [tue], both.wrote);
     expect(cleared.body.match(/2 onions, sliced/g)).toHaveLength(1);
     expect(cleared.body).toContain('- [ ] 400 g tomatoes');
-    // Now Tuesday's own lines, recorded under its slot.
+    // Now Tuesday's own lines, recorded under its dish.
     expect(cleared.wrote).toEqual({
-      [TUE]: expect.arrayContaining(['- [ ] 2 onions, sliced', '- [ ] 400 g tomatoes']),
+      [`${TUE}#shakshuka`]: expect.arrayContaining([
+        '- [ ] 2 onions, sliced',
+        '- [ ] 400 g tomatoes',
+      ]),
     });
     // Something Eric took off himself is not brought back.
     const deleted = both.body.replace('- [ ] 400 g tomatoes\n', '');
-    expect(
-      replanGrocery(deleted, mon, undefined, {}, new Set(), [tue], both.wrote).body,
-    ).not.toContain('400 g tomatoes');
+    expect(replanGrocery(deleted, [mon], [], {}, new Set(), [tue], both.wrote).body).not.toContain(
+      '400 g tomatoes',
+    );
   });
 
   it('keeps the record to the list’s week and newer', () => {
     const wrote = {
       '2026-10-12/Mon/dinner': ['- [ ] rice'],
+      '2026-10-12/Tue/dinner#dal': ['- [ ] lentils'],
       '2026-10-19/Mon/dinner': ['- [ ] limes'],
+      '2026-10-19/Wed/dinner#dal': ['- [ ] lentils'],
       '2026-10-19/Tue/dinner': [],
     };
-    expect(pruneWrote(wrote, '2026-10-19')).toEqual({ '2026-10-19/Mon/dinner': ['- [ ] limes'] });
-    expect(Object.keys(pruneWrote(wrote, undefined))).toHaveLength(2);
+    expect(pruneWrote(wrote, '2026-10-19')).toEqual({
+      '2026-10-19/Mon/dinner': ['- [ ] limes'],
+      '2026-10-19/Wed/dinner#dal': ['- [ ] lentils'],
+    });
+    expect(Object.keys(pruneWrote(wrote, undefined))).toHaveLength(4);
     expect(slotKey('2026-10-19', 'Mon', 'dinner')).toBe('2026-10-19/Mon/dinner');
+  });
+});
+
+describe('replanGrocery over a slot’s dishes (#389, 2026-12-05)', () => {
+  const SUN = '2026-10-19/Sun/dinner';
+  const CHILI = '## Ingredients\n\n- 1 lb beef\n- 2 onions\n- limes\n';
+  /** Eric's own limes, which the chili needs too: never the chili's. */
+  const LIMES = '## Produce\n\n- [ ] limes\n';
+  const CORNBREAD = '## Ingredients\n\n- 1 cup cornmeal\n- 2 eggs\n- 2 onions\n';
+  const BISCUITS = '## Ingredients\n\n- 2 cups flour\n- 2 eggs\n';
+  const chili = { recipe: 'Chili', recipeBody: CHILI, day: 'Sun', slot: SUN, first: true };
+  const cornbread = { recipe: 'Cornbread', recipeBody: CORNBREAD, day: 'Sun', slot: SUN };
+  const biscuits = { recipe: 'Biscuits', recipeBody: BISCUITS, day: 'Sun', slot: SUN };
+  const replan = (
+    body: string,
+    before: (typeof chili | typeof cornbread)[],
+    after: (typeof chili | typeof cornbread)[],
+    wrote: Record<string, string[]>,
+    others: (typeof chili | typeof cornbread)[] = [],
+  ) => replanGrocery(body, before, after, {}, new Set(), others, wrote);
+
+  it('puts both dishes on, an item both need once, each recorded under its dish', () => {
+    const both = replan(LIMES, [], [chili, cornbread], {});
+    expect(both.added).toBe(4);
+    expect(both.body.match(/2 onions/g)).toHaveLength(1);
+    expect(both.wrote).toEqual({
+      [`${SUN}#chili`]: ['- [ ] 1 lb beef', '- [ ] 2 onions'],
+      [`${SUN}#cornbread`]: ['- [ ] 1 cup cornmeal', '- [ ] 2 eggs'],
+    });
+    // The list's back names both, for the item both need.
+    expect(listSources(both.body, [chili, cornbread])).toContainEqual({
+      item: '2 onions',
+      dinners: ['Chili (Sun)', 'Cornbread (Sun)'],
+    });
+  });
+
+  it('adding a side leaves the main’s lines, ticked ones included, and puts on only the side’s', () => {
+    const one = replan(LIMES, [], [chili], {});
+    const ticked = one.body.replace('- [ ] 1 lb beef', '- [x] 1 lb beef');
+    const added = replan(ticked, [chili], [chili, cornbread], one.wrote);
+    expect(added).toMatchObject({ added: 2, removed: 0 });
+    expect(added.body).toContain('- [x] 1 lb beef');
+    expect(added.body).not.toContain('- [ ] 1 lb beef');
+    expect(added.body).toContain('- [ ] 1 cup cornmeal');
+    expect(added.wrote[`${SUN}#chili`]).toEqual(one.wrote[`${SUN}#chili`]);
+  });
+
+  it('changing the side takes off only its lines, and an item the main needs stays', () => {
+    const both = replan(LIMES, [], [chili, cornbread], {});
+    const swapped = replan(both.body, [chili, cornbread], [chili, biscuits], both.wrote);
+    // The cornmeal comes off; the eggs (the biscuits' too) go back as theirs.
+    expect(swapped.body).not.toContain('cornmeal');
+    expect(swapped.body.match(/- \[ \] 2 eggs/g)).toHaveLength(1);
+    expect(swapped.body).toContain('- [ ] 2 cups flour');
+    expect(swapped.body).toContain('- [ ] 1 lb beef');
+    expect(swapped.wrote).toEqual({
+      [`${SUN}#chili`]: ['- [ ] 1 lb beef', '- [ ] 2 onions'],
+      [`${SUN}#biscuits`]: ['- [ ] 2 cups flour', '- [ ] 2 eggs'],
+    });
+    // Removing the side alone takes off only its lines.
+    const main = replan(swapped.body, [chili, biscuits], [chili], swapped.wrote);
+    expect(main).toMatchObject({ added: 0, removed: 2 });
+    expect(main.body).toContain('- [ ] 1 lb beef');
+    expect(main.wrote).toEqual({ [`${SUN}#chili`]: ['- [ ] 1 lb beef', '- [ ] 2 onions'] });
+  });
+
+  it('puts back an item a dish left in the slot needs when the main comes off', () => {
+    const both = replan(LIMES, [], [chili, cornbread], {});
+    // The onions were the chili's; the cornbread needs them too.
+    const gone = replan(both.body, [chili, cornbread], [{ ...cornbread, first: true }], both.wrote);
+    expect(gone.body).not.toContain('beef');
+    expect(gone.body.match(/- \[ \] 2 onions/g)).toHaveLength(1);
+    expect(gone.wrote).toEqual({
+      [`${SUN}#cornbread`]: ['- [ ] 1 cup cornmeal', '- [ ] 2 eggs', '- [ ] 2 onions'],
+    });
+  });
+
+  it('changing one dish’s ratio replaces only its lines', () => {
+    const both = replan(LIMES, [], [chili, cornbread], {});
+    const half = { ...cornbread, ratio: 0.5 };
+    const next = replan(both.body, [chili, cornbread], [chili, half], both.wrote);
+    expect(next.body).toContain('- [ ] 0.5 cup cornmeal');
+    expect(next.body).toContain('- [ ] 1 eggs');
+    expect(next.body).not.toContain('- [ ] 1 cup cornmeal');
+    expect(next.body).toContain('- [ ] 1 lb beef');
+  });
+
+  it('takes a slot’s record from before #389 as its first dish’s', () => {
+    // A list planned before: the chili recorded under the slot's own key.
+    const before = replan(LIMES, [], [chili], {});
+    const legacy = { [SUN]: before.wrote[`${SUN}#chili`] };
+    // Adding a side keeps the chili's lines, now under its own key.
+    const added = replan(before.body, [chili], [chili, cornbread], legacy);
+    expect(added.body.match(/1 lb beef/g)).toHaveLength(1);
+    expect(added.wrote).toEqual({
+      [`${SUN}#chili`]: ['- [ ] 1 lb beef', '- [ ] 2 onions'],
+      [`${SUN}#cornbread`]: ['- [ ] 1 cup cornmeal', '- [ ] 2 eggs'],
+    });
+    // Replacing the chili takes its lines off, by the old record too.
+    const swapped = replan(before.body, [chili], [{ ...biscuits, first: true }], legacy);
+    expect(swapped.body).not.toContain('beef');
+    expect(swapped.wrote).toEqual({ [`${SUN}#biscuits`]: ['- [ ] 2 cups flour', '- [ ] 2 eggs'] });
+    // A dish that is not the first takes nothing of the old record.
+    const side = replan(before.body, [chili, cornbread], [chili], legacy);
+    expect(side).toMatchObject({ removed: 0 });
+    expect(side.body).toContain('- [ ] 1 lb beef');
+  });
+
+  it('keeps the same recipe in two slots apart', () => {
+    const MON = '2026-10-19/Mon/dinner';
+    const monChili = { ...chili, day: 'Mon', slot: MON };
+    const sun = replan(LIMES, [], [chili, cornbread], {});
+    // Monday's chili finds its lines listed: it writes none.
+    const mon = replan(sun.body, [], [monChili], sun.wrote);
+    expect(mon.added).toBe(0);
+    // Sunday's chili goes; Monday's still wants beef and onions.
+    const off = replan(mon.body, [chili, cornbread], [cornbread], mon.wrote, [monChili]);
+    expect(off.body).toContain('- [ ] 1 lb beef');
+    expect(off.wrote[`${MON}#chili`]).toEqual(['- [ ] 1 lb beef']);
   });
 });
 

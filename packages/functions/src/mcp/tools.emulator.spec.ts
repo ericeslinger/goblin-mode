@@ -1366,7 +1366,7 @@ describe('the meal plan (#129)', () => {
       enabled: true,
       config: {
         sections: { limes: 'Produce' },
-        wrote: { '2026-10-19/Mon/dinner': ['- [ ] 0.5 cup lentils'] },
+        wrote: { '2026-10-19/Mon/dinner#dal': ['- [ ] 0.5 cup lentils'] },
       },
     });
     // Tuesday's Dal, already made, gets nothing back when Monday's comes off.
@@ -1428,7 +1428,7 @@ describe('the meal plan (#129)', () => {
     const config = (await db.doc('users/u1/settings/modules').get()).get('kitchen.config');
     expect(config).toMatchObject({ groceryList: 'shopping-2026-11-02' });
     // Older weeks' records are dropped with the old list.
-    expect(Object.keys(config.wrote)).toEqual(['2026-11-02/Mon/dinner']);
+    expect(Object.keys(config.wrote)).toEqual(['2026-11-02/Mon/dinner#dal']);
     expect((await runs()).map((r) => r['summary'])).toEqual(
       expect.arrayContaining([
         'Made a sealed note the list for the week of Oct 26',

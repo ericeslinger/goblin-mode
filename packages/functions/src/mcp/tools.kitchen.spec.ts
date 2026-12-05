@@ -290,7 +290,7 @@ describe('the grocery list a dinner feeds (replanGrocery)', () => {
       enabled: true,
       config: {
         sections: expect.objectContaining({ limes: 'Produce' }),
-        wrote: { '2026-10-19/Mon/dinner': ['- [ ] 0.5 cup lentils'] },
+        wrote: { '2026-10-19/Mon/dinner#dal': ['- [ ] 0.5 cup lentils'] },
       },
     });
     expect(kitchen()['config']).not.toHaveProperty('groceryList');
@@ -333,6 +333,143 @@ describe('the grocery list a dinner feeds (replanGrocery)', () => {
     expect(older.grocery).toEqual({ list: 'g1', added: 0, removed: 0 });
     expect(store.get(notePath('g1'))).toEqual(before);
     expect(kitchen()).toEqual({ enabled: true, config: {} });
+  });
+});
+
+describe('several recipes in a slot (#389, 2026-12-05)', () => {
+  const chiliAndCornbread = '[[Chili, Texan-ish]] + [[Golden Northern Cornbread]]';
+  const kitchenWithList = () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    recipe('chili', 'Chili, Texan-ish', ['1 lb beef', '2 onions']);
+    recipe('cornbread', 'Golden Northern Cornbread', ['1 cup cornmeal', '2 onions']);
+    recipe('biscuits', 'Buttermilk biscuits', ['2 cups flour']);
+  };
+
+  it('refuses a slot any of whose recipes is unknown, the second too, planning nothing', async () => {
+    kitchenWithList();
+    const before = new Map(store);
+    await expect(
+      ticking().planMeal({ date: '2026-10-25', slot: '[[Chili, Texan-ish]] + [[Cornbred]]' }),
+    ).rejects.toThrow('no recipe named Cornbred; make it with create_recipe or import_recipe');
+    expect(store).toEqual(before);
+    // A link inside words is no dish, and is not checked, as before.
+    kitchenOn();
+    await ticking().planMeal({ date: '2026-10-25', slot: 'leftovers from [[Ma’s]]' });
+  });
+
+  it('puts every dish on the list and reads each back, with its own ratio', async () => {
+    kitchenWithList();
+    const t = ticking();
+    const planned = await t.planMeal({
+      date: '2026-10-25',
+      slot: `${chiliAndCornbread} (half recipe)`,
+    });
+    expect(planned.grocery).toEqual({ list: 'g1', added: 3, removed: 0 });
+    expect(read('g1')['body']).toBe(
+      'Shopping list\n\n## From recipes\n\n- [ ] 1 lb beef\n- [ ] 2 onions\n- [ ] 0.5 cup cornmeal\n',
+    );
+    expect((kitchen()['config'] as Data)['wrote']).toEqual({
+      '2026-10-19/Sun/dinner#chili, texan-ish': ['- [ ] 1 lb beef', '- [ ] 2 onions'],
+      '2026-10-19/Sun/dinner#golden northern cornbread': ['- [ ] 0.5 cup cornmeal'],
+    });
+    const sunday = (await t.getMealPlan({ date: '2026-10-25' })).slots[6];
+    expect(sunday).toMatchObject({
+      day: 'Sun',
+      kind: 'recipe',
+      recipe: 'Chili, Texan-ish',
+      recipeId: 'chili',
+      dishes: [
+        { recipe: 'Chili, Texan-ish', recipeId: 'chili' },
+        { recipe: 'Golden Northern Cornbread', recipeId: 'cornbread', ratio: 0.5 },
+      ],
+    });
+    // The first dish's own ratio: none, the half being the cornbread's.
+    expect(sunday).not.toHaveProperty('ratio');
+    // A slot with no recipe has no dishes.
+    expect((await t.getMealPlan({ date: '2026-10-25' })).slots[0]).toMatchObject({
+      kind: 'empty',
+      dishes: [],
+    });
+  });
+
+  it('changes only the side’s lines when the side changes, a ticked line of the main kept', async () => {
+    kitchenWithList();
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: chiliAndCornbread });
+    await t.checkItem({ id: 'g1', item: '1 lb beef' });
+    const swapped = await t.planMeal({
+      date: '2026-10-25',
+      slot: '[[Chili, Texan-ish]] + [[Buttermilk biscuits]]',
+    });
+    expect(swapped.grocery).toEqual({ list: 'g1', added: 1, removed: 1 });
+    const body = String(read('g1')['body']);
+    expect(body).toContain('- [x] 1 lb beef');
+    expect(body).not.toContain('- [ ] 1 lb beef');
+    expect(body).not.toContain('cornmeal');
+    expect(body).toContain('- [ ] 2 cups flour');
+    expect(body.match(/2 onions/g)).toHaveLength(1);
+  });
+
+  it('takes a list planned before by its slot’s record, as the first dish’s', async () => {
+    kitchenWithList();
+    put('g1', 'Shopping list\n\n## From recipes\n\n- [ ] 1 lb beef\n- [ ] 2 onions\n', {
+      fromTemplate: 't1',
+      periodStart: '2026-10-19',
+    });
+    put('meals-2026-10-19', '## Week of Oct 19\n\n- [ ] Sun dinner: [[Chili, Texan-ish]]\n', {
+      kind: 'mealplan',
+      periodStart: '2026-10-19',
+      title: 'Meals, week of Oct 19',
+      titleSource: 'user',
+    });
+    kitchenOn({ wrote: { '2026-10-19/Sun/dinner': ['- [ ] 1 lb beef', '- [ ] 2 onions'] } });
+    const t = ticking();
+    // Adding a side puts on only the side's; nothing comes off.
+    const added = await t.planMeal({ date: '2026-10-25', slot: chiliAndCornbread });
+    expect(added.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    expect((kitchen()['config'] as Data)['wrote']).toEqual({
+      '2026-10-19/Sun/dinner#chili, texan-ish': ['- [ ] 1 lb beef', '- [ ] 2 onions'],
+      '2026-10-19/Sun/dinner#golden northern cornbread': ['- [ ] 1 cup cornmeal'],
+    });
+    // Out: every line the slot wrote comes off.
+    expect((await t.planMeal({ date: '2026-10-25', slot: 'out' })).grocery).toEqual({
+      list: 'g1',
+      added: 0,
+      removed: 3,
+    });
+    expect(read('g1')['body']).toBe('Shopping list\n\n## From recipes\n\n');
+  });
+
+  it('a made slot uses up every dish’s items, counts each made, and its note goes to each', async () => {
+    kitchenOn();
+    recipe('chili', 'Chili, Texan-ish', ['1 lb beef', '2 onions']);
+    recipe('cornbread', 'Golden Northern Cornbread', ['1 cup cornmeal']);
+    put('pantry', '## Pantry\n\n- beef\n- cornmeal\n- rice\n', {
+      kind: 'pantry',
+      title: 'On hand',
+      titleSource: 'user',
+    });
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: chiliAndCornbread });
+    const made = await t.checkItem({ id: 'meals-2026-10-19', item: 'Sun dinner' });
+    expect(made).toMatchObject({ usedUp: ['beef', 'cornmeal'] });
+    expect(read('pantry')['body']).toBe('## Pantry\n\n- rice\n');
+    // Neither is suggested the next day: both were made.
+    const ideas = await t.suggestRecipes({ date: '2026-10-26' });
+    expect(JSON.stringify(ideas)).not.toMatch(/Chili|Cornbread/);
+    const logged = await t.logMeal({ date: '2026-10-25', note: 'Lovely' });
+    expect(logged).toMatchObject({
+      day: 'Sun',
+      recipeId: 'chili',
+      recipeIds: ['chili', 'cornbread'],
+    });
+    expect(read('chili')['body']).toContain('## Notes\n\n- Oct 25: Lovely');
+    expect(read('cornbread')['body']).toContain('## Notes\n\n- Oct 25: Lovely');
+    expect(read('meals-2026-10-19')['body']).toContain(
+      `- [x] Sun dinner: ${chiliAndCornbread}\n  - Lovely`,
+    );
   });
 });
 
@@ -382,7 +519,7 @@ describe('the week’s own list (weekList, #207)', () => {
     const config = kitchen()['config'] as Data;
     expect(config['groceryList']).toBe('shopping-2026-11-02');
     // Older weeks' records go with the old list.
-    expect(Object.keys(config['wrote'] as Data)).toEqual(['2026-11-02/Mon/dinner']);
+    expect(Object.keys(config['wrote'] as Data)).toEqual(['2026-11-02/Mon/dinner#dal']);
     expect(summaries()).toContain('Started a sealed note and archived a sealed note');
   });
 

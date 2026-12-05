@@ -161,15 +161,24 @@ export function removeDinner(
   return { body: kept.join('\n'), removed: lines.length - kept.length, keys };
 }
 
-/** A planned dinner, as the grocery list needs it. */
+/**
+ * A planned dinner, as the grocery list needs it: one dish of a slot
+ * (#389), a slot holding one for each recipe it plans.
+ */
 export interface PlannedDinner {
   /** The recipe's name, as the slot links it. */
   recipe: string;
   recipeBody: string;
   day: string;
+  /** This dish's own ratio. */
   ratio?: number;
-  /** Its slot's key in the record of what dinners wrote (`slotKey`, #207). */
+  /** Its slot's key (`slotKey`, #207); the record is by dish within it (`dishKey`). */
   slot?: string;
+  /**
+   * The slot's first dish, the one its line starts with (#389): what a
+   * slot recorded before 2026-12-05, under the slot's own key, is its.
+   */
+  first?: boolean;
 }
 
 /**
@@ -179,6 +188,15 @@ export interface PlannedDinner {
  */
 export function slotKey(start: string, day: string, meal: string): string {
   return `${start}/${day}/${meal}`;
+}
+
+/**
+ * A dish's key in the record (#389, 2026-12-05): its slot's, then its
+ * recipe's name, normalized: "2026-10-19/Sun/dinner#cornbread". A key
+ * with no `#`, written before, is the slot's first dish's.
+ */
+export function dishKey(slot: string, recipe: string): string {
+  return `${slot}#${normalizeName(recipe)}`;
 }
 
 /**
@@ -197,18 +215,23 @@ export function pruneWrote(
 }
 
 /**
- * The list after one slot changed from `before` to `after`: the old
- * dinner's untouched lines out, the new dinner's lines in. Either may
- * be absent (planned onto an empty slot, or cleared). The same dinner
- * on both sides changes nothing. Only the lines `wrote` records for the
- * old dinner's slot come off (#207); a slot with none recorded (planned
- * before the record was kept) takes nothing off. The record comes back
- * with the old slot's lines gone and the new ones in.
+ * The list after one slot changed from the dishes `before` to the
+ * dishes `after` (#389; either may be none: planned onto an empty
+ * slot, or cleared). A dish on both sides, the same recipe at the same
+ * ratio, is left alone, so adding a side never puts the main's lines
+ * on again nor takes off the ones Eric ticked. A dish gone or changed
+ * has the lines `wrote` records for it taken off (#207), only those
+ * still unticked and as written; a dish with none recorded (planned
+ * before the record was kept) takes nothing off. A dish new or
+ * changed has its lines put on. The record is by dish (`dishKey`); a
+ * slot's record from before 2026-12-05, under the slot's own key, is
+ * its first dish's, which was the only one that fed. The record comes
+ * back with the gone dishes' lines out and the new ones in.
  */
 export function replanGrocery(
   listBody: string,
-  before: PlannedDinner | undefined,
-  after: PlannedDinner | undefined,
+  before: readonly PlannedDinner[],
+  after: readonly PlannedDinner[],
   remembered: Readonly<Record<string, string>> = {},
   skip: ReadonlySet<string> = new Set(),
   /** The plan's other dinners: one that needs an item taken off gets its own line. */
@@ -217,47 +240,64 @@ export function replanGrocery(
 ): { body: string; added: number; removed: number; wrote: Record<string, string[]> } {
   const lines = (d: PlannedDinner) => dinnerLines(d.recipeBody, d.ratio ?? 1);
   const record: Record<string, string[]> = { ...wrote };
-  const same =
-    before &&
-    after &&
-    normalizeName(before.recipe) === normalizeName(after.recipe) &&
-    before.day === after.day &&
-    (before.ratio ?? 1) === (after.ratio ?? 1);
-  if (same) return { body: listBody, added: 0, removed: 0, wrote: record };
-  let out = { body: listBody, removed: 0, keys: new Set<string>() };
-  if (before?.slot) {
-    const keyOf = new Map(lines(before).map((l) => [l.line, l.key]));
-    const recorded = (record[before.slot] ?? []).map((line) => ({
+  const key = (d: PlannedDinner) => (d.slot ? dishKey(d.slot, d.recipe) : undefined);
+  // The slot's record from before #389 goes to its first dish's own key.
+  for (const d of before) {
+    const own = key(d);
+    if (!d.first || !d.slot || !own || !record[d.slot]) continue;
+    record[own] = [...(record[own] ?? []), ...record[d.slot]];
+    delete record[d.slot];
+  }
+  const same = (a: PlannedDinner, b: PlannedDinner) =>
+    normalizeName(a.recipe) === normalizeName(b.recipe) &&
+    a.day === b.day &&
+    (a.ratio ?? 1) === (b.ratio ?? 1);
+  const gone = before.filter((b) => !after.some((a) => same(a, b)));
+  const kept = after.filter((a) => before.some((b) => same(a, b)));
+  const fresh = after.filter((a) => !before.some((b) => same(a, b)));
+  if (!gone.length && !fresh.length) return { body: listBody, added: 0, removed: 0, wrote: record };
+  let body = listBody;
+  let removed = 0;
+  const keys = new Set<string>();
+  for (const d of gone) {
+    const own = key(d);
+    if (!own) continue;
+    const keyOf = new Map(lines(d).map((l) => [l.line, l.key]));
+    const recorded = (record[own] ?? []).map((line) => ({
       line,
       key: keyOf.get(line) ?? itemKey(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')),
     }));
-    out = removeDinner(listBody, recorded);
+    const out = removeDinner(body, recorded);
+    body = out.body;
+    removed += out.removed;
+    for (const k of out.keys) keys.add(k);
+    delete record[own];
   }
-  if (before?.slot) delete record[before.slot];
-  const note = (slot: string | undefined, put: string[]) => {
-    if (slot && put.length) record[slot] = [...(record[slot] ?? []), ...put];
+  const note = (d: PlannedDinner, put: string[]) => {
+    const own = key(d);
+    if (own && put.length) record[own] = [...(record[own] ?? []), ...put];
   };
-  let body = out.body;
   let added = 0;
-  if (after) {
-    const next = addDinner(body, lines(after), remembered, skip);
+  for (const d of fresh) {
+    const next = addDinner(body, lines(d), remembered, skip);
     body = next.body;
     added += next.added;
-    note(after.slot, next.lines);
+    note(d, next.lines);
   }
-  // An item the old dinner's line stood for that another dinner on the
-  // plan still needs (the same recipe twice in a week) goes back on, as
-  // that dinner writes it and recorded as its own (review on #139). Only
-  // those: a line Eric deleted himself is not brought back.
-  for (const other of others) {
-    if (!out.keys.size) break;
-    const wanted = lines(other).filter((l) => out.keys.has(l.key));
+  // An item a gone dish's line stood for that another dinner on the
+  // plan still needs (the same recipe twice in a week, or a dish left
+  // in the same slot, #389) goes back on, as that dinner writes it and
+  // recorded as its own (review on #139). Only those: a line Eric
+  // deleted himself is not brought back.
+  for (const other of [...kept, ...others]) {
+    if (!keys.size) break;
+    const wanted = lines(other).filter((l) => keys.has(l.key));
     const next = addDinner(body, wanted, remembered, skip);
     body = next.body;
     added += next.added;
-    note(other.slot, next.lines);
+    note(other, next.lines);
   }
-  return { body, added, removed: out.removed, wrote: record };
+  return { body, added, removed, wrote: record };
 }
 
 /** How the list's back names a meal: "Mon" for a dinner, "Mon lunch" otherwise. */

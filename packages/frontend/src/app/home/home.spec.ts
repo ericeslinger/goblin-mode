@@ -302,6 +302,23 @@ describe('Home (#219)', () => {
     expect(tile(el, 'Kitchen')?.textContent).toContain('Tonight: Shakshuka · 2 to buy');
   });
 
+  it('names every recipe of tonight’s dinner (#389)', async () => {
+    const el = await render({
+      kitchen: true,
+      notes: [
+        {
+          ...noteRecord(
+            'meals-2026-11-09',
+            '- [ ] Tue dinner: [[Chili, Texan-ish]] + [[Cornbread]] (half recipe)\n',
+          ),
+          kind: 'mealplan',
+          periodStart: '2026-11-09',
+        },
+      ],
+    });
+    expect(tile(el, 'Kitchen')?.textContent).toContain('Tonight: Chili, Texan-ish + Cornbread');
+  });
+
   it('says when nothing is planned tonight', async () => {
     const el = await render({ kitchen: true });
     expect(tile(el, 'Kitchen')?.textContent).toContain('Tonight: nothing planned');

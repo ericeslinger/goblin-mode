@@ -187,6 +187,72 @@ describe('MealPlanHeader (#129)', () => {
     expect(el.querySelector('input[aria-label="Recipe for Mon dinner, Oct 19"]')).not.toBeNull();
   });
 
+  it('links each dish of a slot to its recipe, and says Change replaces them all (#389)', async () => {
+    const soup: NoteRecord = { ...noteRecord('r-soup', ''), kind: 'recipe', title: 'Soup' };
+    const { el, fixture, edits } = await render(
+      '- [ ] Mon dinner: [[Dal]] (half recipe) + rice + [[Soup]] + [[Not a recipe yet]]\n',
+      [soup],
+    );
+    const links = [...el.querySelectorAll<HTMLAnchorElement>('a.recipe')];
+    expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Dal (half recipe)', '/n/r-dal'],
+      ['Soup', '/n/r-soup'],
+    ]);
+    expect(el.querySelector('.dishes')?.textContent).toBe(
+      'Dal (half recipe) + rice + Soup + Not a recipe yet',
+    );
+    const change = buttonNamed(
+      el,
+      'Change Mon dinner, Oct 19: Dal (half recipe) + rice + Soup + Not a recipe yet',
+    );
+    change.click();
+    await fixture.whenStable();
+    // Before anything is picked, it says the whole slot goes.
+    const pick = el.querySelector<HTMLInputElement>(
+      'input[aria-label="Recipe for Mon dinner, Oct 19"]',
+    )!;
+    const note = el.querySelector(`#${pick.getAttribute('aria-describedby')}`);
+    expect(note?.textContent?.trim()).toBe(
+      'Anything picked here replaces the whole slot: Dal (half recipe) + rice + Soup + Not a recipe yet.',
+    );
+    pick.value = 'Soup';
+    buttonNamed(el, 'Plan it').click();
+    expect(edits.pop()).toBe('- [ ] Mon dinner: [[Soup]]\n');
+  });
+
+  it('says nothing of replacing a slot of one part', async () => {
+    const { el, fixture } = await render('- [ ] Mon dinner: [[Dal]] (half recipe)\n');
+    buttonNamed(el, 'Change Mon dinner, Oct 19: Dal (half recipe)').click();
+    await fixture.whenStable();
+    expect(el.querySelector('.replaces')).toBeNull();
+    expect(
+      el
+        .querySelector('input[aria-label="Recipe for Mon dinner, Oct 19"]')
+        ?.hasAttribute('aria-describedby'),
+    ).toBe(false);
+  });
+
+  it('asks how every dish went, and notes the answer in each one’s Notes (#389)', async () => {
+    const soup: NoteRecord = { ...noteRecord('r-soup', ''), kind: 'recipe', title: 'Soup' };
+    const { el, fixture, notes, grocery } = await render('- [ ] Mon dinner: [[Dal]] + [[Soup]]\n', [
+      soup,
+    ]);
+    const box = el.querySelector<HTMLInputElement>('input[aria-label="Made Mon dinner, Oct 19"]')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(grocery.made).toHaveBeenCalledWith(
+      expect.objectContaining({ dishes: [{ recipe: 'Dal' }, { recipe: 'Soup' }] }),
+    );
+    const input = el.querySelector<HTMLInputElement>(
+      'input[aria-label="How did Dal and Soup go?"]',
+    )!;
+    input.value = 'Both good';
+    buttonNamed(el, 'Save').click();
+    expect(notes.addRecipeNote).toHaveBeenCalledWith('r-dal', '- Oct 19: Both good');
+    expect(notes.addRecipeNote).toHaveBeenCalledWith('r-soup', '- Oct 19: Both good');
+  });
+
   it('keeps a slot naming no recipe that exists a button, not a link', async () => {
     const { el } = await render('- [ ] Mon dinner: [[Not a recipe yet]]\n- [ ] Tue dinner: out\n');
     expect(el.querySelector('a.recipe')).toBeNull();

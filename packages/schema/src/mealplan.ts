@@ -6,6 +6,11 @@
 //   - [ ] Mon dinner: [[Shakshuka]] (half recipe)
 //   - [ ] Tue dinner: delivery, Thai
 //     - the dandan noodles were really good
+//   - [ ] Sun dinner: [[Chili, Texan-ish]] + [[Cornbread]] (half recipe)
+//
+// Since 2026-12-05 (#389) a slot holds several recipes, its dishes:
+// parts joined by " + ", each part that starts with a link a dish with
+// its own ratio (`slotParts`).
 //
 // The text is the source of truth; these helpers read and write its
 // lines, the way the shopping list reads its checkboxes.
@@ -32,9 +37,11 @@ export const KitchenConfig = z.object({
   /** Where each item was last filed on the list, by item (#130). */
   sections: z.record(z.string(), z.string()).catch({}).default({}),
   /**
-   * The lines each planned dinner put on the grocery list (#207), by slot
-   * ("2026-10-19/Mon/dinner", `slotKey`), exactly as written: unplanning
-   * takes off only these, so a line Eric wrote himself never goes.
+   * The lines each planned dinner put on the grocery list (#207), exactly
+   * as written: unplanning takes off only these, so a line Eric wrote
+   * himself never goes. By dish since 2026-12-05 (#389,
+   * "2026-10-19/Sun/dinner#cornbread", `dishKey`); a key with no `#`,
+   * by slot (`slotKey`) as before, is the slot's first dish's.
    */
   wrote: z.record(z.string(), z.array(z.string())).catch({}).default({}),
 });
@@ -145,13 +152,46 @@ export interface Slot {
   made: boolean;
   /** What follows the colon, as written. */
   text: string;
+  /** By how the text starts: a link first is `recipe`. */
   kind: 'recipe' | 'delivery' | 'out' | 'empty' | 'other';
-  /** The recipe a `[[link]]` names. */
+  /**
+   * The recipe the text starts with, a `[[link]]`: the first dish, set
+   * only when the text starts with it (so `leftovers + [[Cornbread]]`
+   * has none here, but Cornbread in `dishes`).
+   */
   recipe?: string;
-  /** A ratio called out on the line ("half recipe" 0.5, "x2" 2). */
+  /**
+   * The first part's ratio ("half recipe" 0.5, "x2" 2): for a `recipe`
+   * slot, the first dish's own (2026-12-05, #389), never one written
+   * after a " + " or inside a link's name.
+   */
   ratio?: number;
+  /**
+   * Every recipe the slot plans, in order (2026-12-05, #389): each part
+   * that starts with a link, with its own ratio. Empty when none.
+   */
+  dishes: Dish[];
   /** The lines under it, indented: how it went, what the delivery was. */
   notes: string[];
+}
+
+/** One recipe planned in a slot (#389), as its link names it, and its own ratio. */
+export interface Dish {
+  recipe: string;
+  ratio?: number;
+}
+
+/**
+ * One part of a slot's text, between " + " (#389): a dish when it
+ * starts with a `[[link]]` (`recipe` set), else words such as
+ * leftovers. `ratio` is read from the part's own words, links' names
+ * left out.
+ */
+export interface SlotPart {
+  /** The part as written. */
+  text: string;
+  recipe?: string;
+  ratio?: number;
 }
 
 const SLOT = new RegExp(
@@ -176,6 +216,72 @@ export function ratioOf(text: string): number | undefined {
 const canonical = <T extends string>(all: readonly T[], word: string): T =>
   all.find((x) => x.toLowerCase() === word.toLowerCase())!;
 
+/** A `[[link]]` at the start of a text: its name, then any `|label`. */
+const LEADING_LINK = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/;
+/** Every `[[link]]` in a text. */
+const ANY_LINK = /\[\[[^\]]*\]\]/g;
+/**
+ * What joins a slot's parts (#389): a plus with space on both sides.
+ * Never a comma, which recipe names hold ("Chili, Texan-ish") and
+ * "delivery, Thai" has always meant one meal.
+ */
+const JOIN = /\s+\+\s+/g;
+
+/** A ratio in words, links' names left out ("[[Half-moon pies]]" is no half). */
+const ratioIn = (words: string) => ratioOf(words.replace(ANY_LINK, ' '));
+
+/**
+ * A slot's text, after its colon, in its parts (#389): split at each
+ * " + " outside a `[[link]]`. A part that starts with a link is a
+ * dish, its ratio read from its own words after the link; any other
+ * part is words, kept as written.
+ */
+export function slotParts(text: string): SlotPart[] {
+  const links = [...text.matchAll(ANY_LINK)].map((m) => [m.index, m.index + m[0].length]);
+  const inLink = (at: number) => links.some(([from, to]) => at > from && at < to);
+  const parts: SlotPart[] = [];
+  let from = 0;
+  const take = (to: number) => {
+    const part = text.slice(from, to).trim();
+    if (!part) return;
+    const link = LEADING_LINK.exec(part);
+    const ratio = ratioIn(link ? part.slice(link[0].length) : part);
+    parts.push({
+      text: part,
+      ...(link ? { recipe: link[1].trim() } : {}),
+      ...(ratio !== undefined ? { ratio } : {}),
+    });
+  };
+  for (const m of text.matchAll(JOIN)) {
+    if (inLink(m.index)) continue;
+    take(m.index);
+    from = m.index + m[0].length;
+  }
+  take(text.length);
+  return parts;
+}
+
+/**
+ * The recipes a slot's text plans, in order (#389). The same recipe
+ * twice is one dish, at the ratios added ("[[Dal]] + [[Dal]]" is Dal
+ * twice over), named as it first was.
+ */
+export function slotDishes(text: string): Dish[] {
+  const out: Dish[] = [];
+  for (const part of slotParts(text)) {
+    if (!part.recipe) continue;
+    const same = out.find((d) => normalizeName(d.recipe) === normalizeName(part.recipe!));
+    if (!same) {
+      out.push({ recipe: part.recipe, ...(part.ratio !== undefined ? { ratio: part.ratio } : {}) });
+      continue;
+    }
+    const ratio = (same.ratio ?? 1) + (part.ratio ?? 1);
+    if (ratio === 1) delete same.ratio;
+    else same.ratio = ratio;
+  }
+  return out;
+}
+
 /** A plan's slots, in order, each with its date from the plan's start. */
 export function planSlots(body: string, start: string): Slot[] {
   const lines = body.split('\n');
@@ -188,7 +294,7 @@ export function planSlots(body: string, start: string): Slot[] {
     if (m) {
       const day = canonical(WEEKDAYS, m[2]);
       const text = m[4];
-      const link = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/.exec(text);
+      const link = LEADING_LINK.exec(text);
       const kind = !text
         ? 'empty'
         : link
@@ -206,10 +312,12 @@ export function planSlots(body: string, start: string): Slot[] {
         made: m[1] !== ' ',
         text,
         kind,
+        dishes: slotDishes(text),
         notes: [],
       };
       if (link) slot.recipe = link[1].trim();
-      const ratio = ratioOf(link ? text.slice(link[0].length) : text);
+      // The first dish's own ratio (#389); else the first part's words'.
+      const ratio = slot.recipe ? slot.dishes[0]?.ratio : slotParts(text)[0]?.ratio;
       if (ratio !== undefined && kind !== 'empty') slot.ratio = ratio;
       out.push(slot);
       continue;
@@ -282,7 +390,8 @@ export function addSlotNote(
 
 /**
  * When each recipe was made, from every plan's ticked slots: recipe name
- * (normalized) to its dates, oldest first.
+ * (normalized) to its dates, oldest first. A slot's every dish counts
+ * (#389): its one box says the meal was made.
  */
 export function madeHistory(
   plans: readonly { body: string; periodStart?: string }[],
@@ -291,9 +400,11 @@ export function madeHistory(
   for (const plan of plans) {
     if (!plan.periodStart || !isIsoDate(plan.periodStart)) continue;
     for (const s of planSlots(plan.body, plan.periodStart)) {
-      if (!s.made || !s.recipe) continue;
-      const key = normalizeName(s.recipe);
-      out.set(key, [...(out.get(key) ?? []), s.date]);
+      if (!s.made) continue;
+      for (const dish of s.dishes) {
+        const key = normalizeName(dish.recipe);
+        out.set(key, [...(out.get(key) ?? []), s.date]);
+      }
     }
   }
   // Plans that overlap (the week's first day changed in between) count
