@@ -129,6 +129,9 @@ export const PENDING_SAVES_KEY = 'goblin.pendingSaves';
  */
 export const PENDING_NAMES_KEY = 'goblin.pendingNames';
 
+/** The kinds whose names links answer to before any other note's (`nameIndex`). */
+const NAMED_KINDS: readonly string[] = ['concept', 'recipe'];
+
 /** The kinds Eric renames in the app (#205; plain notes, 2026-12-05). */
 const RENAMED_KINDS: readonly string[] = ['recipe', 'concept', 'text'];
 
@@ -1537,13 +1540,15 @@ export class NotesService {
 
   /**
    * A plain note's name, Eric's own (2026-12-05): stored `user`, so no
-   * heading, first words or titler replaces it. Any name: a plain note's
-   * need not be unique. Undefined when nothing was written.
+   * heading, first words or titler replaces it. A plain note's name need
+   * not be unique, but one a concept or a recipe answers to is refused.
+   * Undefined when nothing was written.
    */
   private writeOwnName(id: string, title: string): Promise<void> | undefined {
     const note = this.find(id);
     if (!this.uid || note?.kind !== 'text' || note.locked) return undefined;
     if (note.title === title && note.titleSource === 'user') return undefined;
+
     const update = {
       title,
       titleSource: 'user',
@@ -1552,6 +1557,17 @@ export class NotesService {
       deviceId: this.deviceId(),
     };
     return this.api.set(this.fb.db, paths.note(this.uid, id), update, true);
+  }
+
+  /**
+   * Whether a concept or a recipe other than `id` answers to `name`, by
+   * its title or another name: `names()`, which puts both before any
+   * other note (`nameIndex`), so another note of the name never hides
+   * one.
+   */
+  private namedElsewhere(id: string, name: string): boolean {
+    const owner = this.find(this.names().get(normalizeName(name)) ?? '');
+    return !!owner && owner.id !== id && NAMED_KINDS.includes(owner.kind);
   }
 
   /**
@@ -1605,12 +1621,20 @@ export class NotesService {
    * empty stub holding the new one is folded in), kept on this device
    * until the server has it (#205). A name another note answers to is
    * refused and not kept; the refused names are returned. A plain note
-   * (2026-12-05) takes any name, shared or not, as its own (`user`).
+   * (2026-12-05) takes a name as its own (`user`), one another plain
+   * note has too, but not one a concept or a recipe answers to.
    */
   rename(id: string, name: string): string[] {
-    if (!this.holdName(id, name)) return [];
     const title = name.trim();
     const kind = this.find(id)?.kind;
+    // A plain note never takes a name a concept or a recipe answers to
+    // (2026-12-05): their links would never reach it, so it is refused,
+    // as their own renames refuse a taken name, and nothing is kept.
+    if (kind === 'text' && title && this.namedElsewhere(id, title)) {
+      this.forget(PENDING_NAMES_KEY, id);
+      return [title];
+    }
+    if (!this.holdName(id, name)) return [];
     const concept = kind === 'concept';
     const { refused, written } = this.asKept(() =>
       concept

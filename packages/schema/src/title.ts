@@ -2,12 +2,20 @@ const MAX_WORDS = 6;
 const MAX_CHARS = 60;
 
 /**
+ * A line ending as markdown reads one: `\n`, `\r\n` or a lone `\r`
+ * (2026-12-05). A note an assistant writes, or text pasted from another
+ * system, can carry the other two; read as `\n` alone, a first line
+ * kept its `\r` and a heading went unseen.
+ */
+export const LINE_END = /\r\n?|\n/;
+
+/**
  * The fallback title: the first few words of the first non-empty line,
  * without markdown markers. Empty body gives an empty title.
  */
 export function firstWordsTitle(body: string): string {
   const line = body
-    .split('\n')
+    .split(LINE_END)
     .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, '').trim())
     .find((l) => l.length > 0);
   if (!line) return '';
@@ -24,7 +32,7 @@ export function firstWordsTitle(body: string): string {
 export function firstLine(body: string): string {
   return (
     body
-      .split('\n')
+      .split(LINE_END)
       .find((l) => l.trim())
       ?.trim() ?? ''
   );
@@ -67,7 +75,7 @@ export const HEADING_TITLE_MAX = 120;
  * for an empty heading.
  */
 export function headingTitle(body: string): string | undefined {
-  const line = body.split('\n').find((l) => l.trim());
+  const line = body.split(LINE_END).find((l) => l.trim());
   const m = line?.match(/^ {0,3}#(?:[ \t]+(.*?))?[ \t]*$/);
   if (!m) return undefined;
   // A closing sequence is `#`s after a space; `C#` keeps its mark.

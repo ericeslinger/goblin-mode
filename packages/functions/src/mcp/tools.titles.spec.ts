@@ -64,11 +64,22 @@ describe('a note named by its heading, through the tools (2026-12-05)', () => {
   it('create_note: the heading over a title given; a title given without one is the model’s', async () => {
     const t = tools();
     const a = await t.createNote({ body: ESSAY, title: 'AI essay' });
-    expect(a.title).toBe(HEADING);
+    // The result says the title given was not used, and why (2026-12-05).
+    expect(a).toMatchObject({
+      title: HEADING,
+      namedByHeading: true,
+      titleNotUsed: 'AI essay',
+      note: expect.stringContaining('heading'),
+    });
     expect(named(a.id)).toEqual({ title: HEADING, titleSource: 'words' });
     const b = await t.createNote({ body: 'thinking about AI', title: 'AI essay' });
+    expect(b).not.toHaveProperty('namedByHeading');
+    expect(b).not.toHaveProperty('note');
     expect(named(b.id)).toEqual({ title: 'AI essay', titleSource: 'llm' });
+    // The heading's own words as the title: used, nothing to say.
+    expect(await t.createNote({ body: ESSAY, title: HEADING })).not.toHaveProperty('note');
     const c = await t.createNote({ body: 'thinking about AI and work today' });
+    expect(c).not.toHaveProperty('note');
     expect(named(c.id)).toEqual({
       title: 'thinking about AI and work today',
       titleSource: 'words',
@@ -143,6 +154,11 @@ describe('a note named by its heading, through the tools (2026-12-05)', () => {
     put('b', 'Other words');
     const t = tools();
     const merged = await t.mergeNotes({ ids: ['a', 'b'], title: 'Combined' });
+    expect(merged).toMatchObject({
+      title: HEADING,
+      namedByHeading: true,
+      titleNotUsed: 'Combined',
+    });
     expect(named(merged.id)).toEqual({ title: HEADING, titleSource: 'words' });
     put('c', ESSAY, { title: 'Mine', titleSource: 'user' });
     put('d', 'More words');
@@ -152,6 +168,8 @@ describe('a note named by its heading, through the tools (2026-12-05)', () => {
     put('f', 'More words');
     const given = await t.mergeNotes({ ids: ['e', 'f'], title: 'Combined' });
     expect(named(given.id)).toEqual({ title: 'Combined', titleSource: 'llm' });
+    expect(given).not.toHaveProperty('namedByHeading');
+    expect(kept).not.toHaveProperty('namedByHeading');
   });
 
   it('use_template: a note made from a skeleton with a heading is named by it', async () => {
@@ -162,5 +180,39 @@ describe('a note named by its heading, through the tools (2026-12-05)', () => {
     });
     const used = await tools().useTemplate({ id: 'tpl' });
     expect(named(used.note.id)).toEqual({ title: 'Weekly review', titleSource: 'words' });
+  });
+
+  it('capture: an idea keeps the name its project page links it by, heading or not', async () => {
+    put('c-kiln', '## Overview\n\n## Ideas\n\n## Open questions\n', {
+      kind: 'concept',
+      conceptType: 'project',
+      title: 'Kiln',
+      titleSource: 'user',
+    });
+    put('plan', 'Plan', { title: 'Plan' });
+    const t = tools();
+    // No summary, a heading first, and its name taken: a dated name.
+    const done = (await t.capture({
+      project: 'Kiln',
+      kind: 'idea',
+      text: '# Plan\n\nfire on Sunday',
+      timeZone: 'UTC',
+    })) as { note: { id: string; title: string } };
+    const dated = 'Plan (2026-12-05)';
+    expect(done.note.title).toBe(dated);
+    expect(named(done.note.id)).toEqual({ title: dated, titleSource: 'user' });
+    const page = openText(key, aadFor(UID, 'c-kiln', 'body'), String(stored('c-kiln')['body']));
+    expect(page).toContain(`- [[${dated}]]`);
+    // A later write keeps it: the heading does not take the dated suffix off.
+    await t.addLines({ id: done.note.id, lines: ['and glaze'] });
+    expect(named(done.note.id)).toEqual({ title: dated, titleSource: 'user' });
+    // With a summary, the summary is its name, kept the same way.
+    const asked = (await t.capture({
+      project: 'Kiln',
+      kind: 'question',
+      text: 'Which cone for the celadon?',
+      summary: 'Celadon cone',
+    })) as { note: { id: string } };
+    expect(named(asked.note.id)).toEqual({ title: 'Celadon cone', titleSource: 'user' });
   });
 });

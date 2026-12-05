@@ -73,6 +73,20 @@ describe('nameIndex and resolveLinks', () => {
     expect(resolveLinks(['Pottery', 'Old plan'], index)).toEqual(['c-pottery', 'c-old-plan']);
   });
 
+  it('resolves a recipe before any other note of the same name, wherever it is listed (2026-12-05)', () => {
+    const index = nameIndex([
+      { id: 'n1', title: 'Pancakes', kind: 'text' },
+      { id: 'n2', title: 'Old', kind: 'text', synonyms: ['Waffles'] },
+      { id: 'r1', title: 'Pancakes', kind: 'recipe', synonyms: ['Waffles'] },
+      { id: 'c-pancakes-club', title: 'Pancakes club', kind: 'concept' },
+      { id: 'r2', title: 'Pancakes club', kind: 'recipe' },
+    ]);
+    expect(resolveLinks(['pancakes', 'waffles', 'pancakes club'], index)).toEqual([
+      'r1',
+      'c-pancakes-club',
+    ]);
+  });
+
   it('keeps order and drops repeats', () => {
     expect(resolveLinks(['B', 'a', 'b'], new Map())).toEqual(['c-b', 'c-a']);
   });

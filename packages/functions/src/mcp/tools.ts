@@ -94,6 +94,7 @@ import {
   archiveNote,
   createConcept,
   getBacklinks,
+  headingOverTitle,
   linkNotes,
   listConcepts,
   mergeNotes,
@@ -733,7 +734,7 @@ export class NotesTools {
     await this.writeNote(batch, 'set', this.notes().doc(id), data);
     batch.set(...this.activity('create_note', 'Wrote a new note', [touchedNew(id, data, forms)]));
     await batch.commit();
-    return { id, title: data.title };
+    return { id, title: data.title, ...headingOverTitle(given, title) };
   }
 
   async updateNote(args: {

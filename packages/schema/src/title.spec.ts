@@ -35,6 +35,16 @@ describe('firstWordsTitle', () => {
   });
 });
 
+describe('first words and the first line, whatever ends a line (2026-12-05)', () => {
+  it('stop at \\r\\n and at a lone \\r', () => {
+    expect(firstWordsTitle('Buy milk\r\nand eggs')).toBe('Buy milk');
+    expect(firstWordsTitle('Buy milk\rand eggs')).toBe('Buy milk');
+    expect(firstWordsTitle('\r\n## Sync\r\nmore')).toBe('Sync');
+    expect(firstLine('\r\n  call the bank \r\nmore')).toBe('call the bank');
+    expect(firstLine('call the bank\rmore')).toBe('call the bank');
+  });
+});
+
 describe('firstLine', () => {
   it('is the first non-empty line, trimmed', () => {
     expect(firstLine('\n  call the bank about the loan \nmore')).toBe(
@@ -85,6 +95,21 @@ describe('headingTitle', () => {
     const long = '# One two three four five six seven eight nine ten';
     expect(headingTitle(long)).toBe('One two three four five six seven eight nine ten');
     expect(firstWordsTitle(long)).toBe('One two three four five six');
+  });
+
+  it('reads a heading whatever ends its line: \\r\\n or a lone \\r (2026-12-05)', () => {
+    expect(headingTitle('# Hello\r\nbody')).toBe('Hello');
+    expect(headingTitle('# Hello\r')).toBe('Hello');
+    expect(headingTitle('# Hello\rbody')).toBe('Hello');
+    expect(headingTitle('\r\n\r\n# Later\r\nbody')).toBe('Later');
+    expect(headingTitle('# Closed ##\r\n')).toBe('Closed');
+    expect(headingTitle('text\r# not first')).toBeUndefined();
+    const essay = '# Software, Creative Work and AI\r\n\r\nthoughts';
+    expect(wantsClaudeTitle(undefined, { body: essay, settledAt: 5 })).toBe(false);
+    expect(bodyTitle({ kind: 'text', titleSource: 'llm' }, essay)).toEqual({
+      title: 'Software, Creative Work and AI',
+      titleSource: 'words',
+    });
   });
 
   it('passes over leading blank lines', () => {

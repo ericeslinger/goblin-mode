@@ -143,11 +143,17 @@ export async function capture(
     ].join('\n');
     const now = Timestamp.fromMillis(ctx.now());
     const id = newId();
+    // Stored as a name Eric gave (`user`, 2026-12-05): the project page
+    // links the note by this name, and Eric said yes to filing it, so
+    // neither a heading (which dropped a dated suffix) nor the titler
+    // at its first settle (which, since 2026-10-06, could replace a
+    // model title) may change it and leave that line pointing nowhere.
+    // He can still rename it on its back.
     const data = Note.parse({
       kind: 'text',
       body,
       title,
-      titleSource: 'llm',
+      titleSource: 'user',
       links: resolveLinks(targetsOf(body), index),
       tags: [],
       archived: false,
