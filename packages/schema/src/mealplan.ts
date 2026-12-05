@@ -221,11 +221,16 @@ const LEADING_LINK = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/;
 /** Every `[[link]]` in a text. */
 const ANY_LINK = /\[\[[^\]]*\]\]/g;
 /**
- * What joins a slot's parts (#389): a plus with space on both sides.
+ * What joins a slot's parts (#389): a plus with space before it. Since
+ * 2026-12-05 (review of #390) a run of pluses, spaced or not, is one
+ * joiner, and the space after it may be missing, so "[[A]] + + [[B]]",
+ * "[[A]] ++ [[B]]" and "[[A]] +[[B]]" are two dishes, where B was
+ * silently no dish. A plus with no space before it is a word's
+ * ("[[Dal]]+[[Rice]]", "C++").
  * Never a comma, which recipe names hold ("Chili, Texan-ish") and
  * "delivery, Thai" has always meant one meal.
  */
-const JOIN = /\s+\+\s+/g;
+const JOIN = /\s+\+(?:\s*\+)*\s*/g;
 
 /** A ratio in words, links' names left out ("[[Half-moon pies]]" is no half). */
 const ratioIn = (words: string) => ratioOf(words.replace(ANY_LINK, ' '));
@@ -237,19 +242,33 @@ const ratioIn = (words: string) => ratioOf(words.replace(ANY_LINK, ' '));
  * part is words, kept as written.
  */
 export function slotParts(text: string): SlotPart[] {
+  return partSpans(text).map(({ from: _, to: __, ...part }) => part);
+}
+
+/** A part and where it is in the slot's text, `from` to `to`, trimmed. */
+interface PartSpan extends SlotPart {
+  from: number;
+  to: number;
+}
+
+function partSpans(text: string): PartSpan[] {
   const links = [...text.matchAll(ANY_LINK)].map((m) => [m.index, m.index + m[0].length]);
   const inLink = (at: number) => links.some(([from, to]) => at > from && at < to);
-  const parts: SlotPart[] = [];
+  const parts: PartSpan[] = [];
   let from = 0;
   const take = (to: number) => {
-    const part = text.slice(from, to).trim();
+    const raw = text.slice(from, to);
+    const part = raw.trim();
     if (!part) return;
+    const at = from + raw.length - raw.trimStart().length;
     const link = LEADING_LINK.exec(part);
     const ratio = ratioIn(link ? part.slice(link[0].length) : part);
     parts.push({
       text: part,
       ...(link ? { recipe: link[1].trim() } : {}),
       ...(ratio !== undefined ? { ratio } : {}),
+      from: at,
+      to: at + part.length,
     });
   };
   for (const m of text.matchAll(JOIN)) {
@@ -386,6 +405,111 @@ export function addSlotNote(
   const lines = body.split('\n');
   lines.splice(slot.line + 1 + slot.notes.length, 0, `  - ${note}`);
   return lines.join('\n');
+}
+
+/**
+ * What adding or removing one dish did (#389, 2026-12-05): the plan's
+ * new text, or why nothing changed. `not-a-dish`: what was given is not
+ * one part starting with a `[[link]]`. `already`: the slot has that
+ * recipe. `missing`: the slot has no such dish. `no-slot`: the plan has
+ * no line for the day and meal.
+ */
+export type DishChange =
+  { body: string } | { refused: 'not-a-dish' | 'already' | 'missing' | 'no-slot' };
+
+/** A slot's line, its prefix up to the colon, then its text and what is around it. */
+const SLOT_LINE = new RegExp(
+  String.raw`^(\s*[-*+]\s+\[[ xX]\]\s+(?:${WEEKDAYS.join('|')})\s+(?:${MEALS.join('|')})\s*:)(\s*)(.*?)(\s*)$`,
+  'i',
+);
+
+/**
+ * A slot's line with only its text after the colon changed: the bullet,
+ * box, day and meal as typed, the space around the text and a CRLF
+ * line's return kept. No text leaves the colon last.
+ */
+function withText(line: string, text: string): string {
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const [, head, lead, old, trail] = SLOT_LINE.exec(cr ? line.slice(0, -1) : line)!;
+  if (!text) return head + cr;
+  return old ? `${head}${lead}${text}${trail}${cr}` : `${head} ${text}${cr}`;
+}
+
+/** A recipe's name as given (#389): brackets and a `|label` are not part of it. */
+export function dishName(name: string): string {
+  const m = /^\s*\[\[([^\]|]*)(?:\|[^\]]*)?\]\]\s*$/.exec(name);
+  return (m ? m[1] : name).trim();
+}
+
+/**
+ * The plan with one dish added to a slot (#389, 2026-12-05): `dish` is
+ * one part, a `[[link]]` with any words after it ("[[Cornbread]] (half
+ * recipe)"), put after what the slot holds with " + " (with a space
+ * only, after a " +" left dangling at its end), or as the whole text of
+ * an empty slot. Only that line changes, and in it only the text after
+ * the colon: what was there stays as written, ratios, labels and words
+ * included, and so do its box and the notes under it. A slot the plan
+ * lacks is added, as `setSlot` adds one. A recipe already in the slot
+ * is refused, never added twice nor its ratio changed: the parser would
+ * read it as the same dish twice over.
+ */
+export function addDish(
+  body: string,
+  start: string,
+  day: Weekday,
+  meal: Meal,
+  dish: string,
+): DishChange {
+  const value = dish.trim().replace(/\s*\n\s*/g, ' ');
+  const parts = slotParts(value);
+  const recipe = parts.length === 1 ? parts[0].recipe : undefined;
+  if (!recipe) return { refused: 'not-a-dish' };
+  const slot = planSlots(body, start).find((s) => sameSlot(s, day, meal));
+  if (!slot) return { body: setSlot(body, start, day, meal, value) };
+  if (slot.dishes.some((d) => normalizeName(d.recipe) === normalizeName(recipe))) {
+    return { refused: 'already' };
+  }
+  const joined = !slot.text
+    ? value
+    : `${slot.text}${/\s\+(?:\s*\+)*$/.test(slot.text) ? ' ' : ' + '}${value}`;
+  const lines = body.split('\n');
+  lines[slot.line] = withText(lines[slot.line], joined);
+  return { body: lines.join('\n') };
+}
+
+/**
+ * The plan with one dish taken out of a slot (#389, 2026-12-05): every
+ * part that starts with a link to `recipe` (by name, any case;
+ * brackets and a label optional), with the " + " before it, or after it
+ * for the first part. The other parts and their joiners stay as
+ * written, words such as leftovers included, so "leftovers +
+ * [[Cornbread]]" leaves "leftovers". Taking out the last part leaves
+ * the slot empty. Only that line's text changes: its box (made or not)
+ * and the notes under it stay.
+ */
+export function removeDish(
+  body: string,
+  start: string,
+  day: Weekday,
+  meal: Meal,
+  recipe: string,
+): DishChange {
+  const name = normalizeName(dishName(recipe));
+  const slot = planSlots(body, start).find((s) => sameSlot(s, day, meal));
+  if (!slot) return { refused: 'no-slot' };
+  const spans = partSpans(slot.text);
+  const gone = (p: PartSpan) => !!p.recipe && normalizeName(p.recipe) === name;
+  if (!name || !spans.some(gone)) return { refused: 'missing' };
+  let text = '';
+  for (const [i, p] of spans.entries()) {
+    if (gone(p)) continue;
+    // The joiner before a part is its own, as typed.
+    if (text) text += slot.text.slice(spans[i - 1].to, p.from);
+    text += p.text;
+  }
+  const lines = body.split('\n');
+  lines[slot.line] = withText(lines[slot.line], text);
+  return { body: lines.join('\n') };
 }
 
 /**

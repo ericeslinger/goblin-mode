@@ -1374,13 +1374,15 @@ describe('the meal plan (#129)', () => {
     await t.checkItem({ id: 'meals-2026-10-19', item: 'Tue dinner' });
     const cleared = await t.planMeal({ date: '2026-10-19', slot: 'out' });
     // Only the lentils it wrote: Eric's limes, the very words Dal's would
-    // be, stay (#207), and the slot leaves the record.
+    // be, stay (#207), and the slot leaves the record. Tuesday's Dal
+    // put nothing on, and keeps an empty record saying it was fed
+    // (2026-12-05, #389).
     expect(cleared.grocery).toMatchObject({ added: 0, removed: 1 });
     expect((await body('g1'))['body']).not.toContain('lentils');
     expect((await body('g1'))['body']).toContain('- [ ] limes');
-    expect((await db.doc('users/u1/settings/modules').get()).get('kitchen.config.wrote')).toEqual(
-      {},
-    );
+    expect((await db.doc('users/u1/settings/modules').get()).get('kitchen.config.wrote')).toEqual({
+      '2026-10-19/Tue/dinner#dal': [],
+    });
   });
 
   it('takes an old list as the week’s, then starts a newer week’s own, archiving it (#207)', async () => {

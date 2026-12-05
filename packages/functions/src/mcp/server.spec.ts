@@ -209,6 +209,28 @@ describe('the MCP server', () => {
     expect(planMeal?.description).toMatch(/free text for a meal that is no recipe/);
   });
 
+  it('says a side is added with plan_meal add, and that slot replaces (#389)', async () => {
+    const passage = INSTRUCTIONS.split('\n').find((line) =>
+      line.startsWith('The meal plan (Kitchen)'),
+    )!;
+    expect(passage).toMatch(/To add a side, bread or dessert to a planned meal, use plan_meal add/);
+    expect(passage).toMatch(/plan_meal slot replaces the whole slot, so never use it to add/);
+    expect(passage).toMatch(/log_meal recipe/);
+    const { client } = await connect();
+    const tools = (await client.listTools()).tools;
+    const planMeal = tools.find((t) => t.name === 'plan_meal')!;
+    expect(Object.keys(planMeal.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(['slot', 'add', 'remove']),
+    );
+    // None of the three is required: the tool takes exactly one.
+    expect(planMeal.inputSchema.required ?? []).toEqual(['date']);
+    expect(planMeal.description).toMatch(/give exactly one/);
+    expect(planMeal.description).toMatch(/replaced: what it held/);
+    const logMeal = tools.find((t) => t.name === 'log_meal')!;
+    expect(Object.keys(logMeal.inputSchema.properties ?? {})).toContain('recipe');
+    expect(logMeal.inputSchema.required).not.toContain('recipe');
+  });
+
   it('carries the Habits passage, naming only tools it has, and says what nudges do (#324)', async () => {
     const passage = INSTRUCTIONS.split('\n').find((line) => line.startsWith('Habits (a module)'));
     expect(passage).toBeDefined();

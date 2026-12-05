@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FISH_NAME,
+  addDish,
   addSlotNote,
   isIsoDate,
   kitchenConfig,
@@ -13,6 +14,7 @@ import {
   planSlots,
   planTitle,
   ratioOf,
+  removeDish,
   setMade,
   setSlot,
   slotDishes,
@@ -222,6 +224,32 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     ]);
   });
 
+  it('takes a run of pluses with space before it as one joiner (review of #390)', () => {
+    const ab = [{ recipe: 'A' }, { recipe: 'B' }];
+    for (const text of [
+      '[[A]] + [[B]]',
+      '[[A]] + + [[B]]',
+      '[[A]] ++ [[B]]',
+      '[[A]] +[[B]]',
+      '[[A]]  +++  [[B]]',
+      '[[A]]\t+\t[[B]]',
+    ]) {
+      expect(read(text).dishes, text).toEqual(ab);
+    }
+    // No space before the plus: a word's, as before.
+    expect(read('[[Dal]]+[[Rice]]').dishes).toEqual([{ recipe: 'Dal' }]);
+    expect(read('[[Dal]]+ [[Rice]]').dishes).toEqual([{ recipe: 'Dal' }]);
+    expect(read('[[Dal]] with C++ code').dishes).toEqual([{ recipe: 'Dal' }]);
+    // A plus left at the end, or a run inside a name, joins nothing.
+    expect(slotParts('leftovers +')).toEqual([{ text: 'leftovers' }]);
+    expect(read('[[Salt ++ Pepper]] + [[Rice]]').dishes).toEqual([
+      { recipe: 'Salt ++ Pepper' },
+      { recipe: 'Rice' },
+    ]);
+    // Was 0.5 for A, the "++ half" read as A's words: now words of their own.
+    expect(read('[[A]] ++ half').ratio).toBeUndefined();
+  });
+
   it('reads a ratio only from the first dish’s own words: the lines whose meaning changed', () => {
     // Before #389 the ratio was read from all the text after the first
     // link, later links' names included. Each of these read otherwise.
@@ -243,6 +271,189 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
       ratio: undefined,
       dishes: [{ recipe: 'Cornbread', ratio: 0.5 }],
     });
+    // Found in review of #390. Was 0.5 and 2: a ratio in a words part
+    // after a " + " is no dish's.
+    expect(read('[[Dal]] + half')).toMatchObject({ ratio: undefined, dishes: [{ recipe: 'Dal' }] });
+    expect(read('[[Dal]] + x2')).toMatchObject({ ratio: undefined, dishes: [{ recipe: 'Dal' }] });
+    // Was 0.5: a later link's label counted; now it is a name, and Dal twice is 2.
+    expect(read('[[Dal]] + [[Dal|half]]')).toMatchObject({
+      ratio: 2,
+      dishes: [{ recipe: 'Dal', ratio: 2 }],
+    });
+    // Was none: a later link's name now reads as a space, so its x2 is a word.
+    expect(read('[[A]] with [[B]]x2').ratio).toBe(2);
+  });
+});
+
+describe('adding and removing one dish (#389, 2026-12-05)', () => {
+  // A week around Sunday: a line before it, a note under it, words after.
+  const week = (sunday: string, eol = '\n') =>
+    [
+      '## Week of Oct 19',
+      '',
+      '- [ ] Sat dinner: out',
+      sunday,
+      '  - the cornbread was dry',
+      'Bread from the market',
+      '',
+    ].join(eol);
+  const add = (body: string, dish: string) => addDish(body, START, 'Sun', 'dinner', dish);
+  const remove = (body: string, recipe: string) => removeDish(body, START, 'Sun', 'dinner', recipe);
+  /** Sunday's text after an add or remove, `undefined` when refused. */
+  const sundayAfter = (change: ReturnType<typeof addDish>) =>
+    'body' in change ? planSlots(change.body, START).find((s) => s.day === 'Sun')?.text : undefined;
+
+  it('adds a dish after what the slot holds, changing only that line’s text', () => {
+    const body = week('- [x] Sun dinner: [[Chili, Texan-ish]] (x2)');
+    expect(add(body, '  [[Golden Northern Cornbread]] (half recipe) ')).toEqual({
+      body: week(
+        '- [x] Sun dinner: [[Chili, Texan-ish]] (x2) + [[Golden Northern Cornbread]] (half recipe)',
+      ),
+    });
+    // Made stays made; each dish keeps its own ratio; the note stays under it.
+    const change = add(body, '[[Golden Northern Cornbread]] (half recipe)');
+    expect('body' in change && planSlots(change.body, START)[1]).toMatchObject({
+      made: true,
+      ratio: 2,
+      dishes: [
+        { recipe: 'Chili, Texan-ish', ratio: 2 },
+        { recipe: 'Golden Northern Cornbread', ratio: 0.5 },
+      ],
+      notes: ['the cornbread was dry'],
+    });
+  });
+
+  it('adds to an empty slot as its whole text, and to words after them', () => {
+    expect(add(week('- [ ] Sun dinner:'), '[[Cornbread]]')).toEqual({
+      body: week('- [ ] Sun dinner: [[Cornbread]]'),
+    });
+    expect(add(week('- [ ] Sun dinner:  '), '[[Cornbread]]')).toEqual({
+      body: week('- [ ] Sun dinner: [[Cornbread]]'),
+    });
+    expect(sundayAfter(add(week('- [ ] Sun dinner: leftovers'), '[[Cornbread]]'))).toBe(
+      'leftovers + [[Cornbread]]',
+    );
+    // A " +" left at the end is the joiner already.
+    expect(sundayAfter(add(week('- [ ] Sun dinner: leftovers +'), '[[Cornbread]]'))).toBe(
+      'leftovers + [[Cornbread]]',
+    );
+    expect(sundayAfter(add(week('- [ ] Sun dinner: delivery, Thai'), '[[Rice]]'))).toBe(
+      'delivery, Thai + [[Rice]]',
+    );
+  });
+
+  it('keeps the line as typed: its bullet, box, case, spacing, labels and a CRLF', () => {
+    expect(add(week('* [X] sun Dinner:   [[Chili|the red one]]  '), '[[Slaw]]')).toEqual({
+      body: week('* [X] sun Dinner:   [[Chili|the red one]] + [[Slaw]]  '),
+    });
+    const crlf = week('- [ ] Sun dinner: [[Chili]] + [[Cornbread|bread]] (half)', '\r\n');
+    expect(add(crlf, '[[Slaw]]')).toEqual({
+      body: week('- [ ] Sun dinner: [[Chili]] + [[Cornbread|bread]] (half) + [[Slaw]]', '\r\n'),
+    });
+    // A plus inside a name is the name's.
+    expect(sundayAfter(add(week('- [ ] Sun dinner: [[Rice]]'), '[[Salt + Pepper Shrimp]]'))).toBe(
+      '[[Rice]] + [[Salt + Pepper Shrimp]]',
+    );
+  });
+
+  it('refuses a recipe the slot has, and anything that is not one dish', () => {
+    const body = week('- [ ] Sun dinner: [[Chili]] + [[Golden Northern Cornbread|bread]]');
+    expect(add(body, '[[golden northern cornbread]] (x2)')).toEqual({ refused: 'already' });
+    expect(add(body, '[[Chili]]')).toEqual({ refused: 'already' });
+    for (const notOne of [
+      '',
+      'Cornbread',
+      'soup from [[Ma’s]]',
+      '[[Slaw]] + [[Rice]]',
+      'rice + [[Slaw]]',
+    ]) {
+      expect(add(body, notOne), notOne).toEqual({ refused: 'not-a-dish' });
+    }
+  });
+
+  it('adds a slot the plan lacks, at the end, as setSlot does', () => {
+    const body = week('- [ ] Sun dinner: [[Chili]]');
+    expect(addDish(body, START, 'Sun', 'lunch', '[[Slaw]]')).toEqual({
+      body: setSlot(body, START, 'Sun', 'lunch', '[[Slaw]]'),
+    });
+  });
+
+  it('removes one dish with its joiner, every other part kept as typed', () => {
+    const three =
+      '- [ ] Sun dinner: [[Chili, Texan-ish]] (x2) + [[Golden Northern Cornbread]] (half recipe) + [[Slaw]]';
+    expect(remove(week(three), 'Golden Northern Cornbread')).toEqual({
+      body: week('- [ ] Sun dinner: [[Chili, Texan-ish]] (x2) + [[Slaw]]'),
+    });
+    // The first dish takes the joiner after it.
+    expect(sundayAfter(remove(week(three), '[[Chili, Texan-ish]]'))).toBe(
+      '[[Golden Northern Cornbread]] (half recipe) + [[Slaw]]',
+    );
+    expect(sundayAfter(remove(week(three), 'slaw'))).toBe(
+      '[[Chili, Texan-ish]] (x2) + [[Golden Northern Cornbread]] (half recipe)',
+    );
+    // Joiners as typed; the words of a dish's own part go with it.
+    const spaced = week('- [ ] Sun dinner: [[A]]  +  [[B]] with rice   + [[C]]');
+    expect(sundayAfter(remove(spaced, 'B'))).toBe('[[A]]   + [[C]]');
+    expect(sundayAfter(remove(spaced, 'A'))).toBe('[[B]] with rice   + [[C]]');
+  });
+
+  it('adds and removes across a doubled or unspaced plus, the joiners as typed', () => {
+    expect(sundayAfter(remove(week('- [ ] Sun dinner: [[A]] + + [[B]]'), 'A'))).toBe('[[B]]');
+    expect(sundayAfter(remove(week('- [ ] Sun dinner: [[A]] + + [[B]]'), 'B'))).toBe('[[A]]');
+    expect(sundayAfter(remove(week('- [ ] Sun dinner: [[A]] +[[B]]'), 'A'))).toBe('[[B]]');
+    expect(sundayAfter(remove(week('- [ ] Sun dinner: [[A]] ++ [[B]] + [[C]]'), 'B'))).toBe(
+      '[[A]] + [[C]]',
+    );
+    expect(sundayAfter(remove(week('- [ ] Sun dinner: [[A]] + [[B]] ++ [[C]]'), 'B'))).toBe(
+      '[[A]] ++ [[C]]',
+    );
+    expect(sundayAfter(add(week('- [ ] Sun dinner: [[A]] ++ [[B]]'), '[[B]]'))).toBeUndefined();
+    expect(sundayAfter(add(week('- [ ] Sun dinner: leftovers ++'), '[[C]]'))).toBe(
+      'leftovers ++ [[C]]',
+    );
+    // A plus with no space before it is a word's: [[Rice]] is no dish to remove.
+    expect(remove(week('- [ ] Sun dinner: [[Dal]]+[[Rice]]'), 'Rice')).toEqual({
+      refused: 'missing',
+    });
+  });
+
+  it('leaves the words when the dishes go, and an empty slot when nothing is left', () => {
+    expect(remove(week('- [ ] Sun dinner: leftovers + [[Cornbread]]'), '[[Cornbread]]')).toEqual({
+      body: week('- [ ] Sun dinner: leftovers'),
+    });
+    expect(
+      sundayAfter(remove(week('- [ ] Sun dinner: [[Dal]] + rice + [[dal]] (half)'), 'Dal')),
+    ).toBe('rice');
+    // The last dish: an empty slot, its box and its notes as they were.
+    expect(remove(week('- [x] Sun dinner: [[Cornbread]] (half)'), 'Cornbread')).toEqual({
+      body: week('- [x] Sun dinner:'),
+    });
+  });
+
+  it('removes by the link’s name, not its label, keeping labels, a CRLF and a plus in a name', () => {
+    const labelled = week(
+      '- [ ] Sun dinner: [[Chili|the red one]] + [[Golden Northern Cornbread|cornbread]]',
+      '\r\n',
+    );
+    expect(remove(labelled, 'golden northern cornbread')).toEqual({
+      body: week('- [ ] Sun dinner: [[Chili|the red one]]', '\r\n'),
+    });
+    expect(remove(labelled, '[[Golden Northern Cornbread|anything]]')).toEqual({
+      body: week('- [ ] Sun dinner: [[Chili|the red one]]', '\r\n'),
+    });
+    expect(remove(labelled, 'cornbread')).toEqual({ refused: 'missing' });
+    expect(
+      sundayAfter(remove(week('- [ ] Sun dinner: [[Salt + Pepper Shrimp]] + [[Rice]]'), 'Rice')),
+    ).toBe('[[Salt + Pepper Shrimp]]');
+  });
+
+  it('refuses a dish the slot does not have, and a slot the plan lacks', () => {
+    const body = week('- [ ] Sun dinner: leftovers from [[Ma’s]] + [[Chili]]');
+    // A link inside words is no dish.
+    expect(remove(body, 'Ma’s')).toEqual({ refused: 'missing' });
+    expect(remove(body, 'Slaw')).toEqual({ refused: 'missing' });
+    expect(remove(body, '')).toEqual({ refused: 'missing' });
+    expect(removeDish(body, START, 'Sun', 'lunch', 'Chili')).toEqual({ refused: 'no-slot' });
   });
 });
 

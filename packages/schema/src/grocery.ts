@@ -201,16 +201,16 @@ export function dishKey(slot: string, recipe: string): string {
 
 /**
  * The record without the slots of weeks older than the list's (#207),
- * so it stays small; a list with no week keeps it all.
+ * so it stays small; a list with no week keeps it all. An empty entry
+ * is kept (2026-12-05, #389): it says the dish was fed and put nothing
+ * on, everything being listed or on hand.
  */
 export function pruneWrote(
   wrote: Readonly<Record<string, string[]>>,
   listStart: string | undefined,
 ): Record<string, string[]> {
   return Object.fromEntries(
-    Object.entries(wrote).filter(
-      ([key, lines]) => lines.length && (!listStart || key.split('/')[0] >= listStart),
-    ),
+    Object.entries(wrote).filter(([key]) => !listStart || key.split('/')[0] >= listStart),
   );
 }
 
@@ -227,6 +227,14 @@ export function pruneWrote(
  * slot's record from before 2026-12-05, under the slot's own key, is
  * its first dish's, which was the only one that fed. The record comes
  * back with the gone dishes' lines out and the new ones in.
+ *
+ * A dish fed has a record, empty when it put nothing on (2026-12-05).
+ * So a dish left as it was with no record at all was never fed: typed
+ * by hand in Edit as text (2026-10-18), or planned before the list or
+ * the record was there. The slot changing feeds it too, as a new one
+ * (2026-12-05, #389), so a typed main that gets a side is shopped for.
+ * A dish with a record is left alone whatever became of its lines:
+ * ticked, deleted, or cleared by Done shopping, which keeps the record.
  */
 export function replanGrocery(
   listBody: string,
@@ -254,7 +262,13 @@ export function replanGrocery(
     (a.ratio ?? 1) === (b.ratio ?? 1);
   const gone = before.filter((b) => !after.some((a) => same(a, b)));
   const kept = after.filter((a) => before.some((b) => same(a, b)));
-  const fresh = after.filter((a) => !before.some((b) => same(a, b)));
+  // A dish kept that was never fed is fed now, as a new one (2026-12-05).
+  const unfed = kept.filter((d) => {
+    const own = key(d);
+    return own !== undefined && record[own] === undefined;
+  });
+  // In the slot's order, so an item two dishes need is the first's, as when planned at once.
+  const fresh = after.filter((a) => unfed.includes(a) || !before.some((b) => same(a, b)));
   if (!gone.length && !fresh.length) return { body: listBody, added: 0, removed: 0, wrote: record };
   let body = listBody;
   let removed = 0;
@@ -273,16 +287,17 @@ export function replanGrocery(
     for (const k of out.keys) keys.add(k);
     delete record[own];
   }
-  const note = (d: PlannedDinner, put: string[]) => {
+  const note = (d: PlannedDinner, put: string[], fed = false) => {
     const own = key(d);
-    if (own && put.length) record[own] = [...(record[own] ?? []), ...put];
+    if (own && (put.length || fed)) record[own] = [...(record[own] ?? []), ...put];
   };
   let added = 0;
   for (const d of fresh) {
     const next = addDinner(body, lines(d), remembered, skip);
     body = next.body;
     added += next.added;
-    note(d, next.lines);
+    // Recorded even when nothing went on: fed, so never fed again.
+    note(d, next.lines, true);
   }
   // An item a gone dish's line stood for that another dinner on the
   // plan still needs (the same recipe twice in a week, or a dish left
