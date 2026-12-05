@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import { RECORDS, isCollectionHome } from '@mossgoblin/schema';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -34,6 +35,16 @@ const modules = readdirSync(TOOLS_DIR)
  * as its `paths` function is).
  */
 const MODULE_COLLECTIONS = ['habits', 'habitLogs', 'attachments', 'feeds', 'feedItems'] as const;
+
+/**
+ * The registered records (2026-12-05, #392) a module reaches with a
+ * collection helper of its own, as it did before the registry: habits,
+ * declared by hand (#324) and re-declared in the registry unchanged.
+ * Every other registered record is reached only through `ctx.records`
+ * (mcp/records.ts), which seals, checks and records each write; a record
+ * moved onto it leaves this list, and none joins it.
+ */
+const RECORD_HELPERS_BEFORE_REGISTRY = ['habits', 'habitLogs'] as const;
 
 /** The one shape a module collection helper may take. */
 const helperShape = (name: string) =>
@@ -262,6 +273,9 @@ const DB_TAKERS: Record<string, { from: string; db: number }> = {
   // argument it takes its db in (review of #362, 2026-12-01).
   searchItems: { from: '../../reader/firestore-store', db: 0 },
   storeSuggestions: { from: '../../organize/store', db: 0 },
+  // The records seam (2026-12-05, #392): only tools.ts imports it by this
+  // specifier, to make `ctx.records`; a module reaches records through that.
+  recordsOf: { from: './records', db: 0 },
 };
 
 /**
@@ -1115,5 +1129,44 @@ describe('the note text boundary', () => {
       );
       expect(chained, file).toEqual([]);
     }
+  });
+});
+
+// Registered records (2026-12-05, #392): reached through `ctx.records`,
+// whose seam (mcp/records.ts) writes only sealed merges.
+describe('the records seam', () => {
+  const collections = RECORDS.flatMap((d) => (isCollectionHome(d.home) ? [d.home.collection] : []));
+
+  it('lets a module reach a registered record only through ctx.records', () => {
+    // The helpers kept from before the registry are of registered records.
+    for (const c of RECORD_HELPERS_BEFORE_REGISTRY) expect(collections).toContain(c);
+    const others = collections.filter(
+      (c) => !(RECORD_HELPERS_BEFORE_REGISTRY as readonly string[]).includes(c),
+    );
+    // No collection helper, and no path to the collection, for any other.
+    for (const c of others) {
+      expect(MODULE_COLLECTIONS as readonly string[]).not.toContain(c);
+      for (const { file, lines } of checked()) {
+        const named = lines.filter((l) => new RegExp(`paths\\.${c}\\(|['"\`/]${c}['"\`/]`).test(l));
+        expect(named, `${file} names ${c}`).toEqual([]);
+      }
+    }
+    // The context's member is the seam's, made only in tools.ts.
+    const made = source.match(/recordsOf\(/g) ?? [];
+    expect(made).toHaveLength(1);
+    for (const m of modules)
+      expect(m.source, m.name).not.toMatch(/recordsOf\(|import (?!type)[^;]*from '\.\.\/records'/);
+  });
+
+  it('writes a record only as a merge, in one transaction with its activity entry', () => {
+    const seam = readFileSync(new URL('./records.ts', import.meta.url), 'utf8');
+    const writes = [...seam.matchAll(/\b(\w+)\.(set|update|create|add|delete)\(/g)].map(
+      (m) => m[0],
+    );
+    expect(writes.filter((w) => w !== 'FieldValue.delete(')).toEqual(['tx.set(', 'tx.set(']);
+    expect(seam).toMatch(/tx\.set\(ref, write, \{ merge: true \}\);\n\s*tx\.set\(\.\.\.activity\(/);
+    // Sealed by the codec, and checked whole before it is sent.
+    expect(seam).toMatch(/await codec\.sealRegistered\(def, id, set\)/);
+    expect(seam).toMatch(/def\.schema\.safeParse\(checked\)/);
   });
 });

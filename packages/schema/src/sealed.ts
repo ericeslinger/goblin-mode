@@ -208,7 +208,27 @@ export function recordAadFor<C extends SealedRecordCollection>(
     : undefined;
   if (!fields) throw new RangeError(`not a collection of sealed records: ${collection}`);
   if (!fields.includes(field)) throw new RangeError(`not a sealed ${collection} field: ${field}`);
-  return lengthPrefixed(['mossgoblin/record-field', uid, collection, docId, field]);
+  return recordFieldAad(uid, collection, docId, field);
+}
+
+/**
+ * The bytes every record field's authenticated data is made of: user,
+ * collection, document id and the field's concrete path, length-prefixed
+ * after `mossgoblin/record-field`. Unchecked: `recordAadFor` checks a
+ * record about notes against SEALED_RECORD_FIELDS, `habitAnswerAadFor` a
+ * day, and the records registry a registered record's sealed paths
+ * (`recordPathAad`, records/codec.ts, 2026-12-05), each before it comes
+ * here, so all three bind alike and none opens as another.
+ */
+export function recordFieldAad(
+  uid: string,
+  collection: string,
+  docId: string,
+  path: string,
+): Uint8Array<ArrayBuffer> {
+  if (!uid) throw new RangeError('a record field aad needs a uid');
+  if (!docId) throw new RangeError('a record field aad needs a document id');
+  return lengthPrefixed(['mossgoblin/record-field', uid, collection, docId, path]);
 }
 
 /**
@@ -232,7 +252,10 @@ export function habitAnswerAadFor(
   if (!/^(0[1-9]|[12]\d|3[01])$/.test(day)) {
     throw new RangeError(`not a day of the month: ${day}`);
   }
-  return lengthPrefixed(['mossgoblin/record-field', uid, 'habitLogs', logId, `days.${day}.answer`]);
+  // The registry's sealed path `days.*.answer` (records/registry.ts),
+  // the same bytes `recordPathAad` gives it; padding stays this
+  // module's (habit-answer.ts).
+  return recordFieldAad(uid, 'habitLogs', logId, `days.${day}.answer`);
 }
 
 /**

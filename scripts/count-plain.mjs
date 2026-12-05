@@ -27,9 +27,16 @@
 // (`gcloud auth application-default login`). --emulator reads the
 // emulator; FIRESTORE_EMULATOR_HOST set without --emulator is refused,
 // so a variable left in the shell never stands in for the project.
-// Exit 0 when nothing is stored plain; 1 when something is, or a value
-// was not understood; 2 when nothing was read, or on an error. README,
-// Checks, says how to run it and read it.
+// Since 2026-12-05 (#392) it also reads every collection the records
+// registry declares (packages/schema/src/records/registry.ts), counts
+// the sealed paths of those that have them as kinds of their own, and
+// counts every record by its stored version, so that when no document
+// of an old version is left its upgrade step can go.
+// Exit 0 when nothing is stored plain and every record is at its
+// current version; 1 when something is plain, a value was not
+// understood, or a record is at an old or unknown version; 2 when
+// nothing was read, or on an error. README, Checks, says how to run it
+// and read it.
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -47,8 +54,9 @@ Counts what is stored plain in a garden's Firestore, read only.
                   FIRESTORE_EMULATOR_HOST must not be set
   --help          this
 
-Exit status: 0 nothing stored plain; 1 something is, or a value was not
-understood; 2 nothing was read, or an error.`;
+Exit status: 0 nothing stored plain, every record at its current version;
+1 something is plain, a value was not understood, or a record is at an
+old or unknown version; 2 nothing was read, or an error.`;
 
 /** A page of documents, as each collection is read. */
 export const PAGE = 300;
@@ -150,7 +158,11 @@ export async function* pages(db, path, byId, size = PAGE) {
   }
 }
 
-/** The kinds, in the order the report gives them, and how it names each. */
+/**
+ * The kinds, in the order the report gives them, and how it names each;
+ * the registered records holding sealed text follow, from the
+ * classifier's RECORD_CENSUS (`kindsOf`).
+ */
 export const KINDS = [
   ['note', 'notes'],
   ['version', 'history versions'],
@@ -158,15 +170,19 @@ export const KINDS = [
   ['proposal', 'suggestions'],
   ['run', 'runs'],
   ['activity', 'activity entries'],
-  ['habitLog', 'habit logs'],
 ];
 
-/** The collections under users/{uid} read whole, by kind. */
+/** Every kind the census counts with `classifier`, in report order. */
+export function kindsOf(classifier) {
+  const records = classifier.RECORD_CENSUS.filter((r) => r.sealed);
+  return [...KINDS, ...records.map((r) => [r.kind, r.label])];
+}
+
+/** The collections under users/{uid} read whole, by kind; then the records. */
 const TOP = [
   ['proposal', 'proposals'],
   ['run', 'runs'],
   ['activity', 'activity'],
-  ['habitLog', 'habitLogs'],
 ];
 
 const RUN_STATUSES = ['done', 'failed', 'requested', 'working', 'other'];
@@ -197,9 +213,37 @@ function emptyTally() {
  * @param {{ uid?: string, byId: unknown, size?: number }} options
  */
 export async function census(db, classifier, { uid, byId, size = PAGE }) {
-  const { censusOf, shownId } = classifier;
-  const kinds = Object.fromEntries(KINDS.map(([k]) => [k, emptyTally()]));
-  const report = { users: 0, usersRead: 0, read: 0, kinds, orphans: 0 };
+  const { censusOf, shownId, recordVersionOf, RECORD_CENSUS } = classifier;
+  const order = kindsOf(classifier);
+  const kinds = Object.fromEntries(order.map(([k]) => [k, emptyTally()]));
+  const records = Object.fromEntries(
+    RECORD_CENSUS.map((r) => [
+      r.kind,
+      {
+        label: r.label,
+        version: r.version,
+        read: 0,
+        versions: {},
+        old: 0,
+        newer: 0,
+        other: 0,
+        docs: [],
+      },
+    ]),
+  );
+  const report = { users: 0, usersRead: 0, read: 0, kinds, order, records, orphans: 0 };
+
+  // A record's version, never a value but `v` (2026-12-05).
+  const version = (kind, path, id, data) => {
+    const r = records[kind];
+    const { v, state } = recordVersionOf(kind, data);
+    r.read++;
+    r.versions[v] = (r.versions[v] ?? 0) + 1;
+    if (state !== 'current') {
+      r[state]++;
+      r.docs.push({ path: `${path}/${id}`, v });
+    }
+  };
 
   const count = (kind, path, id, data) => {
     const c = censusOf(kind, id, data);
@@ -260,7 +304,17 @@ export async function census(db, classifier, { uid, byId, size = PAGE }) {
       const path = `users/${u}/${sub}`;
       for await (const d of pages(db, path, byId, size)) count(kind, path, d.id, d.data());
     }
-    if (report.read > before) report.usersRead++;
+    let recordsRead = 0;
+    for (const r of RECORD_CENSUS) {
+      const path = `users/${u}/${r.collection}`;
+      for await (const d of pages(db, path, byId, size)) {
+        recordsRead++;
+        const data = d.data();
+        if (r.sealed) count(r.kind, path, d.id, data);
+        version(r.kind, path, d.id, data);
+      }
+    }
+    if (report.read > before || recordsRead > 0) report.usersRead++;
   }
   return report;
 }
@@ -278,11 +332,28 @@ export function totals(report) {
   };
 }
 
-/** The exit status a report gives: 2 when nothing was read, 1 when anything is plain or odd. */
+/** Records read, and those at an old, a newer or an unknown version, and in how many records. */
+export function recordTotals(report) {
+  const all = Object.values(report.records ?? {});
+  const sum = (key) => all.reduce((n, r) => n + r[key], 0);
+  return {
+    read: sum('read'),
+    old: sum('old'),
+    oldRecords: all.filter((r) => r.old > 0).length,
+    newer: sum('newer'),
+    other: sum('other'),
+  };
+}
+
+/**
+ * The exit status a report gives: 2 when nothing was read, 1 when
+ * anything is plain or odd, or a record is not at its current version.
+ */
 export function exitStatus(report) {
-  if (report.read === 0 || report.users === 0) return 2;
+  if ((report.read === 0 && recordTotals(report).read === 0) || report.users === 0) return 2;
   const t = totals(report);
-  return t.plain > 0 || t.odd > 0 ? 1 : 0;
+  const r = recordTotals(report);
+  return t.plain > 0 || t.odd > 0 || r.old > 0 || r.newer > 0 || r.other > 0 ? 1 : 0;
 }
 
 /**
@@ -308,12 +379,13 @@ export function format(report, { where, at, ids = false }) {
       'Paths name notes by id, and a concept id spells its name: for your eyes, or this chat, only.',
     );
   }
+  const order = report.order ?? KINDS;
   lines.push(
     `users: ${report.users}`,
     '',
     row('kind', 'read', 'sealed', 'plain', 'not understood', 'no text'),
   );
-  for (const [kind, name] of KINDS) {
+  for (const [kind, name] of order) {
     const t = report.kinds[kind];
     lines.push(row(name, t.read, t.sealed, t.plain, t.odd, t.none));
   }
@@ -323,7 +395,7 @@ export function format(report, { where, at, ids = false }) {
       `Notes no longer stored whose History or replaced texts remain: ${report.orphans} (counted above).`,
     );
   }
-  for (const [kind, name] of KINDS) {
+  for (const [kind, name] of order) {
     const t = report.kinds[kind];
     const fields = Object.entries(t.fields);
     const plain = fields.filter(([, f]) => f.plain > 0);
@@ -358,6 +430,43 @@ export function format(report, { where, at, ids = false }) {
   }
   const t = totals(report);
   const docs = (n) => `${n} document${n === 1 ? '' : 's'}`;
+  // Records by version (2026-12-05): an upgrade step goes only when no
+  // document of its version is left.
+  const r = recordTotals(report);
+  if (r.read > 0) {
+    lines.push('', 'records by version:');
+    for (const rec of Object.values(report.records)) {
+      if (!rec.read) continue;
+      const said = Object.entries(rec.versions)
+        .sort(([a], [b]) => (a === 'other' ? 1 : b === 'other' ? -1 : Number(a) - Number(b)))
+        .map(([v, n]) => {
+          const what =
+            v === 'other'
+              ? 'not a version'
+              : Number(v) === rec.version
+                ? 'current'
+                : Number(v) < rec.version
+                  ? 'old'
+                  : 'newer than this census';
+          return `${v === 'other' ? '' : 'v'}${v} ${n} (${what})`;
+        });
+      lines.push(`  ${rec.label}: ${said.join(', ')}`);
+      if (ids) for (const d of rec.docs) lines.push(`    ${d.path}  version ${d.v}`);
+    }
+    if (r.old) {
+      lines.push(
+        `Old versions: ${docs(r.old)} in ${r.oldRecords} record${r.oldRecords === 1 ? '' : 's'} still read through an upgrade step; keep it.`,
+      );
+    }
+    if (r.newer || r.other) {
+      lines.push(
+        `Not understood: ${docs(r.newer + r.other)} at a version this census does not know; run it from the newest code.`,
+      );
+    }
+    if (!r.old && !r.newer && !r.other) {
+      lines.push('Every record is at its current version.');
+    }
+  }
   lines.push(
     '',
     `Read ${docs(report.read)} for ${report.users} user${report.users === 1 ? '' : 's'}.`,

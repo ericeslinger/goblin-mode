@@ -241,9 +241,18 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isOwner(uid);
 
+      // A note's kind may be fenced off once it is held as a record, and
+      // its meta holds only the registered kinds (isNoteKindOpen and
+      // isNoteMeta, generated from the records registry, 2026-12-05).
       match /notes/{noteId} {
         allow read, delete: if isOwner(uid);
-        allow create, update: if isOwner(uid) && isValidNote(request.resource.data);
+        allow create: if isOwner(uid) && isValidNote(request.resource.data)
+          && isNoteKindOpen(request.resource.data.kind)
+          && isNoteMeta(request.resource.data, request.resource.data);
+        allow update: if isOwner(uid) && isValidNote(request.resource.data)
+          && (request.resource.data.kind == resource.data.kind
+            || isNoteKindOpen(request.resource.data.kind))
+          && isNoteMeta(request.resource.data, resource.data);
 
         match /history/{versionId} {
           allow read: if isOwner(uid);
@@ -381,6 +390,10 @@ service cloud.firestore {
       // check). Review of #327, 2026-11-21: each choice, each day entry
       // and the days a month has are checked too; the rules language has
       // no loop, so a list or a map is read index by index or key by key.
+      // Since 2026-12-05 (#392) the match blocks, the id patterns, the
+      // days' keys and the per-day checks are generated from the records
+      // registry (below, isHabitRecord and isHabitLogRecord), which calls
+      // these.
       function isHabitInBounds(data) {
         return data.name.size() >= 1 && data.name.size() <= 80
           && data.tz.size() >= 1 && data.tz.size() <= 64
@@ -435,89 +448,110 @@ service cloud.firestore {
           && (!('noteId' in e) || (e.state == 'done' && e.noteId.size() >= 1));
       }
 
-      // A log's days: keyed "01" to "31", and no day the month lacks
-      // (the 31st of a 30-day month, February 29 of a common year).
+      // A log's days: no day the month lacks (the 31st of a 30-day
+      // month, February 29 of a common year). That they are keyed "01"
+      // to "31" is the generated isHabitLogRecord's.
       function isHabitMonthDays(month, days) {
         let year = int(month.split('-')[0]);
         let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        return days.keys().hasOnly(['01', '02', '03', '04', '05', '06',
-            '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19',
-            '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'])
-          && (!('31' in days) || month.matches('[0-9]{4}-(0[13578]|1[02])'))
+        return (!('31' in days) || month.matches('[0-9]{4}-(0[13578]|1[02])'))
           && (!('30' in days) || !month.matches('[0-9]{4}-02'))
           && (!('29' in days) || !month.matches('[0-9]{4}-02') || leap);
       }
 
-      // The entries a write adds, changes or removes, `changed` (a
-      // create: all of them), each, unless removed, a check-in. An entry
-      // left as it was passed this check when it was written, and is
-      // not read again. At most four a write (review of #327,
-      // 2026-11-21): a request may evaluate 1,000 expressions, a checked
-      // entry costs about 150, and the emulator refused a sixth answered
-      // entry on a full month, so a full month is built a few days a
-      // write; a tick is one.
-      function isHabitEntries(days, changed) {
-        return changed.size() <= 4
-          && (!('01' in changed) || !('01' in days) || isHabitEntry(days['01']))
-          && (!('02' in changed) || !('02' in days) || isHabitEntry(days['02']))
-          && (!('03' in changed) || !('03' in days) || isHabitEntry(days['03']))
-          && (!('04' in changed) || !('04' in days) || isHabitEntry(days['04']))
-          && (!('05' in changed) || !('05' in days) || isHabitEntry(days['05']))
-          && (!('06' in changed) || !('06' in days) || isHabitEntry(days['06']))
-          && (!('07' in changed) || !('07' in days) || isHabitEntry(days['07']))
-          && (!('08' in changed) || !('08' in days) || isHabitEntry(days['08']))
-          && (!('09' in changed) || !('09' in days) || isHabitEntry(days['09']))
-          && (!('10' in changed) || !('10' in days) || isHabitEntry(days['10']))
-          && (!('11' in changed) || !('11' in days) || isHabitEntry(days['11']))
-          && (!('12' in changed) || !('12' in days) || isHabitEntry(days['12']))
-          && (!('13' in changed) || !('13' in days) || isHabitEntry(days['13']))
-          && (!('14' in changed) || !('14' in days) || isHabitEntry(days['14']))
-          && (!('15' in changed) || !('15' in days) || isHabitEntry(days['15']))
-          && (!('16' in changed) || !('16' in days) || isHabitEntry(days['16']))
-          && (!('17' in changed) || !('17' in days) || isHabitEntry(days['17']))
-          && (!('18' in changed) || !('18' in days) || isHabitEntry(days['18']))
-          && (!('19' in changed) || !('19' in days) || isHabitEntry(days['19']))
-          && (!('20' in changed) || !('20' in days) || isHabitEntry(days['20']))
-          && (!('21' in changed) || !('21' in days) || isHabitEntry(days['21']))
-          && (!('22' in changed) || !('22' in days) || isHabitEntry(days['22']))
-          && (!('23' in changed) || !('23' in days) || isHabitEntry(days['23']))
-          && (!('24' in changed) || !('24' in days) || isHabitEntry(days['24']))
-          && (!('25' in changed) || !('25' in days) || isHabitEntry(days['25']))
-          && (!('26' in changed) || !('26' in days) || isHabitEntry(days['26']))
-          && (!('27' in changed) || !('27' in days) || isHabitEntry(days['27']))
-          && (!('28' in changed) || !('28' in days) || isHabitEntry(days['28']))
-          && (!('29' in changed) || !('29' in days) || isHabitEntry(days['29']))
-          && (!('30' in changed) || !('30' in days) || isHabitEntry(days['30']))
-          && (!('31' in changed) || !('31' in days) || isHabitEntry(days['31']));
-      }
-
-      // A habit's id is generated or derived, and never holds the
-      // underscore that joins it to a month in a log's id.
-      match /habits/{habitId} {
-        allow read, delete: if isOwner(uid);
-        allow create, update: if isOwner(uid) && habitId.matches('[A-Za-z0-9-]{1,64}')
-          && isValidHabit(request.resource.data) && isHabitInBounds(request.resource.data);
-      }
-
-      // A log's own fields: its id, habit, month and the days it has.
-      function isHabitLog(logId, data) {
-        return isValidHabitLog(data)
-          && data.habit.matches('[A-Za-z0-9-]{1,64}')
+      // A log's own bounds: its habit and month, and the days the month
+      // has. Its id, derived from them, and the at most four entries a
+      // write adds or changes are the generated isHabitLogRecord's and
+      // isHabitLogDaysChanged's (review of #327, 2026-11-21: a request
+      // may evaluate 1,000 expressions, a checked entry costs about 150,
+      // and the emulator refused a sixth answered entry on a full month,
+      // so a full month is built a few days a write; a tick is one).
+      function isHabitLogInBounds(data) {
+        return data.habit.matches('[A-Za-z0-9-]{1,64}')
           && data.month.matches('[0-9]{4}-(0[1-9]|1[0-2])')
-          && logId == data.habit + '_' + data.month
           && isHabitMonthDays(data.month, data.days);
       }
 
-      // A habit's check-ins for a month, at the id its habit and month
-      // derive, keyed by the day of the month: so at most 31.
-      match /habitLogs/{logId} {
+      // AUTOGENERATED RECORDS BEGIN: npm run rules:gen. Do not edit by hand.
+      // From the records registry (packages/schema/src/records/registry.ts).
+
+      // Note kinds now held as records (the cutover fence): none yet.
+      function isNoteKindOpen(kind) {
+        return true;
+      }
+
+      // A note's meta (`Note.meta.<kind>`): no kind is registered, so none.
+      function isNoteMeta(next, prev) {
+        return !('meta' in next);
+      }
+
+      // Habit (habits), at habits/{id}.
+      function isHabitRecord(id, data) {
+        return id.matches('[A-Za-z0-9-]{1,64}')
+          && isValidHabit(data)
+          && isHabitInBounds(data);
+      }
+
+      match /habits/{id} {
         allow read, delete: if isOwner(uid);
-        allow create: if isOwner(uid) && isHabitLog(logId, request.resource.data)
-          && isHabitEntries(request.resource.data.days, request.resource.data.days.keys().toSet());
-        allow update: if isOwner(uid) && isHabitLog(logId, request.resource.data)
-          && isHabitEntries(request.resource.data.days,
+        allow create, update: if isOwner(uid) && isHabitRecord(id, request.resource.data);
+      }
+
+      // HabitLog (habits), at habitLogs/{id}.
+      function isHabitLogRecord(id, data) {
+        return id.matches('[A-Za-z0-9-]{1,64}_[0-9]{4}-(0[1-9]|1[0-2])')
+          && isValidHabitLog(data)
+          && id == data.habit + '_' + data.month
+          && data.days is map && data.days.keys().hasOnly(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'])
+          && isHabitLogInBounds(data);
+      }
+
+      // Each entry of days a write adds or changes (`changed`), at most
+      // 4; an entry left as it was passed when it was written.
+      function isHabitLogDaysChanged(m, changed) {
+        return changed.size() <= 4
+          && (!('01' in changed) || !('01' in m) || isHabitEntry(m['01']))
+          && (!('02' in changed) || !('02' in m) || isHabitEntry(m['02']))
+          && (!('03' in changed) || !('03' in m) || isHabitEntry(m['03']))
+          && (!('04' in changed) || !('04' in m) || isHabitEntry(m['04']))
+          && (!('05' in changed) || !('05' in m) || isHabitEntry(m['05']))
+          && (!('06' in changed) || !('06' in m) || isHabitEntry(m['06']))
+          && (!('07' in changed) || !('07' in m) || isHabitEntry(m['07']))
+          && (!('08' in changed) || !('08' in m) || isHabitEntry(m['08']))
+          && (!('09' in changed) || !('09' in m) || isHabitEntry(m['09']))
+          && (!('10' in changed) || !('10' in m) || isHabitEntry(m['10']))
+          && (!('11' in changed) || !('11' in m) || isHabitEntry(m['11']))
+          && (!('12' in changed) || !('12' in m) || isHabitEntry(m['12']))
+          && (!('13' in changed) || !('13' in m) || isHabitEntry(m['13']))
+          && (!('14' in changed) || !('14' in m) || isHabitEntry(m['14']))
+          && (!('15' in changed) || !('15' in m) || isHabitEntry(m['15']))
+          && (!('16' in changed) || !('16' in m) || isHabitEntry(m['16']))
+          && (!('17' in changed) || !('17' in m) || isHabitEntry(m['17']))
+          && (!('18' in changed) || !('18' in m) || isHabitEntry(m['18']))
+          && (!('19' in changed) || !('19' in m) || isHabitEntry(m['19']))
+          && (!('20' in changed) || !('20' in m) || isHabitEntry(m['20']))
+          && (!('21' in changed) || !('21' in m) || isHabitEntry(m['21']))
+          && (!('22' in changed) || !('22' in m) || isHabitEntry(m['22']))
+          && (!('23' in changed) || !('23' in m) || isHabitEntry(m['23']))
+          && (!('24' in changed) || !('24' in m) || isHabitEntry(m['24']))
+          && (!('25' in changed) || !('25' in m) || isHabitEntry(m['25']))
+          && (!('26' in changed) || !('26' in m) || isHabitEntry(m['26']))
+          && (!('27' in changed) || !('27' in m) || isHabitEntry(m['27']))
+          && (!('28' in changed) || !('28' in m) || isHabitEntry(m['28']))
+          && (!('29' in changed) || !('29' in m) || isHabitEntry(m['29']))
+          && (!('30' in changed) || !('30' in m) || isHabitEntry(m['30']))
+          && (!('31' in changed) || !('31' in m) || isHabitEntry(m['31']));
+      }
+
+      match /habitLogs/{id} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isHabitLogRecord(id, request.resource.data)
+          && isHabitLogDaysChanged(request.resource.data.days, request.resource.data.days.keys().toSet());
+        allow update: if isOwner(uid) && isHabitLogRecord(id, request.resource.data)
+          && isHabitLogDaysChanged(request.resource.data.days,
             request.resource.data.days.diff(resource.data.days).affectedKeys());
       }
+      // AUTOGENERATED RECORDS END
     }
 
     // A note's public copy (2026-11-26, Eric; DESIGN.md, Sharing a public

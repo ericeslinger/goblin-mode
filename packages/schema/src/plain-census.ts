@@ -18,33 +18,69 @@
 // wording counts as plain, and a value of a type it does not expect is
 // `other`, which the script reports as not understood.
 //
+// Since 2026-12-05 (#392) the registered records (records/registry.ts)
+// are counted from their definitions: each record with sealed paths is
+// a kind, its paths its fields (a `*` key counted under the path without
+// it, `days.answer`), and every record is counted by its stored version
+// (`recordVersionOf`), so the script can say when no document of an old
+// version is left and its upgrade step can go.
+//
 // Not exported from index.ts: no app or function imports it, and the
 // script bundles this file by path (unused.mjs counts it as an entry).
 import { ConceptType, Note } from './model';
+import { type RecordDef, isCollectionHome } from './records/def';
+import { recordVersion } from './records/codec';
+import { RECORDS } from './records/registry';
 import { RunStatus } from './runs';
 import { SEALED_FIELDS, SEALED_RECORD_FIELDS, type SealedField, isSealed } from './sealed';
 import { isKeyedHash } from './text-hash';
 
 type Data = Record<string, unknown>;
 
+/** A registered record's census kind: its name, camelCase. */
+const recordKind = (d: RecordDef) => d.name[0].toLowerCase() + d.name.slice(1);
+
+/**
+ * The registered records the census reads (2026-12-05), in the order
+ * the report gives them: each by its kind (the name, camelCase), its
+ * collection under `users/{uid}`, how the report names it, whether it
+ * holds sealed text (so is also a kind of `censusOf`) and its current
+ * version. Note meta is counted with its notes, not here.
+ */
+export const RECORD_CENSUS: readonly {
+  kind: string;
+  collection: string;
+  label: string;
+  sealed: boolean;
+  version: number;
+}[] = RECORDS.filter((d) => isCollectionHome(d.home)).map((d) => ({
+  kind: recordKind(d),
+  collection: (d.home as { collection: string }).collection,
+  label: `${d.name.replace(/(?<=[a-z0-9])([A-Z])/g, ' $1').toLowerCase()}s`,
+  sealed: d.sealed.length > 0,
+  version: d.version,
+}));
+
 /**
  * The documents the census reads, all under `users/{uid}`: `note`
  * (`notes`, archived and in Trash too), `version` (`notes/{id}/history`),
  * `replaced` (`notes/{id}/replaced`), `proposal` (`proposals`), `run`
- * (`runs`), `activity` and `habitLog` (`habitLogs`). The rest is plain
- * on purpose or holds no note text (README, Checks, What is stored
- * plain).
+ * (`runs`), `activity`, and each registered record holding sealed text
+ * (`habitLog`, `habitLogs`, since 2026-12-05 from the registry). The
+ * rest is plain on purpose or holds no note text (README, Checks, What
+ * is stored plain).
  */
-export const CENSUS_KINDS = [
+export const CENSUS_KINDS: readonly string[] = [
   'note',
   'version',
   'replaced',
   'proposal',
   'run',
   'activity',
-  'habitLog',
-] as const;
-export type CensusKind = (typeof CENSUS_KINDS)[number];
+  ...RECORD_CENSUS.filter((r) => r.sealed).map((r) => r.kind),
+];
+/** One of CENSUS_KINDS. */
+export type CensusKind = string;
 
 /**
  * How one field is stored:
@@ -328,19 +364,38 @@ function itemRunHash(id: string): string | undefined {
   return at > 'item'.length && at < id.length - 1 ? id.slice(at + 1) : undefined;
 }
 
-/** A habit log's answers: each day's `answer` sealed. */
-function answersForm(days: unknown): StoredForm {
-  if (days === undefined || days === null) return 'absent';
-  if (!isMap(days))
-    return textForm(days) === 'absent' ? 'absent' : worst([textForm(days), 'other']);
-  return worst(
-    Object.values(days).map((e) =>
-      isMap(e) ? textForm(e['answer']) : e === null ? 'absent' : worst([textForm(e), 'other']),
-    ),
-  );
+/**
+ * The form of what a record holds at a sealed path (`parts`, `*` any
+ * one key), the worst of every value it reaches: a value that is not a
+ * map where the path goes on is read as what it holds, and not
+ * understood unless it is absent.
+ */
+function pathForm(value: unknown, parts: readonly string[]): StoredForm {
+  if (parts.length === 0) return textForm(value);
+  if (value === undefined || value === null) return 'absent';
+  if (!isMap(value)) {
+    return textForm(value) === 'absent' ? 'absent' : worst([textForm(value), 'other']);
+  }
+  const [head, ...rest] = parts;
+  if (head !== '*') return pathForm(value[head], rest);
+  return worst(Object.values(value).map((v) => pathForm(v, rest)));
+}
+
+/** A sealed path as the census names it: without its `*` keys. */
+export const censusField = (path: string) =>
+  path
+    .split('.')
+    .filter((p) => p !== '*')
+    .join('.');
+
+/** A registered record's sealed paths, each counted under its census name. */
+function registeredFields(def: RecordDef, data: Data): Record<string, StoredForm> {
+  return Object.fromEntries(def.sealed.map((p) => [censusField(p), pathForm(data, p.split('.'))]));
 }
 
 function fieldsOf(kind: CensusKind, id: string, data: Data): Record<string, StoredForm> {
+  const record = RECORDS.find((d) => d.sealed.length > 0 && recordKind(d) === kind);
+  if (record) return registeredFields(record, data);
   switch (kind) {
     case 'note':
       return {
@@ -373,9 +428,8 @@ function fieldsOf(kind: CensusKind, id: string, data: Data): Record<string, Stor
         ...touchedForms(data['notes']),
         summary: summaryForm(data['summary'], data['notes']),
       };
-    case 'habitLog':
-      return { 'days.answer': answersForm(data['days']) };
   }
+  throw new RangeError(`not a kind the census reads: ${kind}`);
 }
 
 /**
@@ -417,4 +471,22 @@ export function shownId(kind: CensusKind, id: string): string {
     if (hash !== undefined) return `${id.slice(0, id.length - hash.length)}(hash)`;
   }
   return id;
+}
+
+/**
+ * The version record document `data` of kind `kind` is stored at, as
+ * the registry reads it (absent: 0), and how it stands: `current`,
+ * `old` (an upgrade step still reads it), `newer` (written by a build
+ * newer than this census) or `other` (not a whole number: not
+ * understood). Never a value but `v`.
+ */
+export function recordVersionOf(
+  kind: string,
+  data: unknown,
+): { v: number | 'other'; state: 'current' | 'old' | 'newer' | 'other' } {
+  const rec = RECORD_CENSUS.find((r) => r.kind === kind);
+  if (!rec) throw new RangeError(`not a registered record: ${kind}`);
+  const v = recordVersion(isMap(data) ? data : {});
+  if (v === undefined) return { v: 'other', state: 'other' };
+  return { v, state: v === rec.version ? 'current' : v < rec.version ? 'old' : 'newer' };
 }

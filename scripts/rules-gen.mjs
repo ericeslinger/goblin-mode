@@ -24,11 +24,21 @@ const bundled = await build({
   logLevel: 'warning',
 });
 const source = bundled.outputFiles[0].text;
-const { renderRulesBlock, spliceGenerated } = await import(
-  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
-);
+const {
+  renderRulesBlock,
+  renderRecordsBlock,
+  spliceGenerated,
+  RECORDS,
+  RECORDS_BEGIN,
+  RECORDS_END,
+  missingChecks,
+} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-const { block, warnings } = renderRulesBlock();
+// The validators, then the records region (2026-12-05, #392): each
+// registered record's match block, the notes' fence and meta.
+const validators = renderRulesBlock();
+const records = renderRecordsBlock();
+const warnings = [...validators.warnings, ...records.warnings];
 if (warnings.length > 0) {
   for (const w of warnings) console.error(`error: ${w}`);
   process.exit(1);
@@ -36,7 +46,19 @@ if (warnings.length > 0) {
 
 const path = 'firestore.rules';
 const current = readFileSync(path, 'utf8');
-const next = spliceGenerated(current, block);
+const next = spliceGenerated(
+  spliceGenerated(current, validators.block),
+  records.block,
+  RECORDS_BEGIN,
+  RECORDS_END,
+);
+// A record's hand-written checks must be in the rules, or every write
+// to it would be refused for a function that is not there.
+const missing = missingChecks(RECORDS, next);
+if (missing.length > 0) {
+  for (const fn of missing) console.error(`error: firestore.rules does not define ${fn}`);
+  process.exit(1);
+}
 if (check) {
   if (next !== current) {
     console.error('error: firestore.rules is stale; run `npm run rules:gen`');

@@ -39,6 +39,9 @@ import {
   type HabitAnswerKind,
   type NoteForm,
   type NoteForms,
+  type RecordData,
+  type RecordDef,
+  type RecordRead,
   SEALED_FIELDS,
   SEALED_FORMS,
   SealError,
@@ -59,7 +62,11 @@ import {
   noteTitleHash,
   openHabitAnswer,
   openText,
+  plainSealedPaths,
+  readRecord,
   refileNamesHash,
+  sealRecord as sealRegisteredRecord,
+  sealedPathsIn,
   recordAadFor,
   sealHabitAnswer,
   sealText,
@@ -142,6 +149,27 @@ export class SealedAnswerError extends ToolError {
         ? `the answer for ${date} cannot be sealed or opened here: its key is not ` +
             'available, so nothing was written'
         : `the answer for ${date} is sealed and did not open here, so it is left as it is`,
+    );
+  }
+}
+
+/**
+ * A registered record whose sealed text cannot be sealed or opened here
+ * (2026-12-05, #392): no key, or a value that did not open. Holds the
+ * record's name, its id and why, never text or a key; sealing refused,
+ * nothing is written.
+ */
+export class SealedRecordTextError extends ToolError {
+  override readonly name = 'SealedRecordTextError';
+  constructor(
+    readonly record: string,
+    readonly docId: string,
+    readonly reason: UnreadableReason,
+  ) {
+    super(
+      `this ${record} holds sealed text that cannot be ${
+        reason === 'no-key' ? 'sealed or opened here: its key is not available' : 'opened here'
+      }, so nothing was done`,
     );
   }
 }
@@ -354,6 +382,46 @@ export class NoteCodec {
     }
     const key = await this.dataKey(docId, () => new SealedRecordError(collection, docId, 'no-key'));
     return sealText(key, recordAadFor(this.uid, collection, docId, field), text);
+  }
+
+  /**
+   * `data`, a write to registered record `docId` (records/registry.ts,
+   * 2026-12-05), with the text at each of its sealed paths sealed. The
+   * key is asked for only when there is text to seal; none throws
+   * SealedRecordTextError, so nothing is written plain. Text that reads
+   * as sealed is refused, as for a note.
+   */
+  async sealRegistered(def: RecordDef, docId: string, data: RecordData): Promise<RecordData> {
+    const plain = plainSealedPaths(def, data);
+    if (!plain.length) return data;
+    const key = await this.dataKey(
+      docId,
+      () => new SealedRecordTextError(def.name, docId, 'no-key'),
+    );
+    try {
+      return sealRegisteredRecord(def, key, this.uid, docId, data);
+    } catch (err) {
+      if (err instanceof SealError) {
+        throw new ToolError(
+          `${plain.join(', ')} cannot start with the sealed-text marker (U+E000 mg)`,
+        );
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Registered record `docId`, stored as `raw`, read as the app reads it
+   * (`readRecord`): upgraded, parsed leniently and opened. The key is
+   * asked for only when a sealed value is met; without it, those values
+   * are left out and named in `locked`.
+   */
+  async readRegistered<T>(def: RecordDef, docId: string, raw: RecordData): Promise<RecordRead<T>> {
+    const sealed = sealedPathsIn(def, raw).some(({ value }) =>
+      [value].flat().some((v) => isSealed(v)),
+    );
+    const key = sealed ? await this.dataKey(docId).catch(() => undefined) : undefined;
+    return readRecord<T>(def, raw, { key, uid: this.uid, id: docId });
   }
 }
 

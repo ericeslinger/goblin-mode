@@ -25,6 +25,8 @@ import {
   Activity,
   Note,
   type FieldBefore,
+  type RecordDef,
+  type RecordValue,
   type Touched,
   CONTEXT_ID,
   CONTEXT_MAX,
@@ -71,6 +73,7 @@ import {
 } from './note-text';
 import { ToolError } from './tool-error';
 import type { ToolsContext } from './tools/context';
+import { type RecordAccess, recordsOf } from './records';
 import {
   addAttachment,
   getAttachmentText,
@@ -313,7 +316,18 @@ export class NotesTools {
       requireModule: (id, what) => this.requireModule(id, what),
       checkStage: (parent, stage, tx, tags) => this.checkStage(parent, stage, tx, tags),
       activity: (tool, summary, notes, reminders) => this.activity(tool, summary, notes, reminders),
+      records: (def) => this.records(def),
     };
+  }
+
+  /**
+   * A registered record's reads and writes (2026-12-05, #392): records.ts,
+   * handed this request's Firestore, codec and activity entries.
+   */
+  private records<D extends RecordDef>(def: D): RecordAccess<RecordValue<D>> {
+    return recordsOf(this.db, this.uid, this.codec, (tool, summary) =>
+      this.activity(tool, summary, []),
+    )(def);
   }
 
   // The note text boundary (2026-11-12). Every note document the tools

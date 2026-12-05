@@ -25,6 +25,7 @@ import {
   main,
   parseArgs,
   exitStatus,
+  recordTotals,
   totals,
   WRITES,
   readOnly,
@@ -427,6 +428,43 @@ describe('the command line', () => {
     const loaded = await loadClassifier();
     expect(loaded.censusOf('note', 'n', { body: 'x' }).plain).toEqual(['body']);
     expect(loaded.SEALED_NOTE_LABEL).toBe(SEALED_NOTE_LABEL);
+  });
+});
+
+// The registered records (2026-12-05, #392): every registered collection
+// read, each record counted by its stored version, an old or unknown one
+// exiting 1, and never a value but `v`.
+describe('records by version', () => {
+  it('counts habits and habit logs by version, and says when every one is current', async () => {
+    const store = garden();
+    store.set('users/alice/habits/h1', { name: NAME, schedule: 'daily' });
+    const report = await run(store);
+    expect(report.records.habit).toMatchObject({ read: 1, versions: { 0: 1 }, old: 0 });
+    expect(report.records.habitLog).toMatchObject({ read: 2, versions: { 0: 2 } });
+    // The habit, holding no sealed text, is not a kind of the plain census.
+    expect(report.read).toBe(20);
+    expect(recordTotals(report)).toMatchObject({ read: 3, old: 0, newer: 0, other: 0 });
+    const out = lines(report);
+    expect(out).toContain('\nrecords by version:\n  habits: v0 1 (current)\n');
+    expect(out).toContain('  habit logs: v0 2 (current)\n');
+    expect(out).toContain('Every record is at its current version.');
+    expect(out).not.toContain(NAME);
+  });
+
+  it('exits 1 on a record at a version this census does not know, and names it with --ids', async () => {
+    const store: Store = new Map([
+      ['users/u/notes/n1', { body: seal('u', 'n1', 'body', BODY) }],
+      ['users/u/habits/h1', { v: 3, name: NAME }],
+      ['users/u/habits/h2', { v: 'two', name: NAME }],
+    ]);
+    const report = await run(store);
+    expect(report.records.habit).toMatchObject({ read: 2, newer: 1, other: 1 });
+    expect(exitStatus(report)).toBe(1);
+    const out = lines(report, true);
+    expect(out).toContain('  habits: v3 1 (newer than this census), other 1 (not a version)');
+    expect(out).toContain('    users/u/habits/h1  version 3');
+    expect(out).toContain('Not understood: 2 documents at a version this census does not know');
+    expect(out).not.toContain(NAME);
   });
 });
 

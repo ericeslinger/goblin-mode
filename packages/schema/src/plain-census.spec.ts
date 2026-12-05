@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { textHash } from './merge';
-import { CENSUS_KINDS, type CensusKind, censusOf, shownId } from './plain-census';
+import {
+  CENSUS_KINDS,
+  type CensusKind,
+  RECORD_CENSUS,
+  censusField,
+  censusOf,
+  recordVersionOf,
+  shownId,
+} from './plain-census';
 import {
   SEALED_FIELDS,
   aadFor,
@@ -669,5 +677,35 @@ describe('censusOf: every kind', () => {
       for (const name of Object.keys(c.fields)) expect(name).toMatch(/^[A-Za-z. ()]+$/);
       holdsNoneOf(c, PLAIN_ITEM_HASH);
     }
+  });
+});
+
+// The registered records (2026-12-05, #392): a record with sealed paths
+// is a kind, and every record is counted by its stored version.
+describe('the registered records', () => {
+  it('reads each registered collection, the sealed ones as kinds', () => {
+    expect(RECORD_CENSUS).toEqual([
+      { kind: 'habit', collection: 'habits', label: 'habits', sealed: false, version: 0 },
+      {
+        kind: 'habitLog',
+        collection: 'habitLogs',
+        label: 'habit logs',
+        sealed: true,
+        version: 0,
+      },
+    ]);
+    expect(CENSUS_KINDS).toContain('habitLog');
+    expect(CENSUS_KINDS).not.toContain('habit');
+    expect(censusField('days.*.answer')).toBe('days.answer');
+    expect(() => censusOf('habit', 'h1', {})).toThrow(/not a kind/);
+  });
+
+  it('counts a record by its version, absent as 0, never by a value', () => {
+    expect(recordVersionOf('habitLog', { days: {} })).toEqual({ v: 0, state: 'current' });
+    expect(recordVersionOf('habit', { v: 1 })).toEqual({ v: 1, state: 'newer' });
+    expect(recordVersionOf('habit', { v: 'one' })).toEqual({ v: 'other', state: 'other' });
+    expect(recordVersionOf('habit', { v: 1.5 })).toEqual({ v: 'other', state: 'other' });
+    expect(recordVersionOf('habit', null)).toEqual({ v: 0, state: 'current' });
+    expect(() => recordVersionOf('note', {})).toThrow(/not a registered record/);
   });
 });

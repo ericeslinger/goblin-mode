@@ -114,6 +114,116 @@ length) and list or map contents are not checked by the rules, only
 their types. Claude's MCP writes go through functions and are parsed
 against the same schemas.
 
+### Records and note meta (Eric, 2026-12-05, #392)
+
+Eric, 2026-12-05, on #392: "The kitchen schema update seems like a
+good idea, let's go ahead with that. Build it in an extensible way- I
+suspect things like projects and habits are going to need structured
+metadata as well." Kitchen's own records come in later changes; what
+is built first is the general mechanism, proved on habits.
+
+**Text or records (Eric, 2026-12-05).** What Eric writes and reads as
+writing stays text in a note, and the app reads structure out of it (a
+recipe, a journal entry, a project's sections). Data the app joins on,
+counts, schedules or changes on its own is structured: a field on a
+note when it belongs to that one note and lives and dies with it
+(`meta.<kind>`), a module's record when it has its own identity, is
+shared by many notes, or is written often by more than one writer.
+Anything derived from others is computed on read and never stored.
+Text the app writes into a note Eric also writes in is a last resort.
+Precedents: Instructions for Claude moved from the body to a field
+(#111); a project's stages are data (2026-10-17); habits and reminders
+are records; the grocery list's back, made counts and suggestions are
+computed.
+
+**The registry, as built (2026-12-05).** Every record is declared once
+in `packages/schema/src/records/registry.ts` as a `RecordDef`
+(`records/def.ts`): its zod schema, which describes the stored form
+(a sealed path holds a sealed string); its home, a collection under
+`users/{uid}` with an id pattern and, for a derived id, the rules
+expression and the function that derive it, or `Note.meta.<kind>`; its
+module; its version, stored as `v` (0 for a record declared before
+versions, which stores none) and the upgrade steps from each older
+one; its sealed paths, dotted, `*` standing for any one map key, and
+which of them are lists; its map fields with their caps (a fixed key
+list, a size, and for entries the rules check one by one, the entry's
+schema and at most how many a write may change); the hand-written
+rules functions it also calls; the note kinds it replaces (the fence);
+and a valid example and its worst-case writes. `recordDefProblems`
+refuses a definition at odds with its schema. Habits and their month
+logs are the first two entries, declared as they were stored: nothing
+was migrated and no stored byte changed.
+
+From each entry, with no hand work per record:
+
+- **Rules.** `npm run rules:gen` writes, beside the generated
+  validators (a record's `isValid<Name>` and its checked entries'
+  validators, in the places and order they had), a second generated
+  region inside `match /users/{uid}`: per record an `is<Name>Record`
+  function (the id pattern, the validator, a derived id, each map's key
+  list or size, the hand-written checks), a function checking each map
+  entry a write changes, at most `maxChanged`, and the match block:
+  owner only for every read, write and delete, and on update a `v`
+  that never decreases. Maps are checked shallowly there and deeply by
+  zod in every writer, so a worst-case write stays far under the 1,000
+  expressions a request may evaluate. `rules:gen -- --check` catches
+  drift, and the script fails when a named hand-written check is not
+  in the file. The habits' rules came out equivalent: the same checks
+  in the same functions' places, plus an id pattern the derived id
+  already implied; every habits rules test stands unchanged.
+- **The fence and note meta.** The same region holds `isNoteKindOpen`
+  and `isNoteMeta`, which the notes' match calls: no new note, nor a
+  note turned into one, of a kind a record replaces (none yet), and a
+  note's `meta` holding only registered kinds, each a map with a whole
+  `v` that never decreases (none yet registered, so a note has none).
+  Note meta holds no sealed text until `sealed-note.ts` learns its
+  paths; the registry refuses one that does.
+- **Rules tests.** `packages/rules-tests/src/records.rules.spec.ts`
+  runs over the registry: the owner creates, reads, merges and
+  deletes; another user and a signed-out client can do nothing; a bad
+  id, an unknown field, a key outside a map's list, a map over its size
+  and too many changed entries are refused; `v` is never lowered; the
+  worst-case writes pass; the fence holds. Module cases stay beside.
+- **Sealing.** A value at a sealed path is sealed under the record
+  field aad of its concrete path (`recordFieldAad`: user, collection,
+  document id, `days.21.answer`), the bytes `recordAadFor` and
+  `habitAnswerAadFor` already bound, so habit answers stored before
+  open through the registry's codec (`records/codec.ts`). The generic
+  codec does not pad: habit answers keep `sealHabitAnswer`'s padding.
+- **Reading.** `readRecord`: upgraded to the current version in
+  memory, parsed leniently in its stored form (a map entry that does
+  not parse, or a key outside its list, is dropped and named, not the
+  document), then opened; a value that does not open is left out and
+  named. A record a newer build wrote is read under this build's
+  version, its unknown fields left out of the value and never written
+  back.
+- **The app.** `RecordStores.of(def)` (`app/data/records.ts`, over
+  `DB`): live reads reopened when the key arrives; writes are merges of
+  the fields given (a time a `Date`, deletes named in `remove`), never
+  awaited; `create` checks the whole record but is a merge too. There
+  is no whole-document set, so a field a newer build wrote is never
+  dropped by an older one, and the rules refuse a lowered `v`. A write
+  holding sealed text without the key is held on the device
+  (`goblin.heldRecords`, as `goblin.pendingSaves` holds note saves),
+  and every later write to that document waits behind it; once the key
+  is there for that gardener they are sealed and sent in order.
+  `describeRecord(def)` (`app/testing/records.ts`) runs the standard
+  store cases over `FakeDb`, and `data/records.spec.ts` calls it for
+  every registered record.
+- **The tools.** `ctx.records(def)` (`mcp/records.ts`): `get` and
+  `query` read as the app does; `update` seals through the codec,
+  merges with what is stored, writes an older version forward in the
+  same merge, checks the whole record and its id, refuses a summary
+  that names sealed text, and writes the merge and its activity entry
+  in one transaction. `note-boundary.spec.ts` holds modules to it:
+  habits keep the collection helpers they had before the registry, and
+  no other registered record has one or a path of its own in a module.
+- **The census.** `npm run count:plain` reads every registered
+  collection, counts each sealed path (a `*` key counted without it,
+  `days.answer`) and each record by its stored version, and exits 1 on
+  an old or unknown version, so an upgrade step goes only when the
+  census finds none of its version left (README, Checks).
+
 ### Note
 
 ```ts
@@ -5217,6 +5327,10 @@ build it, never in one write; a tick on it carries all 31 entries and
 is allowed. An entry left as it was passed the check when it was
 written. Functions write with the admin SDK, past the rules, and parse
 against the schema.
+*Since 2026-12-05 (#392)* the match blocks, the ids, the days' keys
+and the per-entry checks are generated from the records registry
+(Data model, Records and note meta); the checks are the same, and the
+bounds above stay hand-written functions the generated ones call.
 
 What the rules cannot read stays the schema's alone, parsed by the app
 and the functions before every write: that an answer is sealed (these

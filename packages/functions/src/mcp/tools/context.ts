@@ -6,7 +6,7 @@
 // its methods are the class's, so a note read through it is seen by the
 // same request, and `agent` is the one `as()` names. A member is added
 // here only when module code needs it, as a deliberate change.
-import type { ModuleId, Takes, Touched } from '@mossgoblin/schema';
+import type { ModuleId, RecordDef, RecordValue, Takes, Touched } from '@mossgoblin/schema';
 import type {
   CollectionReference,
   DocumentReference,
@@ -17,6 +17,7 @@ import type {
 } from 'firebase-admin/firestore';
 import type { ImportedRecipe } from '../../kitchen/recipe-import';
 import type { NoteCodec, NoteSnap } from '../note-text';
+import type { RecordAccess } from '../records';
 import type { Data } from './shared';
 
 export interface ToolsContext {
@@ -126,6 +127,13 @@ export interface ToolsContext {
     tx?: Transaction,
     tags?: string[],
   ): Promise<void>;
+  /**
+   * A registered record's reads and writes (2026-12-05, #392; records.ts):
+   * opened as the app opens them, written as sealed merges with an
+   * activity entry. The only way a module reaches a record not declared
+   * before the registry (note-boundary.spec.ts).
+   */
+  records<D extends RecordDef>(def: D): RecordAccess<RecordValue<D>>;
   /**
    * The activity entry for a run, as a `set` for its batch or transaction.
    */
