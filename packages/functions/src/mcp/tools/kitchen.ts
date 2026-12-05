@@ -30,6 +30,7 @@ import {
   planTitle,
   setSlot,
   shortDate,
+  slotDishes,
   SHOPPING_LIST_NAME,
   feedsList,
   listIsOlder,
@@ -499,7 +500,9 @@ async function ensurePlan(
  * A week's meal plan (#129): each slot with its day, date, meal, what
  * is planned (a recipe, delivery, out, empty), whether it was made,
  * any ratio, and the notes under it. A week not planned yet reads as
- * its empty slots, without being made.
+ * its empty slots, without being made. Since 2026-12-05 (#389) each
+ * slot also has its `dishes`, every recipe it plans with its own ratio
+ * and recipeId; `recipe`, `recipeId` and `ratio` stay the first's.
  */
 export async function getMealPlan(ctx: ToolsContext, args: { date: string }) {
   await ctx.requireModule('kitchen', 'reading the meal plan');
@@ -515,14 +518,20 @@ export async function getMealPlan(ctx: ToolsContext, args: { date: string }) {
     slots: planSlots(body, start).map(({ line: _, ...s }) => ({
       ...s,
       ...(s.recipe ? { recipeId: names.get(normalizeName(s.recipe)) ?? null } : {}),
+      dishes: s.dishes.map((d) => ({
+        ...d,
+        recipeId: names.get(normalizeName(d.recipe)) ?? null,
+      })),
     })),
   };
 }
 
 /**
  * Plans one meal (#129): the slot's text after its colon, e.g.
- * "[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear.
- * A [[link]] must name a recipe. The week's plan is made if missing.
+ * "[[Shakshuka]] (half recipe)", "delivery", "out", or "" to clear;
+ * since 2026-12-05 (#389) several recipes joined by " + ", each with
+ * its own ratio. Every dish's [[link]] must name a recipe. The week's
+ * plan is made if missing.
  */
 export async function planMeal(
   ctx: ToolsContext,
@@ -533,8 +542,8 @@ export async function planMeal(
   const meal = args.meal ?? 'dinner';
   if (!MEALS.includes(meal)) throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
   const text = args.slot.trim().replace(/\s*\n\s*/g, ' ');
-  const link = /^\[\[([^\]|]+)/.exec(text)?.[1]?.trim();
-  if (link) {
+  // Every dish, not only the first (#389): a misspelt side is refused.
+  for (const { recipe: link } of slotDishes(text)) {
     const owner = (await ctx.names()).get(normalizeName(link));
     const kind = owner === undefined ? undefined : (await ctx.readNote(owner)).get('kind');
     if (kind !== 'recipe') {
@@ -680,33 +689,45 @@ async function weekList(
   });
 }
 
-/** A slot's dinner, as the grocery list needs it: its recipe's text and ratio. */
-async function dinnerOf(
+/**
+ * A slot's dishes, as the grocery list needs them (#389): each recipe
+ * that exists, its text and its own ratio. None for a slot planning no
+ * recipe, or for none at all.
+ */
+async function dishesOf(
   ctx: ToolsContext,
   slot: Slot | undefined,
   label: string,
-  /** Its plan's first day, for its key in Kitchen's `wrote` (#207). */
+  /** Its plan's first day, for its keys in Kitchen's `wrote` (#207). */
   start?: string,
-): Promise<PlannedDinner | undefined> {
-  if (!slot?.recipe) return undefined;
-  const id = (await ctx.names()).get(normalizeName(slot.recipe));
-  const found = id === undefined ? undefined : await ctx.readNote(id);
-  if (found?.get('kind') !== 'recipe') return undefined;
-  // A sealed recipe that does not open says so, rather than shopping for nothing.
-  const recipe = found.data()!;
-  return {
-    recipe: slot.recipe,
-    recipeBody: String(recipe['body'] ?? ''),
-    day: label,
-    ratio: slot.ratio,
-    ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
-  };
+): Promise<PlannedDinner[]> {
+  if (!slot?.dishes.length) return [];
+  const names = await ctx.names();
+  const out: PlannedDinner[] = [];
+  for (const [i, dish] of slot.dishes.entries()) {
+    const id = names.get(normalizeName(dish.recipe));
+    const found = id === undefined ? undefined : await ctx.readNote(id);
+    if (found?.get('kind') !== 'recipe') continue;
+    // A sealed recipe that does not open says so, rather than shopping for nothing.
+    const recipe = found.data()!;
+    out.push({
+      recipe: dish.recipe,
+      recipeBody: String(recipe['body'] ?? ''),
+      day: label,
+      ratio: dish.ratio,
+      ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
+      // The dish the line starts with: what the slot recorded before #389 is its.
+      ...(i === 0 && slot.recipe ? { first: true } : {}),
+    });
+  }
+  return out;
 }
 
 /**
- * A slot of the plan starting `start` changed (#130): the lines Kitchen
- * recorded the old dinner writing come off while untouched, the new
- * dinner's go on and are recorded (`wrote`, #207), and where the list
+ * A slot of the plan starting `start` changed (#130): for each dish
+ * gone or changed (#389), the lines Kitchen recorded it writing come
+ * off while untouched; each new dish's go on and are recorded
+ * (`wrote`, #207); a dish left as it was is left alone; and where the list
  * files things is remembered in Kitchen's settings for next time. A
  * dinner planned into a week newer than the list's starts that week's
  * list first (`weekList`, #207); one in an older week feeds no list.
@@ -722,17 +743,19 @@ async function replanGrocery(
 ): Promise<{ list: string | null; added: number; removed: number }> {
   const [current, from, to, ...rest] = await Promise.all([
     groceryList(ctx, config),
-    dinnerOf(ctx, before, label, start),
-    dinnerOf(ctx, after, label, start),
-    ...others.map((s) => dinnerOf(ctx, s, mealLabel(s.day, s.meal), start)),
+    dishesOf(ctx, before, label, start),
+    dishesOf(ctx, after, label, start),
+    ...others.map((s) => dishesOf(ctx, s, mealLabel(s.day, s.meal), start)),
   ]);
-  if (!current || (!from && !to)) return { list: current ?? null, added: 0, removed: 0 };
+  if (!current || (!from.length && !to.length)) {
+    return { list: current ?? null, added: 0, removed: 0 };
+  }
   // A dinner in a week older than the list's feeds no list (#207, 2026-11-09).
   const held = (await ctx.readNote(current)).get('periodStart');
   if (!feedsList(typeof held === 'string' ? held : undefined, start)) {
     return { list: current, added: 0, removed: 0 };
   }
-  const { id: list, start: listStart } = to
+  const { id: list, start: listStart } = to.length
     ? await weekList(ctx, current, start)
     : { id: current, start: undefined };
   let counts = { added: 0, removed: 0 };
@@ -745,7 +768,7 @@ async function replanGrocery(
   await ctx.editBody(list, 'plan_meal', (body, title) => {
     sections = listSections(body);
     const remembered = { ...config.sections, ...sections };
-    const planned = rest.filter((d): d is PlannedDinner => !!d);
+    const planned = rest.flat();
     const next = schema.replanGrocery(
       body,
       from,
@@ -782,7 +805,8 @@ async function replanGrocery(
 /**
  * After a meal (#129): Eric's words on how it went, or what a delivery
  * was and from where, as a line under its slot on the plan; for a
- * recipe, also a dated line under its Notes.
+ * recipe, also a dated line under its Notes, and since 2026-12-05
+ * (#389) under every dish's Notes when the slot has several.
  */
 export async function logMeal(
   ctx: ToolsContext,
@@ -804,20 +828,28 @@ export async function logMeal(
     body: addSlotNote(body, start, slot.day, meal, note),
     summary: `Noted ${slot.day} ${meal} (${shortDate(args.date)}) on the plan`,
   }));
-  const recipe = slot.recipe && (await ctx.names()).get(normalizeName(slot.recipe));
-  if (recipe && (await ctx.readNote(recipe)).get('kind') === 'recipe') {
+  const names = await ctx.names();
+  const recipeIds: string[] = [];
+  for (const dish of slot.dishes) {
+    const recipe = names.get(normalizeName(dish.recipe));
+    if (!recipe || recipeIds.includes(recipe)) continue;
+    if ((await ctx.readNote(recipe)).get('kind') !== 'recipe') continue;
     await ctx.editBody(recipe, 'log_meal', (body, title) => ({
       body: addRecipeNote(body, `- ${shortDate(args.date)}: ${note}`),
       summary: `Noted how ${title} went`,
     }));
+    recipeIds.push(recipe);
   }
-  return { id, day: slot.day, meal, recipeId: recipe || null };
+  return { id, day: slot.day, meal, recipeId: recipeIds[0] ?? null, recipeIds };
 }
 
-/** What dinners just made used, taken off the pantry (#131); `always` stays. */
+/**
+ * What dinners just made used, taken off the pantry (#131), every dish
+ * of each (#389); `always` stays.
+ */
 export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
-  const dinners = await Promise.all(made.map((s) => dinnerOf(ctx, s, s.day)));
-  const keys = new Set(dinners.flatMap((d) => (d ? [...recipeKeys(d.recipeBody)] : [])));
+  const dinners = (await Promise.all(made.map((s) => dishesOf(ctx, s, s.day)))).flat();
+  const keys = new Set(dinners.flatMap((d) => [...recipeKeys(d.recipeBody)]));
   // No pantry, or an archived one: nothing to use up (review on #140).
   if (!keys.size || !(await pantryBody(ctx))) return [];
   let used: string[] = [];

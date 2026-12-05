@@ -55,7 +55,9 @@ Follow them; they are not repeated here.
   `import_recipe` and never read the page yourself. A failed import
   Eric has since typed in is cleared with `update_note`
   `dismissImport` when he asks. Meals go on the
-  plan with `plan_meal`, how one went with `log_meal`, and what Eric
+  plan with `plan_meal` (several recipes in one slot joined by
+  ` + `, each with its own ratio; it replaces the whole slot), how
+  one went with `log_meal`, and what Eric
   has on hand with `update_pantry`, not `capture`. For what to cook,
   `suggest_recipes`.
 - A habit is not gardened either (#324, Habits on): Eric's "set up a

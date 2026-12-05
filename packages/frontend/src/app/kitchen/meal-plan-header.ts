@@ -16,6 +16,7 @@ import {
   setMade,
   setSlot,
   shortDate,
+  slotParts,
 } from '@mossgoblin/schema';
 import { Icon } from '../home/icon';
 import { NOW } from '../platform/platform';
@@ -113,6 +114,7 @@ const LATER_MS = 60 * 60 * 1000;
                       list="recipe-names"
                       placeholder="A recipe"
                       [attr.aria-label]="'Recipe for ' + label(s)"
+                      [attr.aria-describedby]="replaces(s) ? 'replaces-' + s.line : null"
                       [value]="s.recipe ?? ''"
                       (keydown.enter)="choose(s, pick.value)"
                     />
@@ -122,6 +124,14 @@ const LATER_MS = 60 * 60 * 1000;
                     <button type="button" (click)="set(s, '')">Clear</button>
                     <button type="button" (click)="editing.set(undefined)">Cancel</button>
                   </span>
+                  @if (replaces(s)) {
+                    <!-- A slot of several parts (#389, 2026-12-05): what is
+                         picked here takes the place of all of them, said
+                         before it is picked, so no dish goes unseen. -->
+                    <p class="muted replaces" [id]="'replaces-' + s.line">
+                      Anything picked here replaces the whole slot: {{ plain(s.text) }}.
+                    </p>
+                  }
                   @if (suggestionsFor(s); as ideas) {
                     @if (ideas.length) {
                       <ul class="ideas" [attr.aria-label]="'Suggestions for ' + label(s)">
@@ -145,10 +155,22 @@ const LATER_MS = 60 * 60 * 1000;
                       </ul>
                     }
                   }
-                } @else if (recipeId(s); as id) {
+                } @else if (shown(s); as parts) {
                   <!-- A planned recipe links to it (Eric, 2026-11-26);
-                     changing the slot is its own button then. -->
-                  <a class="recipe" [routerLink]="['/n', id]">{{ plain(s.text) }}</a>
+                     changing the slot is its own button then. Each
+                     dish links to its own recipe (#389, 2026-12-05). -->
+                  <span class="dishes">
+                    @for (p of parts; track $index) {
+                      @if (!$first) {
+                        <span class="plus">{{ ' + ' }}</span>
+                      }
+                      @if (p.id) {
+                        <a class="recipe" [routerLink]="['/n', p.id]">{{ plain(p.text) }}</a>
+                      } @else {
+                        <span>{{ plain(p.text) }}</span>
+                      }
+                    }
+                  </span>
                   <button
                     type="button"
                     class="change"
@@ -365,13 +387,20 @@ const LATER_MS = 60 * 60 * 1000;
       cursor: pointer;
       flex: 1;
     }
+    /* The slot's dishes, each its own link (#389), wrapping as words do. */
+    .dishes {
+      flex: 1;
+      padding: var(--space-1) 0;
+    }
     /* In the ink, underlined: the accent on Today's tint falls short
        of 4.5 to 1 in three light themes (review of #342). */
     .recipe {
-      flex: 1;
-      padding: var(--space-1) 0;
       color: var(--ink);
       text-decoration: underline;
+    }
+    .replaces {
+      flex-basis: 100%;
+      margin: 0 0 0 2em;
     }
     .ideas {
       flex-basis: 100%;
@@ -408,6 +437,13 @@ const LATER_MS = 60 * 60 * 1000;
     @media (pointer: coarse) {
       .ideas {
         row-gap: 24px;
+      }
+      .dishes {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 0.25em;
+        padding: 0;
       }
       .recipe {
         display: inline-flex;
@@ -491,9 +527,12 @@ export class MealPlanHeader {
   }
 
   protected question(s: Slot): string {
-    return s.kind === 'delivery'
-      ? `What was it, and from where?`
-      : `How did ${s.recipe ?? 'it'} go?`;
+    if (s.kind === 'delivery') return `What was it, and from where?`;
+    // Every dish (#389): "How did Chili and Cornbread go?"
+    const names = s.dishes.map((d) => d.recipe);
+    const named =
+      names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+    return `How did ${named ?? 'it'} go?`;
   }
 
   /** A made dinner with nothing noted under it yet, not put off. */
@@ -561,14 +600,34 @@ export class MealPlanHeader {
     const text = answer.trim();
     if (!text) return;
     this.edited.emit(addSlotNote(this.body(), this.start(), s.day, s.meal, text));
-    const id = s.recipe && this.notes.names().get(normalizeName(s.recipe));
-    if (id) this.notes.addRecipeNote(id, `- ${shortDate(s.date)}: ${text}`);
+    // Into every dish's Notes (#389), as log_meal does.
+    const ids = new Set(s.dishes.map((d) => this.recipeId(d.recipe)));
+    for (const id of ids) if (id) this.notes.addRecipeNote(id, `- ${shortDate(s.date)}: ${text}`);
   }
 
-  /** The note of a slot's recipe, when it names one that exists. */
-  protected recipeId(s: Slot): string | undefined {
-    const id = s.recipe && this.notes.names().get(normalizeName(s.recipe));
+  /** The note of a recipe a slot names, when one exists. */
+  private recipeId(name: string): string | undefined {
+    const id = this.notes.names().get(normalizeName(name));
     return id && this.notes.find(id)?.kind === 'recipe' ? id : undefined;
+  }
+
+  /**
+   * A slot's parts as the week draws them (#389), each dish with its
+   * recipe's id when it exists; undefined when no part names one, so
+   * the slot is tapped to plan as before.
+   */
+  protected shown(s: Slot): { text: string; id?: string }[] | undefined {
+    if (!s.dishes.length) return undefined;
+    const parts = slotParts(s.text).map((p) => ({
+      text: p.text,
+      id: p.recipe ? this.recipeId(p.recipe) : undefined,
+    }));
+    return parts.some((p) => p.id) ? parts : undefined;
+  }
+
+  /** Whether planning a slot replaces more than one part of it (#389). */
+  protected replaces(s: Slot): boolean {
+    return slotParts(s.text).length > 1;
   }
 
   /** Asks again in an hour, as a reminder that opens this plan. */

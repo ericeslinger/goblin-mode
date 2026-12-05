@@ -863,10 +863,11 @@ export class Home {
     const slot = plan
       ? planSlots(plan.body, start).find((s) => s.date === date && s.meal === 'dinner')
       : undefined;
+    // A recipe dinner by its dishes' names (#389): "Chili + Cornbread".
     const dinner = !slot?.text
       ? 'nothing planned'
-      : slot.kind === 'recipe'
-        ? (slot.recipe ?? slot.text)
+      : slot.kind === 'recipe' && slot.dishes.length
+        ? slot.dishes.map((d) => d.recipe).join(' + ')
         : slot.text;
     const parts = [`Tonight: ${dinner}`];
     const listId = this.grocery.listId();
