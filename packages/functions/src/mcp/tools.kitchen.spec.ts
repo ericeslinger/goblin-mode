@@ -335,6 +335,26 @@ describe('the grocery list a dinner feeds (replanGrocery)', () => {
     expect(store.get(notePath('g1'))).toEqual(before);
     expect(kitchen()).toEqual({ enabled: true, config: {} });
   });
+
+  it('reads a bare fraction as an amount: scaled, skipped when on hand, used up (#391)', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    put('pantry', '## Pantry\n\n- baking soda\n- rice\n', {
+      kind: 'pantry',
+      title: 'On hand',
+      titleSource: 'user',
+    });
+    recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda']);
+    const t = ticking();
+    const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]] (half recipe)' });
+    expect(planned.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    expect(read('g1')['body']).toContain('- [ ] 0.25 teaspoon salt\n');
+    expect(read('g1')['body']).not.toMatch(/\/\d|baking soda/);
+    const made = await t.checkItem({ id: 'meals-2026-10-19', item: 'Mon dinner' });
+    expect(made).toMatchObject({ usedUp: ['baking soda'] });
+    expect(read('pantry')['body']).toBe('## Pantry\n\n- rice\n');
+  });
 });
 
 describe('several recipes in a slot (#389, 2026-12-05)', () => {
@@ -546,6 +566,8 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
 
   it('adds to an empty slot, keeps a made slot ticked, and leaves words when the dish goes', async () => {
     kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
     recipe('cornbread', 'Golden Northern Cornbread', ['1 cup cornmeal']);
     recipe('slaw', 'Slaw', ['1 cabbage']);
     const t = ticking();
@@ -559,9 +581,13 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     });
     await t.planMeal({ date: '2026-10-25', slot: 'leftovers' });
     await t.checkItem({ id: 'meals-2026-10-19', item: 'Sun dinner' });
+    expect(read('g1')['body']).toContain('- [ ] 0.5 cup cornmeal');
+    // A dinner made needs no shopping (2026-12-05): the slaw is not listed.
     expect(await t.planMeal({ date: '2026-10-25', add: '[[Slaw]]' })).toMatchObject({
       slot: 'leftovers + [[Slaw]]',
+      grocery: { list: 'g1', added: 0, removed: 0 },
     });
+    expect(read('g1')['body']).not.toContain('cabbage');
     // add and remove keep the tick; the words stay when the dish goes.
     expect(read('meals-2026-10-19')['body']).toContain('- [x] Sun dinner: leftovers + [[Slaw]]\n');
     expect(await t.planMeal({ date: '2026-10-25', remove: 'Slaw' })).toMatchObject({
@@ -572,8 +598,46 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     // The last dish out leaves the slot empty.
     expect(
       await t.planMeal({ date: '2026-10-24', remove: 'golden northern cornbread' }),
-    ).toMatchObject({ slot: '', dishes: [] });
+    ).toMatchObject({ slot: '', dishes: [], grocery: { list: 'g1', added: 0, removed: 1 } });
     expect(read('meals-2026-10-19')['body']).toContain('- [ ] Sat dinner:\n');
+    expect(read('g1')['body']).not.toContain('cornmeal');
+  });
+
+  it('starts no newer week’s list for a side added to a made dinner (2026-12-05)', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    recipe('slaw', 'Slaw', ['1 cabbage']);
+    const t = ticking();
+    // A dinner in the next week, typed as words, then ticked made.
+    await t.planMeal({ date: '2026-11-01', slot: 'leftovers' });
+    await t.checkItem({ id: 'meals-2026-10-26', item: 'Sun dinner' });
+    expect(await t.planMeal({ date: '2026-11-01', add: '[[Slaw]]' })).toMatchObject({
+      slot: 'leftovers + [[Slaw]]',
+      grocery: { list: 'g1', added: 0, removed: 0 },
+    });
+    expect(notes()).not.toContain('shopping-2026-10-26');
+    expect(read('g1')).toMatchObject({ archived: false, body: 'Shopping list\n' });
+    expect(kitchen()['config']).not.toHaveProperty('groceryList');
+  });
+
+  it('takes a dish out of a made slot off the list, the dish left fed nothing (2026-12-05)', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    recipe('chili', 'Chili', ['1 lb beef', '2 onions']);
+    recipe('cornbread', 'Cornbread', ['1 cup cornmeal', '2 onions']);
+    const t = ticking();
+    await t.planMeal({ date: '2026-10-25', slot: '[[Chili]] + [[Cornbread]]' });
+    expect(read('g1')['body']).toContain('- [ ] 2 onions');
+    await t.checkItem({ id: 'meals-2026-10-19', item: 'Sun dinner' });
+    expect(await t.planMeal({ date: '2026-10-25', remove: 'Chili' })).toMatchObject({
+      grocery: { list: 'g1', added: 0, removed: 2 },
+    });
+    // The cornbread wants onions too, but it is cooked: none put back.
+    expect(read('g1')['body']).not.toMatch(/beef|onions/);
+    expect(read('g1')['body']).toContain('- [ ] 1 cup cornmeal');
+    expect(read('meals-2026-10-19')['body']).toContain('- [x] Sun dinner: [[Cornbread]]\n');
   });
 
   it('feeds a main typed by hand when a side is added, and not one already shopped for', async () => {

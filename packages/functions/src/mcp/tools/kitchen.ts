@@ -826,6 +826,8 @@ async function dishesOf(
       ...(start ? { slot: slotKey(start, slot.day, slot.meal) } : {}),
       // The dish the line starts with: what the slot recorded before #389 is its.
       ...(i === 0 && slot.recipe ? { first: true } : {}),
+      // A dinner made is not shopped for (2026-12-05).
+      ...(slot.made ? { made: true } : {}),
     });
   }
   return out;
@@ -863,7 +865,8 @@ async function replanGrocery(
   if (!feedsList(typeof held === 'string' ? held : undefined, start)) {
     return { list: current, added: 0, removed: 0 };
   }
-  const { id: list, start: listStart } = to.length
+  // Only a dish to shop for starts a week's list: not one of a made dinner.
+  const { id: list, start: listStart } = to.some((d) => !d.made)
     ? await weekList(ctx, current, start)
     : { id: current, start: undefined };
   let counts = { added: 0, removed: 0 };

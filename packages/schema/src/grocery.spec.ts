@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { doneShopping } from './checklist';
 import {
   FROM_RECIPES,
+  type PlannedDinner,
   addDinner,
   dinnerLines,
   dishKey,
   feedsList,
-  itemKey,
   listIsOlder,
   listSections,
   listSources,
@@ -18,6 +18,7 @@ import {
   shoppingListTitle,
   slotKey,
 } from './grocery';
+import { matchKey } from './match';
 
 const RECIPE = [
   '## Ingredients',
@@ -96,10 +97,10 @@ describe('the grocery list (#130)', () => {
   });
 
   it('learns sections from the list, and reads items under their amounts and dinners', () => {
-    expect(itemKey('2 onions, sliced')).toBe('onions');
+    expect(matchKey('2 onions, sliced')).toBe('onions');
     // A list from before #207 still names the dinner.
-    expect(itemKey('2 onions, sliced (Shakshuka, Mon)')).toBe('onions');
-    expect(itemKey('salt ×0.5 (Dal, Tue)')).toBe('salt');
+    expect(matchKey('2 onions, sliced (Shakshuka, Mon)')).toBe('onions');
+    expect(matchKey('salt ×0.5 (Dal, Tue)')).toBe('salt');
     expect(listSections(LIST)).toEqual({
       tomatoes: 'Produce',
       limes: 'Produce',
@@ -115,7 +116,7 @@ describe('the grocery list (#130)', () => {
       '- [ ] 2-3 cloves garlic',
       '- [ ] 400 g tomatoes',
     ]);
-    const wrote = lines.map((line) => ({ line, key: itemKey(line.slice(6)) }));
+    const wrote = lines.map((line) => ({ line, key: matchKey(line.slice(6)) }));
     const edited = body
       .replace('- [ ] 2 onions, sliced', '- [ ] 3 onions')
       .replace('- [ ] 400 g tomatoes', '- [x] 400 g tomatoes');
@@ -126,6 +127,59 @@ describe('the grocery list (#130)', () => {
     expect(after).not.toContain('garlic');
     // Eric's own salt reads as the recipe's would, and stays (#207).
     expect(after).toContain('- [ ] salt');
+  });
+});
+
+describe('a bare fraction on the list (#391, 2026-12-05)', () => {
+  const BAKE = [
+    '## Ingredients',
+    '',
+    '- 1/2 teaspoon salt',
+    '- 1-1/2 cups flour',
+    '- 1/2 to 1 cup stock',
+    '',
+  ].join('\n');
+
+  it('scales its amount as other amounts scale, a range kept with its ratio', () => {
+    expect(dinnerLines(BAKE, 0.5)).toEqual([
+      { key: 'salt', line: '- [ ] 0.25 teaspoon salt' },
+      { key: 'flour', line: '- [ ] 0.75 cups flour' },
+      { key: 'stock', line: '- [ ] 1/2 to 1 cup stock ×0.5' },
+    ]);
+    expect(dinnerLines(BAKE, 2).map((l) => l.line)).toEqual([
+      '- [ ] 1 teaspoon salt',
+      '- [ ] 3 cups flour',
+      '- [ ] 1/2 to 1 cup stock ×2',
+    ]);
+    // A count of packs scales; a size is kept as written with the ratio.
+    const packs = '## Ingredients\n\n- 2 x 400g cans tomatoes\n- 1 1/5 cups flour\n- 9 x 13 pan\n';
+    expect(dinnerLines(packs, 0.5).map((l) => l.line)).toEqual([
+      '- [ ] 1 x 400g cans tomatoes',
+      '- [ ] 0.6 cups flour',
+      '- [ ] 9 x 13 pan ×0.5',
+    ]);
+  });
+
+  it('is the same item as the line without an amount, and as another fraction of it', () => {
+    expect(matchKey('1/2 teaspoon salt')).toBe('salt');
+    expect(matchKey('1/4 tsp salt ×0.5')).toBe('salt');
+    // Eric's "salt", unticked, is the recipe's salt: not put on again.
+    expect(addDinner(LIST, dinnerLines(BAKE)).lines).toEqual([
+      '- [ ] 1-1/2 cups flour',
+      '- [ ] 1/2 to 1 cup stock',
+    ]);
+    // Two dinners each wanting a fraction of it: one line.
+    const first = addDinner('Shopping list\n', dinnerLines(BAKE));
+    const second = addDinner(first.body, dinnerLines('## Ingredients\n\n- 1/4 tsp salt\n'));
+    expect(second.added).toBe(0);
+    // A line with no amount after one with a fraction: one line too.
+    expect(addDinner(first.body, dinnerLines('## Ingredients\n\n- salt\n')).added).toBe(0);
+    // Filed where the list keeps its salt, and skipped when on hand.
+    expect(listSections('## Dry goods\n\n- [ ] 1/2 tsp salt\n')).toEqual({ salt: 'Dry goods' });
+    expect(addDinner('Shopping list\n', dinnerLines(BAKE), {}, new Set(['salt'])).lines).toEqual([
+      '- [ ] 1-1/2 cups flour',
+      '- [ ] 1/2 to 1 cup stock',
+    ]);
   });
 });
 
@@ -432,6 +486,56 @@ describe('replanGrocery over a slot’s dishes (#389, 2026-12-05)', () => {
     const off = replan(mon.body, [chili, cornbread], [cornbread], mon.wrote, [monChili]);
     expect(off.body).toContain('- [ ] 1 lb beef');
     expect(off.wrote[`${MON}#chili`]).toEqual(['- [ ] 1 lb beef']);
+  });
+
+  describe('a slot ticked made (2026-12-05)', () => {
+    const made = (d: PlannedDinner): PlannedDinner => ({ ...d, made: true });
+    const go = (
+      body: string,
+      before: PlannedDinner[],
+      after: PlannedDinner[],
+      wrote: Record<string, string[]>,
+    ) => replanGrocery(body, before, after, {}, new Set(), [], wrote);
+
+    it('feeds nothing for a side added to it, nor for its main never fed', () => {
+      const planned = go(LIMES, [], [chili], {});
+      const side = go(planned.body, [made(chili)], [made(chili), made(cornbread)], planned.wrote);
+      expect(side).toEqual({ body: planned.body, added: 0, removed: 0, wrote: planned.wrote });
+      // A main typed by hand, never recorded: not fed either.
+      const typed = go(LIMES, [made(chili)], [made(chili), made(cornbread)], {});
+      expect(typed).toEqual({ body: LIMES, added: 0, removed: 0, wrote: {} });
+    });
+
+    it('takes a dish taken out of it off, and puts nothing back for the dish left', () => {
+      const planned = go(LIMES, [], [chili, cornbread], {});
+      expect(planned.body).toContain('- [ ] 2 onions');
+      const out = go(
+        planned.body,
+        [made(chili), made(cornbread)],
+        [made(cornbread)],
+        planned.wrote,
+      );
+      expect(out.removed).toBe(2);
+      expect(out.added).toBe(0);
+      // The cornbread needs onions too, but it is cooked.
+      expect(out.body).not.toMatch(/beef|onions/);
+      expect(out.body).toContain('- [ ] 1 cup cornmeal');
+      expect(out.wrote).toEqual({ [`${SUN}#cornbread`]: planned.wrote[`${SUN}#cornbread`] });
+    });
+
+    it('feeds a side added while it was made at its next change once unticked', () => {
+      const planned = go(LIMES, [], [chili], {});
+      const side = go(planned.body, [made(chili)], [made(chili), made(cornbread)], planned.wrote);
+      const next = go(side.body, [chili, cornbread], [chili, cornbread, biscuits], side.wrote);
+      expect(next.body).toContain('- [ ] 1 cup cornmeal');
+      expect(next.body).toContain('- [ ] 2 cups flour');
+      expect(next.body.match(/1 lb beef/g)).toHaveLength(1);
+      expect(Object.keys(next.wrote).sort()).toEqual([
+        `${SUN}#biscuits`,
+        `${SUN}#chili`,
+        `${SUN}#cornbread`,
+      ]);
+    });
   });
 });
 
