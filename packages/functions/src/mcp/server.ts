@@ -87,6 +87,21 @@ export const INSTRUCTIONS = [
     'made (check_item on the plan) takes off what its recipe used except items marked always, ' +
     'and plan_meal does not put on the grocery list what is on hand. When Eric asks what to ' +
     'cook, suggest_recipes ranks his recipes by what is on hand and how long since made.',
+  // Ingredients (#392 stage 2b, Eric, 2026-12-05): Kitchen's own records,
+  // read by the list, the pantry, use-up and suggestions.
+  'Kitchen knows his ingredients: each has names (one shown, the rest Also called, as EVOO ' +
+    'for olive oil), a store section, how it is sold, what it is bought as, never bought and ' +
+    'always on hand. A line any ingredient knows by any of its names counts as that ' +
+    "ingredient for the list, the pantry and suggestions. get_pantry's also gives an " +
+    "item's other names; update_pantry also adds some. update_ingredient sets an " +
+    "ingredient's facts, making it when none has the name. get_note on a recipe gives " +
+    'ingredients, each line with the ingredient it is and how it matched (pinned, exact, ' +
+    'other name, probably, or none); update_note ingredients pins a line to an ingredient, ' +
+    "in the recipe's meta, never changing its text. When a fact is missing and you know " +
+    'it, fill it: eggs are sold by the dozen (sold word dozen, size 12); lemon juice is ' +
+    'bought as lemons at about 3 tbsp a lemon; water is never bought. Kosher salt against ' +
+    'table salt is about double the volume for the same saltiness, never double the ' +
+    'weight. Never invent a conversion you are unsure of: leave it unset or ask Eric.',
   // The meal-planning conversation (#115, 2026-11-16): carried here, not
   // by a template, since the plan is a note kind (#129). Every tool it
   // names must be registered (server.spec.ts).
@@ -304,7 +319,9 @@ export function buildServer(
         "note's kind; source.url, when present, the link it came from; a recipe imported " +
         'from a link also has importState (requested, working, done or failed) and, when ' +
         'it failed, importError. shared: true says Eric shared a public copy of it in the ' +
-        'app; no tool gives its link.',
+        'app; no tool gives its link. A recipe, with Kitchen on, also has ingredients: each ' +
+        'Ingredients line, its item, how it matched an ingredient (pinned, exact, other ' +
+        'name or probably; none when no ingredient knows it) and that ingredient.',
       inputSchema: { id: z.string().min(1) },
       annotations: read,
     },
@@ -504,7 +521,8 @@ export function buildServer(
       title: 'Get what is on hand',
       description:
         'What Eric has on hand (Kitchen): each item as written, its amount if he wrote one, ' +
-        'whether it is marked always (staples never used up), and its store section.',
+        'whether it is marked always (staples never used up), its store section, and also, ' +
+        'the other names its ingredient knows it by.',
       inputSchema: {},
       annotations: read,
     },
@@ -533,7 +551,9 @@ export function buildServer(
         'Adds items to what is on hand (with a section, an amount or always), removes items, ' +
         'or marks items always, changing only the lines named. Makes the pantry note if ' +
         'missing. Done shopping in the app and a dinner ticked made already add and take ' +
-        'off; use this when Eric says what he has. Kitchen only.',
+        'off; use this when Eric says what he has. also gives an item other names (its ' +
+        'ingredient, made if none has the name), so "EVOO" on a recipe counts as his olive ' +
+        'oil. Kitchen only.',
       inputSchema: {
         add: z
           .array(
@@ -547,10 +567,59 @@ export function buildServer(
           .optional(),
         remove: z.array(z.string().min(1)).optional(),
         always: z.array(z.string().min(1)).optional(),
+        also: z
+          .array(
+            z.object({
+              item: z.string().min(1),
+              names: z.array(z.string().min(1).max(100)).min(1).max(19),
+            }),
+          )
+          .max(50)
+          .optional(),
       },
       annotations: write,
     },
     run((a) => tools.updatePantry(a)),
+  );
+
+  server.registerTool(
+    'update_ingredient',
+    {
+      title: "Set an ingredient's buying facts",
+      description:
+        'Sets what Kitchen knows of an ingredient, by any of its names, making it when none ' +
+        'has the name: also adds other names; section is its store section; sold is how it ' +
+        'is sold (word as the list will say it, size how much one holds, unit one of the ' +
+        'recipe units, none for a count); boughtAs is another ingredient it is bought as ' +
+        '(lemon juice as lemons, per 3, unit tbsp: one lemon gives about 3 tbsp); never: ' +
+        'never bought (water); always: always on hand. null takes a fact off; what is not ' +
+        'given stays. Fill only facts you are sure of. Kitchen only.',
+      inputSchema: {
+        name: z.string().min(1).max(100),
+        also: z.array(z.string().min(1).max(100)).max(19).optional(),
+        section: z.string().max(100).nullable().optional(),
+        sold: z
+          .object({
+            word: z.string().max(40).optional(),
+            size: z.number().positive().max(100_000).optional(),
+            unit: z.string().optional(),
+          })
+          .nullable()
+          .optional(),
+        boughtAs: z
+          .object({
+            ingredient: z.string().min(1).max(100),
+            per: z.number().positive().max(100_000).optional(),
+            unit: z.string().optional(),
+          })
+          .nullable()
+          .optional(),
+        never: z.boolean().optional(),
+        always: z.boolean().optional(),
+      },
+      annotations: write,
+    },
+    run((a) => tools.updateIngredient(a)),
   );
 
   server.registerTool(
@@ -581,7 +650,10 @@ export function buildServer(
         'as another name. The title before is kept in What assistants changed. ' +
         'dismissImport true clears a recipe whose import failed (importState failed), as ' +
         'Dismiss does in the app: it becomes an ordinary recipe, its text and source link ' +
-        "kept; refused for any other note. The version you replace stays in the note's History.",
+        "kept; refused for any other note. The version you replace stays in the note's History. " +
+        'ingredients pins lines of a recipe to ingredients, each item a line of its ' +
+        'Ingredients and ingredient one by name (make it first with update_ingredient), in ' +
+        'the recipe meta; its text is not changed. Send pins without a new body.',
       inputSchema: {
         id: z.string().min(1),
         body: z.string().optional(),
@@ -590,6 +662,11 @@ export function buildServer(
         archived: z.boolean().optional(),
         instructions: z.string().optional(),
         dismissImport: z.boolean().optional(),
+        ingredients: z
+          .array(z.object({ item: z.string().min(1), ingredient: z.string().min(1).max(100) }))
+          .min(1)
+          .max(200)
+          .optional(),
       },
       annotations: write,
     },

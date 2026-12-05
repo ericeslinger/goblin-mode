@@ -835,6 +835,7 @@ describe('the note text boundary', () => {
       'context.ts',
       'feed-view.ts',
       'habits.ts',
+      'ingredient.ts',
       'kitchen.ts',
       'lines.ts',
       'organize.ts',

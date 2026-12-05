@@ -62,6 +62,16 @@ Follow them; they are not repeated here.
   slot), and what Eric
   has on hand with `update_pantry`, not `capture`. For what to cook,
   `suggest_recipes`.
+- Kitchen's ingredients (#392 stage 2b, 2026-12-05) are not gardened
+  either: another name for one ("EVOO is olive oil") is
+  `update_pantry` `also` or `update_ingredient` `also`; how one is
+  sold, its section, what it is bought as, never bought or always on
+  hand is `update_ingredient`; which ingredient a recipe's line is,
+  `update_note` `ingredients`, which pins it and leaves the recipe's
+  text as written. Fill a missing fact only when sure: eggs by the
+  dozen, lemon juice bought as lemons at about 3 tbsp each, water
+  never bought, kosher salt about double the volume of table salt
+  (never double the weight). Never invent a conversion; ask Eric.
 - A habit is not gardened either (#324, Habits on): Eric's "set up a
   habit to..." is `create_habit`, in his words ("pottery twice a
   week" is weekly with `timesAWeek` 2, on no set day; 2026-11-23;

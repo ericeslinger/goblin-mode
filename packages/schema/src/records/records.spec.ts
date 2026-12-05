@@ -59,7 +59,9 @@ describe('the registry', () => {
     for (const def of RECORDS) {
       const ex = def.example(now);
       expect(def.schema.safeParse(ex.data).success, def.name).toBe(true);
-      expect(recordIdOk(def, ex.id, ex.data), def.name).toBe(true);
+      // Note meta has no id of its own: it is on its note.
+      const own = isCollectionHome(def.home);
+      expect(recordIdOk(def, ex.id, ex.data), def.name).toBe(own);
       expect(recordIdOk(def, '~bad~'), def.name).toBe(false);
       const worst = def.worstCase(now);
       expect(worst.writes.length, def.name).toBeGreaterThan(0);
@@ -72,7 +74,7 @@ describe('the registry', () => {
         return out;
       }, {});
       expect(def.schema.safeParse(merged).success, def.name).toBe(true);
-      expect(recordIdOk(def, worst.id, merged), def.name).toBe(true);
+      expect(recordIdOk(def, worst.id, merged), def.name).toBe(own);
       for (const [field, m] of Object.entries(def.maps)) {
         for (const w of worst.writes) {
           const n = Object.keys((w[field] as object) ?? {}).length;

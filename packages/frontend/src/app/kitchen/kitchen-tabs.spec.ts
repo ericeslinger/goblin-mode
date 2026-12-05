@@ -1,10 +1,11 @@
+import { matchKey, FISH_ID, PANTRY_ID } from '@mossgoblin/schema';
+import { FakeIngredients, FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
-import { FISH_ID, PANTRY_ID } from '@mossgoblin/schema';
-import { FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
 import { GroceryService } from './grocery.service';
 import { NOW } from '../platform/platform';
 import { KitchenPantry } from './kitchen-pantry';
@@ -24,6 +25,7 @@ function setup(notes: NoteRecord[], listId?: string) {
     makeList: vi.fn(() => 'made'),
     remember: vi.fn(),
     bought: vi.fn(() => []),
+    itemKey: signal(matchKey),
   };
   TestBed.configureTestingModule({
     providers: [
@@ -176,6 +178,7 @@ describe('Kitchen with its note in Trash (#364)', () => {
         { provide: NotesService, useValue: fake },
         { provide: ModulesService, useValue: modules },
         { provide: NOW, useValue: () => WED },
+        { provide: IngredientsService, useValue: new FakeIngredients() },
       ],
     });
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);

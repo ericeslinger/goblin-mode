@@ -1,3 +1,4 @@
+import { matchKey } from '@mossgoblin/schema';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
@@ -26,6 +27,7 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
     replan: vi.fn(() => ({ added: 2, removed: 0 })),
     makeList: vi.fn(() => 'g1'),
     made: vi.fn(() => ['onions']),
+    itemKey: signal(matchKey),
   };
   TestBed.configureTestingModule({
     imports: [MealPlanHeader],

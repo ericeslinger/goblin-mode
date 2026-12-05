@@ -91,9 +91,12 @@ describe('the app’s records seam', () => {
   it('writes from the store only as merges and batches of them', () => {
     const lines = code.get(SEAM)!;
     const writes = lines.flatMap((l) => [...l.matchAll(/\bthis\.db\.(\w+)\(/g)].map((m) => m[1]));
+    // getDoc reads a document from the cache before stamping its version
+    // (`stampOnceRead`, review of #395, 2026-12-05); it writes nothing.
     expect([...new Set(writes)].sort()).toEqual([
       'commit',
       'deleteField',
+      'getDoc',
       'listenDoc',
       'listenDocs',
       'set',

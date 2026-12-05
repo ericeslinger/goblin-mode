@@ -28,11 +28,15 @@ import { rulesFor } from '../../schema/src/rules/index';
 // firestore.rules.spec.ts. Runs inside `npm run e2e`, against the e2e
 // Firestore emulator, under project ids of its own.
 //
-// No registered record is versioned or fenced yet, so (review of #395)
-// a second environment loads firestore.rules with both generated
-// regions made again from the registry plus Shelf, a test-only record
-// at version 2 that fences a note kind, and runs the same table there
-// with the version, bound and fence cases. Shelf is never registered.
+// No registered record is fenced yet and none is above version 1, so
+// (review of #395) a second environment loads firestore.rules with both
+// generated regions made again from the registry plus Shelf, a
+// test-only record at version 2 that fences a note kind, and Pouch, a
+// test-only note meta at version 2 with a map and a list (2026-12-05,
+// #392 stage 2b, carried from the review of #395), and runs the same
+// tables there. Neither is ever registered. Since stage 2b the registry
+// holds Ingredient (a versioned record) and RecipeMeta (note meta), so
+// the registry's own environment runs those cases too.
 
 const Shelf = z.object({
   v: z.literal(2),
@@ -89,6 +93,37 @@ const shelf = defineRecord({
   }),
 });
 
+/** A test-only note meta at version 2, on pantry notes: a map, a list, a string. */
+const Pouch = z.object({
+  v: z.literal(2),
+  bins: z.record(RecordMapKey, z.string()),
+  tags: z.array(z.string()).max(5).optional(),
+  label: z.string().max(40).optional(),
+});
+
+const pouch = defineRecord({
+  name: 'Pouch',
+  module: 'kitchen',
+  home: { metaOf: 'pantry' },
+  schema: Pouch,
+  version: 2,
+  upgrade: { 0: (old) => old, 1: (old) => old },
+  maps: { bins: { maxKeys: 10 } },
+  bounds: { tags: { max: 5 }, label: { max: 40 } },
+  example: () => ({ id: 'p1', data: { v: 2, bins: { a: 'x' }, tags: ['t'], label: 'l' } }),
+  worstCase: () => ({
+    id: 'p1',
+    writes: [
+      {
+        v: 2,
+        bins: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`b${i}`, 'x'])),
+        tags: Array.from({ length: 5 }, () => 't'),
+        label: 'l'.repeat(40),
+      },
+    ],
+  }),
+});
+
 const RULES = readFileSync(new URL('../../../firestore.rules', import.meta.url), 'utf8');
 
 let registry: RulesTestEnvironment;
@@ -96,7 +131,7 @@ let fixture: RulesTestEnvironment;
 
 beforeAll(async () => {
   const [host, port] = (process.env['FIRESTORE_EMULATOR_HOST'] ?? '127.0.0.1:8180').split(':');
-  const made = rulesFor(RULES, [...RECORDS, shelf]);
+  const made = rulesFor(RULES, [...RECORDS, shelf, pouch]);
   if (made.warnings.length || made.missing.length) {
     throw new Error(`the fixture rules: ${[...made.warnings, ...made.missing].join('; ')}`);
   }
@@ -320,15 +355,111 @@ function describeNoteRules(
       }
     });
 
-    it('refuses meta on a note while no meta kind is registered', async () => {
+    it.runIf(!records.some((d) => !isCollectionHome(d.home)))(
+      'refuses meta on a note while no meta kind is registered',
+      async () => {
+        await assertFails(
+          owner()
+            .doc('users/owner/notes/n1')
+            .set({ ...note('recipe'), meta: { recipe: { v: 1 } } }),
+        );
+      },
+    );
+
+    it('refuses a meta kind no record declares, and meta that is not a map', async () => {
       await assertFails(
         owner()
           .doc('users/owner/notes/n1')
-          .set({ ...note('recipe'), meta: { recipe: { v: 1 } } }),
+          .set({ ...note('text'), meta: { zzNotAKind: { v: 1 } } }),
+      );
+      await assertFails(
+        owner()
+          .doc('users/owner/notes/n1')
+          .set({ ...note('text'), meta: 'recipe' }),
       );
     });
   });
+
+  for (const def of records) {
+    if (isCollectionHome(def.home)) continue;
+    const kind = def.home.metaOf;
+    const v = def.version;
+    const at = `users/owner/notes/m-${kind}`;
+    const withMeta = (meta: unknown) => ({ ...note(kind), meta: { [kind]: meta } });
+    const example = () => def.example(now).data;
+
+    describe(`${def.name} (meta.${kind}), ${where}`, () => {
+      it('the owner writes it with its note, and a merge of the note alone keeps it', async () => {
+        const ref = owner().doc(at);
+        await assertSucceeds(ref.set(withMeta(example())));
+        await assertSucceeds(ref.set({ body: 'y', updatedAt: now() }, { merge: true }));
+        const read = await assertSucceeds(ref.get());
+        if (JSON.stringify(read.data()?.['meta']?.[kind]) !== JSON.stringify(example())) {
+          throw new Error(`meta.${kind} was not kept by a merge of the body`);
+        }
+        // A merge of one entry of the meta, as noteMetaWrite makes it.
+        await assertSucceeds(
+          ref.set({ meta: { [kind]: { v } }, updatedAt: now() }, { merge: true }),
+        );
+      });
+
+      it('takes its worst-case writes', async () => {
+        const ref = owner().doc(at);
+        await assertSucceeds(ref.set(note(kind)));
+        for (const w of def.worstCase(now).writes) {
+          await assertSucceeds(ref.set({ meta: { [kind]: w } }, { merge: true }));
+        }
+      });
+
+      it('needs a whole v up to its version, never lowered', async () => {
+        const ref = owner().doc(at);
+        const { v: _v, ...unversioned } = example();
+        for (const bad of [unversioned, { ...example(), v: v + 1 }, { ...example(), v: v - 0.5 }]) {
+          await assertFails(ref.set(withMeta(bad)));
+        }
+        await seed(at, withMeta(example()));
+        await assertFails(ref.set({ meta: { [kind]: { v: v - 1 } } }, { merge: true }));
+        await assertSucceeds(ref.set({ meta: { [kind]: { v } } }, { merge: true }));
+      });
+
+      for (const [field, m] of Object.entries(def.maps)) {
+        if (m.maxKeys === undefined || m.keys) continue;
+        it(`caps ${field} at ${m.maxKeys} entries`, async () => {
+          const data = example();
+          const entry = Object.values((data[field] as Record<string, unknown>) ?? {})[0];
+          const many = Object.fromEntries(
+            Array.from({ length: m.maxKeys! + 1 }, (_, i) => [`k${i}`, entry]),
+          );
+          await assertFails(
+            owner()
+              .doc(at)
+              .set(withMeta({ ...data, [field]: many })),
+          );
+        });
+      }
+
+      for (const [field, b] of Object.entries(def.bounds)) {
+        if ('by' in b) continue;
+        it(`holds ${field} to its bound, at most ${b.max}`, async () => {
+          const data = example();
+          const one = Array.isArray(data[field]) ? (data[field] as unknown[])[0] : undefined;
+          const sized = (n: number) =>
+            Array.isArray(data[field]) ? Array.from({ length: n }, () => one) : 'x'.repeat(n);
+          await assertSucceeds(
+            owner()
+              .doc(at)
+              .set(withMeta({ ...data, [field]: sized(b.max) })),
+          );
+          await assertFails(
+            owner()
+              .doc(at)
+              .set(withMeta({ ...data, [field]: sized(b.max + 1) })),
+          );
+        });
+      }
+    });
+  }
 }
 
 describeNoteRules(RECORDS, () => registry, 'from the registry');
-describeNoteRules([...RECORDS, shelf], () => fixture, 'with a test-only fence');
+describeNoteRules([...RECORDS, shelf, pouch], () => fixture, 'with test-only records');

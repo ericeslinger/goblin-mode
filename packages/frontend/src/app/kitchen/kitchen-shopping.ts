@@ -91,7 +91,7 @@ export class KitchenShopping {
     const before = this.body();
     // Done shopping: where items were filed is kept, and what was bought is on hand.
     if (change.keep) {
-      this.grocery.remember(listSections(before));
+      this.grocery.remember(listSections(before, this.grocery.itemKey()));
       this.grocery.bought(before);
     }
     this.written.set(change.body);

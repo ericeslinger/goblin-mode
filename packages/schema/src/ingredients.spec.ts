@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+import {
+  INGREDIENT_ID,
+  IngredientRecord,
+  NO_NAMES,
+  RecipeMeta,
+  cleanNames,
+  ingredientId,
+  ingredientSections,
+  itemKeyer,
+  namesIndex,
+  nearKeys,
+  recipeItemKey,
+  resolveItem,
+} from './ingredients';
+import { replanGrocery } from './grocery';
+import { matchKey } from './match';
+import { onHand, recipeKeys, useUp } from './pantry';
+import { RecipeMetaDef } from './records/registry';
+import { noteMetaWrite } from './records/meta';
+import { SEALED_STAND_IN } from './records/def';
+import { newDataKey } from './sealed';
+import { suggestRecipes } from './suggest';
+
+// Ingredients and recipe meta (#392 stage 2b, 2026-12-05): ids derived
+// from the key and a name, the names index, the resolver, and today's
+// Kitchen keyed through it with matchKey as the fallback.
+
+const key = newDataKey();
+
+describe('ingredient ids and item keys', () => {
+  it('derives one id per name, whatever its case or spaces, from the key', () => {
+    const id = ingredientId(key, 'Olive  Oil');
+    expect(id).toMatch(INGREDIENT_ID);
+    expect(ingredientId(key, 'olive oil')).toBe(id);
+    expect(ingredientId(key, 'salt')).not.toBe(id);
+    // Another gardener's key: another id, so no id says a name.
+    expect(ingredientId(newDataKey(), 'olive oil')).not.toBe(id);
+  });
+
+  it('keys a recipe item by its matchKey, so an amount edited keeps it', () => {
+    const k = recipeItemKey(key, '2 onions, sliced');
+    expect(k).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(recipeItemKey(key, '3 onions')).toBe(k);
+    expect(recipeItemKey(key, '1 lemon')).not.toBe(k);
+  });
+});
+
+const olive = { id: 'i-b', names: ['olive oil', 'EVOO', 'extra virgin olive oil'] };
+const salt = { id: 'i-a', names: ['kosher salt', 'salt'] };
+const index = namesIndex([olive, salt]);
+
+describe('the names index and the resolver', () => {
+  it('maps every name to its ingredient, the first name its key', () => {
+    expect(index.byKey.get('evoo')).toBe('i-b');
+    expect(index.canonical.get('i-b')).toBe('olive oil');
+    expect(index.clashes.size).toBe(0);
+  });
+
+  it('gives a name two ingredients claim to the lower id, and says so', () => {
+    const both = namesIndex([olive, { id: 'i-0', names: ['oil', 'EVOO'] }]);
+    expect(both.byKey.get('evoo')).toBe('i-0');
+    expect(both.clashes.get('evoo')).toEqual(['i-0', 'i-b']);
+  });
+
+  it('resolves a line: pinned, exact, other name, probably, or none', () => {
+    const pins = { items: { k1: 'i-a' }, pinned: ['k1'] };
+    expect(resolveItem('1 tbsp EVOO', index, pins, 'k1')).toMatchObject({
+      ingredient: 'i-a',
+      how: 'pinned',
+    });
+    expect(resolveItem('2 tbsp olive oil', index)).toMatchObject({
+      key: 'olive oil',
+      ingredient: 'i-b',
+      how: 'exact',
+    });
+    expect(resolveItem('1 tbsp EVOO', index)).toMatchObject({
+      ingredient: 'i-b',
+      how: 'other name',
+    });
+    expect(resolveItem('2 tsp kosher salts', index)).toMatchObject({
+      ingredient: 'i-a',
+      how: 'probably',
+    });
+    expect(resolveItem('fresh salt', index)).toMatchObject({ how: 'probably' });
+    expect(resolveItem('1 cup flour (130 g)', index)).toEqual({
+      key: 'flour (130 g)',
+      item: 'flour (130 g)',
+    });
+  });
+
+  it('folds plurals, a parenthetical and a modifier, never giving the key back', () => {
+    expect(nearKeys('lemons')).toContain('lemon');
+    expect(nearKeys('berries')).toContain('berry');
+    expect(nearKeys('tomatoes')).toContain('tomato');
+    expect(nearKeys('glass')).not.toContain('glas');
+    expect(nearKeys('flour (270 g)')).toContain('flour');
+    expect(nearKeys('fresh basil')).toContain('basil');
+    expect(nearKeys('basil')).not.toContain('basil');
+  });
+
+  it('keys lines as the ingredient first name, matchKey otherwise, never by a probable match', () => {
+    const k = itemKeyer(index);
+    expect(k('1 tbsp EVOO')).toBe('olive oil');
+    expect(k('salt')).toBe('kosher salt');
+    expect(k('2 lemons')).toBe('lemons');
+    expect(k('2 tsp kosher salts')).toBe(matchKey('2 tsp kosher salts'));
+    expect(itemKeyer(NO_NAMES)).toBe(matchKey);
+  });
+
+  it('files an ingredient with a section under its key', () => {
+    expect(
+      ingredientSections(index, [
+        { id: 'i-b', section: 'Dry goods' },
+        { id: 'i-a', section: ' ' },
+      ]),
+    ).toEqual({ 'olive oil': 'Dry goods' });
+  });
+
+  it('keeps names one per key, trimmed, in order', () => {
+    expect(cleanNames([' olive  oil', 'Olive oil', '', 'EVOO'])).toEqual(['olive oil', 'EVOO']);
+  });
+});
+
+describe('the stored shapes', () => {
+  const now = { seconds: 1, nanoseconds: 0 };
+  const base = { v: 1, createdAt: now, updatedAt: now, updatedBy: 'user' };
+
+  it('takes sealed text where text is, and refuses it plain', () => {
+    expect(IngredientRecord.safeParse({ ...base, names: [SEALED_STAND_IN] }).success).toBe(true);
+    expect(IngredientRecord.safeParse({ ...base, names: ['salt'] }).success).toBe(false);
+    expect(
+      IngredientRecord.safeParse({ ...base, names: [SEALED_STAND_IN], sold: { word: 'dozen' } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('holds a unit to the parser units and an id to its pattern', () => {
+    const names = [SEALED_STAND_IN];
+    const ok = (extra: object) => IngredientRecord.safeParse({ ...base, names, ...extra }).success;
+    expect(ok({ sold: { size: 4, unit: 'cup' } })).toBe(true);
+    expect(ok({ sold: { size: 4, unit: 'cups' } })).toBe(false);
+    expect(ok({ from: { id: 'i-' + 'A'.repeat(22), per: 3, unit: 'tbsp' } })).toBe(true);
+    expect(ok({ from: { id: 'lemons' } })).toBe(false);
+    expect(ok({ never: true, stock: 'always' })).toBe(true);
+  });
+
+  it('makes a recipe meta write through noteMetaWrite, a pin a field merge', () => {
+    const id = 'i-' + 'A'.repeat(22);
+    const first = noteMetaWrite(RecipeMetaDef, undefined, { items: { k1: id }, pinned: ['k1'] });
+    expect(first.set).toEqual({ meta: { recipe: { items: { k1: id }, pinned: ['k1'], v: 1 } } });
+    expect(RecipeMeta.safeParse(first.after).success).toBe(true);
+    const second = noteMetaWrite(RecipeMetaDef, first.after, {
+      items: { k2: id },
+      pinned: ['k1', 'k2'],
+    });
+    expect(second.set.meta['recipe']['items']).toEqual({ k2: id });
+    expect(second.after['items']).toEqual({ k1: id, k2: id });
+    expect(() => noteMetaWrite(RecipeMetaDef, undefined, { items: {} })).toThrow(/first entry/);
+    expect(() => noteMetaWrite(RecipeMetaDef, undefined, { items: { k1: 'salt' } })).toThrow(
+      /not be whole/,
+    );
+  });
+});
+
+describe("today's Kitchen, keyed through the names index", () => {
+  const k = itemKeyer(index);
+  const recipe = '## Ingredients\n\n- 2 tbsp EVOO\n- 1 lemon\n';
+
+  it('leaves off the list what is on hand by another name', () => {
+    const pantry = '## Dry goods\n- olive oil\n';
+    const dinner = { recipe: 'Dressing', recipeBody: recipe, day: 'Mon' };
+    const fed = replanGrocery('## Produce\n', [], [dinner], {}, onHand(pantry, k), [], {}, k);
+    expect(fed.body).toContain('1 lemon');
+    expect(fed.body).not.toContain('EVOO');
+    // Without the index, as before ingredients: EVOO is bought again.
+    const before = replanGrocery('## Produce\n', [], [dinner], {}, onHand(pantry), [], {});
+    expect(before.body).toContain('EVOO');
+  });
+
+  it('uses up and suggests by the same keys', () => {
+    const pantry = '## Dry goods\n- olive oil\n- lemon\n';
+    expect(useUp(pantry, recipeKeys(recipe, k), k).used).toEqual(['olive oil', 'lemon']);
+    const [s] = suggestRecipes(
+      [{ id: 'r1', title: 'Dressing', body: recipe }],
+      new Map(),
+      onHand(pantry, k),
+      '2026-12-05',
+      5,
+      k,
+    );
+    expect(s).toMatchObject({ onHand: 2, total: 2, missing: [] });
+  });
+});

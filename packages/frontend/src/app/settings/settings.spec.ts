@@ -1,9 +1,17 @@
+import {
+  FakeIngredients,
+  FakeAuthService,
+  FakeModules,
+  FakeNotes,
+  noteRecord,
+  FakeReader,
+} from '../testing/fakes';
+import { IngredientsService } from '../kitchen/ingredients.service';
 import { ApplicationRef, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { AuthService } from '../auth.service';
 import { NotesService } from '../notes/notes.service';
-import { FakeAuthService, FakeModules, FakeNotes, noteRecord, FakeReader } from '../testing/fakes';
 import { ModulesService } from '../modules/modules.service';
 import { ReaderService } from '../reader/reader.service';
 import { CLAUDE_ACCESS_API } from '../claude/claude-access';
@@ -76,6 +84,7 @@ async function render(
       { provide: RemindersService, useValue: reminders },
       { provide: KeysService, useValue: keys },
       { provide: NoteKeyService, useValue: noteKeys },
+      { provide: IngredientsService, useValue: new FakeIngredients() },
     ],
   }).compileComponents();
   return show(page);

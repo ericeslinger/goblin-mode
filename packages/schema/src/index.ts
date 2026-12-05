@@ -42,3 +42,4 @@ export * from './shares';
 export * from './share-shell';
 export * from './stamps';
 export * from './records';
+export * from './ingredients';

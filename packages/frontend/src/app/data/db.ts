@@ -9,6 +9,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -52,6 +53,12 @@ export interface ReadOptions {
   metadata?: boolean;
   /** serverTimestamps 'estimate'; without it a pending server time reads null. */
   estimate?: boolean;
+  /**
+   * A one-time read of the persistent cache alone (getDocFromCache), never
+   * waiting on the network; a document the cache does not hold reads as
+   * none (2026-12-05, #392 stage 2b).
+   */
+  cache?: boolean;
 }
 
 export interface SnapMeta {
@@ -195,7 +202,15 @@ export function firestoreDb(db: Firestore): Db {
         id: d.id,
         data: d.data(times(opts)),
       })),
-    getDoc: async (path, opts) => (await getDoc(ref(path))).data(times(opts)),
+    getDoc: async (path, opts) => {
+      if (!opts?.cache) return (await getDoc(ref(path))).data(times(opts));
+      try {
+        return (await getDocFromCache(ref(path))).data(times(opts));
+      } catch {
+        // Not in the cache: unavailable, which reads as none.
+        return undefined;
+      }
+    },
     set: (path, data, opts) => refuse([path]) ?? setDoc(ref(path), data, { merge: !!opts?.merge }),
     update: (path, data) => refuse([path]) ?? updateDoc(ref(path), data as DocumentData),
     delete: (path) => refuse([path]) ?? deleteDoc(ref(path)),

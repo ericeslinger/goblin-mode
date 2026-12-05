@@ -161,6 +161,8 @@ export function describeRecord(def: RecordDef): void {
     it('sends only merges, each carrying the version, never a whole document', () => {
       const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
       const store = stores.of(def);
+      // Its collection heard whole, so a document not in it is new here.
+      store.listen('u1').reads();
       store.create('u1', example.id, worded);
       const field = otherField(example.data);
       store.write('u1', example.id, { [field]: worded[field] });
@@ -177,6 +179,7 @@ export function describeRecord(def: RecordDef): void {
     it('keeps a field and the version a newer build wrote when this one writes', () => {
       const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
       const store = stores.of(def);
+      store.listen('u1').reads();
       store.create('u1', example.id, worded);
       db.put(path, {
         ...db.server.get(path),
@@ -206,6 +209,36 @@ export function describeRecord(def: RecordDef): void {
       store.write('u1', example.id, { [field]: worded[field] });
       expect(db.server.get(path)?.['v']).toBe(def.version);
       expect(store.listenDoc('u1', example.id).read()?.storedVersion).toBe(def.version);
+    });
+
+    it.runIf(versioned)(
+      'writes a document it never heard without v, then stamps it once read from the cache',
+      async () => {
+        const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+        const store = stores.of(def);
+        // As a writer gives it: the store, not the writer, says the version.
+        const { v: _v, ...given } = worded;
+        const made = store.create('u1', example.id, given);
+        // At once, so nothing waits; a merge without v never lowers one.
+        expect(db.writes[0].data).not.toHaveProperty('v');
+        expect(made.held).toBe(false);
+        await settle();
+        expect(db.getDoc).toHaveBeenCalledWith(path, { cache: true });
+        expect(db.writes[db.writes.length - 1].data?.['v']).toBe(def.version);
+        expect(db.server.get(path)?.['v']).toBe(def.version);
+      },
+    );
+
+    it.runIf(versioned)('never stamps its own v over a newer one it had not heard', async () => {
+      const { db, stores } = recordStores({ key: TEST_NOTE_KEY });
+      const store = stores.of(def);
+      const newer = sealRecord(def, TEST_NOTE_KEY, 'u1', example.id, worded);
+      db.put(path, { ...(asTimes(db, newer) as RecordData), v: def.version + 1 });
+      const field = otherField(example.data);
+      store.write('u1', example.id, { [field]: worded[field] });
+      await settle();
+      for (const w of db.writes) expect(w.data).not.toHaveProperty('v');
+      expect(db.server.get(path)?.['v']).toBe(def.version + 1);
     });
 
     it.runIf(words.length > 0)(
@@ -282,6 +315,11 @@ export function describeRecord(def: RecordDef): void {
       expect(() => stores.of(def).create('u1', '~bad~', worded)).toThrow(/not an id/);
     });
   });
+}
+
+/** Lets the promises a write started settle: the cache read before a stamp. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
 /** `data` with every `Date` a stored time of `db`'s, as the server keeps it. */

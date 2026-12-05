@@ -3,6 +3,7 @@
 // recipes' text, the meal plans' made history (#129) and the pantry,
 // nothing stored.
 import { normalizeName } from './concepts';
+import type { ItemKey } from './ingredients';
 import { matchKey } from './match';
 import { addDays } from './mealplan';
 import { ingredients } from './recipes';
@@ -34,6 +35,8 @@ export function suggestRecipes(
   have: ReadonlySet<string>,
   today: string,
   limit = 5,
+  /** How lines key (#392 stage 2b): as `have` was keyed. */
+  key: ItemKey = matchKey,
 ): Suggestion[] {
   const recent = addDays(today, -RECENT_DAYS);
   const out: (Suggestion & { share: number })[] = [];
@@ -43,7 +46,7 @@ export function suggestRecipes(
     const dates = made.get(normalizeName(r.title)) ?? [];
     const lastMade = dates[dates.length - 1];
     if (lastMade && lastMade > recent) continue;
-    const missing = items.filter((i) => !have.has(matchKey(i.text)));
+    const missing = items.filter((i) => !have.has(key(i.text)));
     const onHand = items.length - missing.length;
     out.push({
       id: r.id,

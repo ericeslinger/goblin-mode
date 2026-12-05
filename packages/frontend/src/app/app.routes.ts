@@ -85,6 +85,11 @@ export const routes: Routes = [
     path: 'kitchen/pantry',
     loadComponent: () => import('./kitchen/kitchen-pantry').then((m) => m.KitchenPantry),
   },
+  // Kitchen's ingredients (#392 stage 2b, 2026-12-05), from Recipes.
+  {
+    path: 'kitchen/ingredients',
+    loadComponent: () => import('./kitchen/kitchen-ingredients').then((m) => m.KitchenIngredients),
+  },
   {
     path: 'kitchen/:day',
     loadComponent: () => import('./kitchen/kitchen-week').then((m) => m.KitchenWeek),

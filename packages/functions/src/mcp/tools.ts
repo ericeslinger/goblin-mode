@@ -12,7 +12,8 @@
 // the infrastructure the context exposes, the notes core (search,
 // list, get, create and update a note; get_context; the modules) and a
 // one-line delegation for every other tool. The tools live by module
-// in mcp/tools/: habits.ts, reminders.ts, kitchen.ts, attachments.ts,
+// in mcp/tools/: habits.ts, reminders.ts, kitchen.ts (with ingredient.ts,
+// Kitchen's ingredients, #392 stage 2b), attachments.ts,
 // reader.ts (with feed-view.ts, its pure views), organize.ts, queue.ts,
 // templates.ts and lines.ts (lines, capture, the checklist). Each is a
 // free function taking a ToolsContext (tools/context.ts), which the
@@ -79,6 +80,12 @@ import {
   searchAttachments,
 } from './tools/attachments';
 import { createHabit, listHabits, logHabit, todaysHabits, updateHabit } from './tools/habits';
+import {
+  type RecipePin,
+  recipeIngredients,
+  recipePinsUpdate,
+  updateIngredient,
+} from './tools/ingredient';
 import {
   createRecipe,
   finishPastedImport,
@@ -651,6 +658,12 @@ export class NotesTools {
       return resolveLinks(targetsOf(String(n.get('body') ?? '')), index).includes(args.id);
     });
     const template = all.find((n) => n.id === d['fromTemplate'] && !n.locked);
+    // A recipe's items with their ingredients (#392 stage 2b, 2026-12-05),
+    // while Kitchen is on.
+    const recipe =
+      d['kind'] === 'recipe' && (await this.getModules()).includes('kitchen')
+        ? { ingredients: await recipeIngredients(this.ctx, String(d['body'] ?? ''), d['meta']) }
+        : {};
     const takes = effectiveMode(
       { id: doc.id, ...d },
       template && { id: template.id, ...template.data() },
@@ -667,6 +680,7 @@ export class NotesTools {
       // Drive files the note links to (#50): open them by id through the
       // Google Drive connector.
       driveFiles: driveFiles(parseNote(String(d['body'] ?? ''))),
+      ...recipe,
       backlinks: backlinks.map((b) => ({ id: b.id, title: b.get('title') })),
       // Sealed notes that did not open, so were not read for links to this one.
       ...(skipped ? skippedNote(skipped, 'read for links to this note') : {}),
@@ -761,8 +775,11 @@ export class NotesTools {
     instructions?: string;
     /** Clears a recipe's failed import, as the app's Dismiss does (2026-11-15). */
     dismissImport?: boolean;
+    /** A recipe's items pinned to ingredients, in its meta (#392 stage 2b). */
+    ingredients?: RecipePin[];
   }) {
     const ref = this.notes().doc(args.id);
+    if (args.ingredients?.length) await this.ctx.requireModule('kitchen', 'pinning ingredients');
     const names =
       args.body === undefined && args.title === undefined ? undefined : await this.names();
     return this.db.runTransaction(async (tx) => {
@@ -832,7 +849,21 @@ export class NotesTools {
         update['importState'] = FieldValue.delete();
         update['importError'] = FieldValue.delete();
       }
-      Note.parse(withoutDeletes({ ...current, ...update }));
+      // Pins (#392 stage 2b, 2026-12-05): the recipe's meta, merged pin by
+      // pin in this same update (noteMetaWrite); its text is not touched.
+      let meta: Data | undefined;
+      if (args.ingredients?.length) {
+        if (args.body !== undefined)
+          throw new ToolError('pin ingredients in a call of its own, not with new text');
+        const pins = await recipePinsUpdate(this.ctx, current, args.ingredients);
+        Object.assign(update, pins.update);
+        const was = current['meta'];
+        meta = { ...(was && typeof was === 'object' ? was : {}), recipe: pins.after };
+      }
+      const whole = Object.fromEntries(
+        Object.entries({ ...current, ...update }).filter(([k]) => !k.startsWith('meta.')),
+      );
+      Note.parse(withoutDeletes(meta ? { ...whole, meta } : whole));
       // Each field stays in the form it was found in.
       await this.writeNote(tx, 'update', ref, update);
       const changed = [
@@ -840,6 +871,7 @@ export class NotesTools {
         args.title !== undefined && 'title',
         args.tags !== undefined && 'tags',
         args.instructions !== undefined && 'Instructions for Claude',
+        args.ingredients?.length && 'ingredient pins',
       ].filter((x): x is string => !!x);
       const parts = [
         changed.length > 0 &&
@@ -863,7 +895,13 @@ export class NotesTools {
       );
       return {
         id: args.id,
-        updated: Object.keys(update).filter((k) => !k.startsWith('updated') && k !== 'deviceId'),
+        updated: [
+          ...new Set(
+            Object.keys(update)
+              .filter((k) => !k.startsWith('updated') && k !== 'deviceId')
+              .map((k) => (k.startsWith('meta.') ? 'meta' : k)),
+          ),
+        ],
       };
     });
   }
@@ -1128,6 +1166,11 @@ export class NotesTools {
 
   updatePantry(args: Parameters<typeof updatePantry>[1]) {
     return updatePantry(this.ctx, args);
+  }
+
+  /** An ingredient's buying facts (#392 stage 2b): tools/ingredient.ts. */
+  updateIngredient(args: Parameters<typeof updateIngredient>[1]) {
+    return updateIngredient(this.ctx, args);
   }
 
   // Habits (#324; DESIGN.md, Habits) and reminders: their tools are in

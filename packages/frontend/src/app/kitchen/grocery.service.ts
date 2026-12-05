@@ -31,6 +31,7 @@ import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
 import { TemplatesService } from '../templates/templates.service';
+import { IngredientsService } from './ingredients.service';
 
 /**
  * The grocery list the meal plan feeds (#130): the note Kitchen's
@@ -41,7 +42,11 @@ import { TemplatesService } from '../templates/templates.service';
  * week has its own list: the first dinner planned into a newer week
  * starts one and archives the last; Kitchen records the lines each
  * dinner wrote, so only those come off; and the list's back says which
- * dinners want each item.
+ * dinners want each item. Since #392 stage 2b (2026-12-05) every line
+ * keys through the ingredients' names index (`itemKey`), so an
+ * ingredient's other names meet, and an ingredient's section files a
+ * line before what Kitchen learned from the list; a line no ingredient
+ * knows keys and files as before.
  */
 @Injectable({ providedIn: 'root' })
 export class GroceryService {
@@ -49,6 +54,10 @@ export class GroceryService {
   private readonly modules = inject(ModulesService);
   private readonly templates = inject(TemplatesService);
   private readonly now = inject(NOW);
+  private readonly ingredients = inject(IngredientsService);
+
+  /** How lines key: through the names index, `matchKey` where no ingredient knows one. */
+  readonly itemKey = computed(() => this.ingredients.itemKey());
 
   /** The template the list is made from, if there is one. */
   private readonly template = computed(() =>
@@ -108,7 +117,7 @@ export class GroceryService {
           .filter((s) => !s.made)
           .flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal)))
       : [];
-    return { start, items: listSources(note.body, dinners) };
+    return { start, items: listSources(note.body, dinners, this.itemKey()) };
   }
 
   /** The first day of this week's plan, as /kitchen opens it. */
@@ -181,12 +190,14 @@ export class GroceryService {
       }
     }
     const config = this.modules.kitchenConfig();
-    const sections = listSections(list.body);
+    const key = this.itemKey();
+    const sections = listSections(list.body, key);
     const rest = others.flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal), start));
-    const remembered = { ...config.sections, ...sections };
+    // The list's own sections, then the ingredient's, then what Kitchen learned.
+    const remembered = { ...config.sections, ...this.ingredients.sections(), ...sections };
     // What is on hand is not shopped for (#131).
-    const have = onHand(this.notes.find(PANTRY_ID)?.body ?? '');
-    const next = replanGrocery(list.body, from, to, remembered, have, rest, config.wrote);
+    const have = onHand(this.notes.find(PANTRY_ID)?.body ?? '', key);
+    const next = replanGrocery(list.body, from, to, remembered, have, rest, config.wrote, key);
     if (make !== undefined) {
       this.templates.makeShoppingListNote(make, { start, id: list.id, body: next.body });
     } else if (next.body !== list.body) {
@@ -239,7 +250,8 @@ export class GroceryService {
       s.items.filter((i) => i.done).map((i) => ({ text: i.text, section: s.heading })),
     );
     if (!ticked.length) return [];
-    return this.editPantry((body) => addBought(body, ticked)) ?? [];
+    const key = this.itemKey();
+    return this.editPantry((body) => addBought(body, ticked, key)) ?? [];
   }
 
   /**
@@ -249,10 +261,11 @@ export class GroceryService {
   made(slot: Slot): string[] {
     const dishes = this.dishes(slot, slot.day);
     if (!dishes.length) return [];
-    const keys = new Set(dishes.flatMap((d) => [...recipeKeys(d.recipeBody)]));
+    const key = this.itemKey();
+    const keys = new Set(dishes.flatMap((d) => [...recipeKeys(d.recipeBody, key)]));
     return (
       this.editPantry((body) => {
-        const next = useUp(body, keys);
+        const next = useUp(body, keys, key);
         return { body: next.body, added: next.used };
       }) ?? []
     );

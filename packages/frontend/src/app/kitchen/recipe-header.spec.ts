@@ -1,6 +1,15 @@
+import { ModulesService } from '../modules/modules.service';
+import { NoteKeyService } from '../notes/note-key.service';
+import {
+  FakeIngredients,
+  FakeModules,
+  FakeNoteKeys,
+  FakeNotes,
+  noteRecord,
+} from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { TestBed } from '@angular/core/testing';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
-import { FakeNotes, noteRecord } from '../testing/fakes';
 import { RecipeHeader } from './recipe-header';
 
 async function render(note: NoteRecord) {
@@ -8,7 +17,12 @@ async function render(note: NoteRecord) {
   notes.signIn([note]);
   TestBed.configureTestingModule({
     imports: [RecipeHeader],
-    providers: [{ provide: NotesService, useValue: notes }],
+    providers: [
+      { provide: NotesService, useValue: notes },
+      { provide: ModulesService, useValue: new FakeModules() },
+      { provide: NoteKeyService, useValue: new FakeNoteKeys() },
+      { provide: IngredientsService, useValue: new FakeIngredients() },
+    ],
   });
   const fixture = TestBed.createComponent(RecipeHeader);
   fixture.componentRef.setInput('note', note);
