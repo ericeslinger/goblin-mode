@@ -98,14 +98,7 @@ import type { NoteSnap } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
 import { computeWeek, listMoved } from './shopping';
-import {
-  getMealPlanMoved,
-  logMealMoved,
-  madeFromWeeks,
-  planMealMoved,
-  planMoved,
-  recipeBook,
-} from './week';
+import { getMealPlanMoved, logMealMoved, madeFromWeeks, planMealMoved, planMoved } from './week';
 import {
   type Ingredients,
   addAlso,
@@ -1290,13 +1283,14 @@ export async function suggestRecipes(ctx: ToolsContext, args: { date: string; li
   const have = await notShopped(ctx, ings);
   const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
   // Once the plan has moved (#392 stage 4b, 2026-12-06) what was made is
-  // the weeks' made slots, by recipe id, said under each title now.
+  // the weeks' made slots, matched to each recipe by its id (review of
+  // #400, 2026-12-06), never by title.
   const moved = await planMoved(ctx);
   // Sealed recipes and plans that do not open are left out, and counted.
   const skipped = [...recipes, ...(moved ? [] : plans)].filter((d) => live(d) && d.locked).length;
   const open = (d: NoteSnap) => live(d) && !d.locked;
   const made = moved
-    ? schema.madeByTitle(await madeFromWeeks(ctx), (await recipeBook(ctx)).titleOf)
+    ? schema.madeByIdOf(await madeFromWeeks(ctx))
     : madeHistory(
         plans.filter(open).map((d) => ({
           body: String(d.get('body') ?? ''),

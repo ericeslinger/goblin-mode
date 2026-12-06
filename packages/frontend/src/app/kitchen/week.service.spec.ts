@@ -39,8 +39,9 @@ function memoryStorage(): Storage {
 function setup(
   mark: 'moved' | 'unknown' = 'moved',
   seed: Record<string, Record<string, unknown>> = {},
+  dbOpts: ConstructorParameters<typeof FakeDb>[0] = {},
 ) {
-  const db = new FakeDb();
+  const db = new FakeDb(dbOpts);
   for (const [path, data] of Object.entries(seed)) db.server.set(path, data);
   const notes = new FakeNotes();
   const recipe = (id: string, title: string): NoteRecord => ({
@@ -155,6 +156,7 @@ describe('WeekService (#392 stage 4b)', () => {
     expect(made).toEqual({ refused: undefined, used: { done: ['eggs'] } });
     expect(grocery.made).toHaveBeenCalledWith(
       expect.objectContaining({ day: 'Mon', dishes: [{ recipe: 'Shakshuka' }] }),
+      ['r1'],
     );
     await settle();
     expect(slot(weeks, 'Mon-dinner').made).toBe(true);
@@ -169,17 +171,20 @@ describe('WeekService (#392 stage 4b)', () => {
     expect(grocery.made).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps made history under each recipe’s title now, a rename too', async () => {
-    const { notes, weeks } = setup();
+  // Review of #400 (2026-12-06): matched by id, never by title.
+  it('keeps made history by recipe id: a rename keeps it, a namesake gets none', async () => {
+    const { grocery, weeks } = setup();
     await settle();
     weeks.set(W, slot(weeks, 'Wed-dinner'), { dishes: [{ recipe: 'r1' }], kind: 'recipe' });
     await settle();
     weeks.setMade(W, slot(weeks, 'Wed-dinner'), true);
     await settle();
-    expect(weeks.made().get('shakshuka')).toEqual(['2026-10-21']);
-    notes.signIn([{ ...noteRecord('r1', SHAKSHUKA), kind: 'recipe', title: 'Eggs in purgatory' }]);
-    TestBed.tick();
-    expect(weeks.made().get('eggs in purgatory')).toEqual(['2026-10-21']);
+    // What it used comes off by id too.
+    expect(grocery.made).toHaveBeenCalledWith(expect.anything(), ['r1']);
+    const made = weeks.made();
+    expect(made({ id: 'r1', title: 'Shakshuka' })).toEqual(['2026-10-21']);
+    expect(made({ id: 'r1', title: 'Eggs in purgatory' })).toEqual(['2026-10-21']);
+    expect(made({ id: 'r9', title: 'Shakshuka' })).toBeUndefined();
   });
 
   it('adds a breakfast or a made-ahead slot to one day, shown once added', async () => {
@@ -229,10 +234,10 @@ describe('WeekService (#392 stage 4b)', () => {
     );
     expect(weeks.records().has(OLD)).toBe(false);
     // Made history reads every week once, through the cache.
-    expect(weeks.made().size).toBe(0);
+    expect(weeks.madeById().size).toBe(0);
     await settle();
     expect(db.getDocs).toHaveBeenCalledTimes(1);
-    expect(weeks.made().get('cornbread')).toEqual(['2026-09-29']);
+    expect(weeks.made()({ id: 'r2', title: 'Cornbread' })).toEqual(['2026-09-29']);
     weeks.made();
     expect(db.getDocs).toHaveBeenCalledTimes(1);
     // Previous week, and the one before: live while shown.
@@ -243,6 +248,41 @@ describe('WeekService (#392 stage 4b)', () => {
     close();
     TestBed.tick();
     expect(weeks.records().has(OLD)).toBe(false);
+  });
+
+  // Review of #400 (2026-12-06): an older week opened takes no change
+  // until it has answered itself, so an Add never replaces dishes unread.
+  it('takes no change to an older week until it has answered, then adds after its dishes', async () => {
+    const OLD = '2026-09-28';
+    const old = {
+      v: 1,
+      start: OLD,
+      slots: { 'Tue-dinner': { dishes: [{ recipe: 'r1' }], kind: 'recipe' } },
+      updatedAt: { seconds: 1, nanoseconds: 0 },
+    };
+    const { db, weeks } = setup('moved', { [`users/u1/kitchenWeeks/${OLD}`]: old }, { held: true });
+    db.serve('users/u1/kitchenWeeks');
+    await settle();
+    expect(weeks.heardWeek(W)).toBe(true);
+    const close = weeks.open(OLD);
+    await settle();
+    expect(weeks.heardWeek(OLD)).toBe(false);
+    const tue = weeks.slotsOf(OLD).find((s) => s.key === 'Tue-dinner')!;
+    expect(tue.dishes).toEqual([]);
+    expect(weeks.add(OLD, tue, { recipe: 'r2' })).toBe('One moment: your week is still opening.');
+    expect(db.writes).toHaveLength(0);
+    db.serve(`users/u1/kitchenWeeks/${OLD}`);
+    await settle();
+    expect(weeks.heardWeek(OLD)).toBe(true);
+    const read = weeks.slotsOf(OLD).find((s) => s.key === 'Tue-dinner')!;
+    expect(weeks.add(OLD, read, { recipe: 'r2' })).toBeUndefined();
+    await settle();
+    const slots = (db.server.get(`users/u1/kitchenWeeks/${OLD}`) as typeof old).slots;
+    expect(slots['Tue-dinner'].dishes).toEqual([{ recipe: 'r1' }, { recipe: 'r2' }]);
+    close();
+    TestBed.tick();
+    // Let go, it is not read: no change until opened again.
+    expect(weeks.heardWeek(OLD)).toBe(false);
   });
 
   it('feeds the computed list from the week’s record, by recipe id', async () => {

@@ -53,7 +53,11 @@ import { IngredientsService } from './ingredients.service';
  */
 export type OnHandAct =
   | { kind: 'bought'; items: { text: string; section: string }[] }
-  | { kind: 'made'; slot: Slot }
+  /**
+   * `recipes`, when the slot is the week's record's (review of #400,
+   * 2026-12-06): its dishes' note ids, found by id, never by title.
+   */
+  | { kind: 'made'; slot: Slot; recipes?: string[] }
   | {
       kind: 'replan';
       start: string;
@@ -524,9 +528,9 @@ export class GroceryService {
    * A dinner ticked made (#131): what its recipes used comes off, every
    * dish's (#389), except `always`. Held as Done shopping is.
    */
-  made(slot: Slot): OnHandOutcome {
-    if (!slot.dishes.length) return { done: [] };
-    return this.act({ kind: 'made', slot });
+  made(slot: Slot, recipes?: readonly string[]): OnHandOutcome {
+    if (!slot.dishes.length && !recipes?.length) return { done: [] };
+    return this.act({ kind: 'made', slot, ...(recipes ? { recipes: [...recipes] } : {}) });
   }
 
   /** Try again: the held acts, after a refusal; Eric's press. */
@@ -652,14 +656,13 @@ export class GroceryService {
       // In Trash, the pantry is left alone (#364).
       return { done: this.editPantry((body) => addBought(body, a.items, key)) ?? [] };
     }
-    const slot = a.slot;
+    const made = this.madeRecipes(a.slot, a.recipes);
     // Moved (#392 stage 3): each `have` ingredient its recipes surely use
     // (pinned, tied, or by a name) goes out; `always` stays.
-    if (where === 'stock') return this.usedUp(slot, list);
-    const dishes = this.dishes(slot, slot.day);
-    if (!dishes.length) return { done: [] };
+    if (where === 'stock') return this.usedUp(made, list);
+    if (!made.length) return { done: [] };
     const key = this.itemKey();
-    const keys = new Set(dishes.flatMap((d) => [...recipeKeys(d.recipeBody, key)]));
+    const keys = new Set(made.flatMap((r) => [...recipeKeys(r.body, key)]));
     return {
       done:
         this.editPantry((body) => {
@@ -730,16 +733,29 @@ export class GroceryService {
     }
   }
 
+  /**
+   * A made slot's recipes that open: by note id when the slot is the
+   * week's record's (`ids`, review of #400, 2026-12-06), else by each
+   * dish's name, as a plan note names them.
+   */
+  private madeRecipes(slot: Slot, ids?: readonly string[]): NoteRecord[] {
+    const found = Array.isArray(ids)
+      ? ids.filter((id): id is string => typeof id === 'string')
+      : slot.dishes.flatMap((d) => this.notes.names().get(normalizeName(d.recipe)) ?? []);
+    return found.flatMap((id) => {
+      const recipe = this.notes.find(id);
+      return recipe?.kind === 'recipe' ? [recipe] : [];
+    });
+  }
+
   /** A made slot's recipes, with their pins, marking out what they surely used. */
   private usedUp(
-    slot: Slot,
+    made: readonly NoteRecord[],
     all: readonly StockIngredient[],
   ): { done: string[]; after?: StockIngredient[] } | { refused: string } {
     const pinKey = this.ingredients.pinKey();
-    const recipes = slot.dishes.flatMap((dish) => {
-      const id = this.notes.names().get(normalizeName(dish.recipe));
-      const recipe = id === undefined ? undefined : this.notes.find(id);
-      if (recipe?.kind !== 'recipe' || recipe.locked) return [];
+    const recipes = made.flatMap((recipe) => {
+      if (recipe.locked) return [];
       return [
         {
           body: recipe.body,

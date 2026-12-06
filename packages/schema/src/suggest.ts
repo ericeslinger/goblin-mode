@@ -8,6 +8,27 @@ import { matchKey } from './match';
 import { addDays } from './mealplan';
 import { ingredients } from './recipes';
 
+/**
+ * When a recipe was made, dates oldest first, or none (review of #400,
+ * 2026-12-06): by its note's id once the plan is on the weeks, whose
+ * dishes are recipes by id (`madeByIdOf`), so two recipes of one title,
+ * or one renamed, keep their own; by its title before, as the plan
+ * notes name dishes (`madeByTitleOf`).
+ */
+export type MadeOf = (recipe: { id: string; title: string }) => readonly string[] | undefined;
+
+/** Made history keyed by normalized title (the plan notes' `madeHistory`). */
+export const madeByTitleOf =
+  (made: ReadonlyMap<string, readonly string[]>): MadeOf =>
+  (r) =>
+    made.get(normalizeName(r.title));
+
+/** Made history keyed by recipe id (the weeks' `weekMadeHistory`). */
+export const madeByIdOf =
+  (made: ReadonlyMap<string, readonly string[]>): MadeOf =>
+  (r) =>
+    made.get(r.id);
+
 /** Made within this many days: not suggested again yet. */
 export const RECENT_DAYS = 7;
 
@@ -31,7 +52,8 @@ export interface Suggestion {
  */
 export function suggestRecipes(
   recipes: readonly { id: string; title: string; body: string }[],
-  made: ReadonlyMap<string, readonly string[]>,
+  /** By title when a map (the plan notes'), else as `MadeOf` says. */
+  made: ReadonlyMap<string, readonly string[]> | MadeOf,
   have: ReadonlySet<string>,
   today: string,
   limit = 5,
@@ -39,11 +61,12 @@ export function suggestRecipes(
   key: ItemKey = matchKey,
 ): Suggestion[] {
   const recent = addDays(today, -RECENT_DAYS);
+  const madeOf = typeof made === 'function' ? made : madeByTitleOf(made);
   const out: (Suggestion & { share: number })[] = [];
   for (const r of recipes) {
     const items = ingredients(r.body);
     if (!items.length) continue;
-    const dates = made.get(normalizeName(r.title)) ?? [];
+    const dates = madeOf(r) ?? [];
     const lastMade = dates[dates.length - 1];
     if (lastMade && lastMade > recent) continue;
     const missing = items.filter((i) => !have.has(key(i.text)));

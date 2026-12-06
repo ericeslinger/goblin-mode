@@ -62,7 +62,8 @@ Follow them; they are not repeated here.
   slot). Once his plan has moved to Kitchen's weeks (#392 stage 4b,
   2026-12-06) the same tools work over each week's record (their id
   is null), `plan_meal` `made` ticks a slot made, and meal `prep` is
-  a made-ahead slot; words after a recipe in `slot` are kept as the
+  a made-ahead slot; words after a recipe in `slot`, and a recipe
+  link's label (`[[Dal|lentils]]` keeps "lentils"), are kept as the
   slot's words, `add` takes one recipe and its ratio only, and a
   ratio past x100 is refused (review of #400, 2026-12-06). The old
   plan notes are kept as they were: they can be read and linked to,

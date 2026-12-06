@@ -219,13 +219,30 @@ export const ratioOk = (ratio: number | undefined) =>
  * What follows a dish's link in its part, as written (review of #400,
  * 2026-12-06): "with extra chili" of `[[Dal]] with extra chili`. A ratio
  * said first, the one the dish holds, is the dish's and not said again;
- * the comma or spaces after it go with it. Empty when nothing follows.
+ * the comma or spaces after it go with it. A label on the link comes
+ * first: "lentils with extra chili" of `[[Dal|lentils]] with extra
+ * chili`. Empty when nothing follows and there is no label.
  */
 function dishRest(text: string, ratio: number | undefined): string {
   let rest = text.replace(LEADING, '');
   const lead = RATIO_LEAD.exec(rest);
   if (lead && ratio !== undefined && ratioOf(lead[0]) === ratio) rest = rest.slice(lead[0].length);
-  return rest.replace(/^[\s,;:]+/, '').trim();
+  rest = rest.replace(/^[\s,;:]+/, '').trim();
+  const label = labelOf(text);
+  return label ? [label, rest].filter(Boolean).join(' ') : rest;
+}
+
+/**
+ * A dish link's label, as written (review of #400, 2026-12-06):
+ * "lentils" of `[[Dal|lentils]]`, so the words he chose stay the slot's
+ * words beside the dish. None when there is no label, or it only says
+ * the recipe's name again.
+ */
+function labelOf(text: string): string | undefined {
+  const m = /^\[\[([^\]|]*)\|([^\]]*)\]\]/.exec(text);
+  const label = m?.[2].trim();
+  if (!label || normalizeName(label) === normalizeName(m![1])) return undefined;
+  return label;
 }
 
 /** How a slot's text begins, as the plan note read it. */
@@ -257,7 +274,8 @@ export interface ReadSlot {
  * id, with its own ratio (the same recipe twice is one dish at the
  * ratios added, as `slotDishes` reads it), and the words after its link
  * (review of #400, 2026-12-06: "[[Dal]] with extra chili") are the
- * slot's words; a link that names no recipe, a ratio a slot cannot hold,
+ * slot's words, as is its link's label ("lentils" of `[[Dal|lentils]]`,
+ * 2026-12-06); a link that names no recipe, a ratio a slot cannot hold,
  * and every other part, is words, as written but for the brackets. So
  * nothing written is dropped: what is not a dish, by id and ratio, is
  * in `words`, in order, joined by " + ". Past WEEK_DISHES_MAX dishes,
@@ -611,7 +629,7 @@ export function planWeekMove(
     if (!s.text.trim() && !s.made && !s.notes.length) continue;
     let words = said.words;
     if (words && words.length > WEEK_WORDS_MAX) {
-      words = `${words.slice(0, WEEK_WORDS_MAX - 1).trimEnd()}…`;
+      words = cutShort(words, WEEK_WORDS_MAX);
       counts.wordsCut++;
     }
     const notes: string[] = [];
@@ -636,6 +654,23 @@ export function planWeekMove(
     counts.notes += notes.length;
   }
   return { slots, counts };
+}
+
+/**
+ * Words cut short to at most `max` UTF-16 units, ending "…" (review of
+ * #400, 2026-12-06): cut between characters, never inside a surrogate
+ * pair (an emoji, a rarer letter) nor between a letter and the marks on
+ * it. Whole when they fit.
+ */
+export function cutShort(words: string, max: number): string {
+  if (words.length <= max) return words;
+  let end = max - 1;
+  const low = (i: number) => {
+    const c = words.charCodeAt(i);
+    return c >= 0xdc00 && c <= 0xdfff;
+  };
+  while (end > 0 && (low(end) || /^\p{M}/u.test(words.slice(end)))) end--;
+  return `${words.slice(0, end).trimEnd()}…`;
 }
 
 /**
@@ -706,22 +741,3 @@ export function recipeIdOfNames(
 
 /** A dish's ratio from the words given with it ("(half recipe)"), as the plan note read it. */
 export const dishRatio = (words: string) => ratioOf(words);
-
-/**
- * Made history by id as the readers keyed by name read it (`madeLine`,
- * `suggestRecipes`, Made lately): each recipe's dates under its title
- * now, normalized, so a renamed recipe keeps its history.
- */
-export function madeByTitle(
-  byId: ReadonlyMap<string, readonly string[]>,
-  titleOf: (id: string) => string | undefined,
-): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  for (const [id, dates] of byId) {
-    const title = titleOf(id);
-    if (!title) continue;
-    const key = normalizeName(title);
-    out.set(key, [...new Set([...(out.get(key) ?? []), ...dates])].sort());
-  }
-  return out;
-}

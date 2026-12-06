@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ingredientId, namesIndex, recipeItemKey, resolveItem } from './ingredients';
+import { ingredientId, itemKeyer, namesIndex, recipeItemKey, resolveItem } from './ingredients';
 import { KitchenMigrationPlanner, addCounts, noItems } from './kitchen-migration';
 import { newDataKey } from './sealed';
 
@@ -157,14 +157,29 @@ describe('planning a recipe', () => {
   it('names a new ingredient as the item reads in plain text, never guessing more', () => {
     const planner = new KitchenMigrationPlanner([], {}, keys, (item) => item.replace(/[[\]]/g, ''));
     const plan = planner.plan(body('2 [[shallots]], minced'));
-    // The item as written is its other name, so the names say the tie.
+    // A link keys as its words (review of #400, 2026-12-06): no
+    // bracketed second name.
     expect(plan.creates).toEqual([
-      { id: ingredientId(key, 'shallots'), name: 'shallots', names: ['shallots', '[[shallots]]'] },
+      { id: ingredientId(key, 'shallots'), name: 'shallots', names: ['shallots'] },
     ]);
     // What the app's resolver says of the line once it is made: tied.
     const index = namesIndex([{ id: plan.creates[0].id, names: plan.creates[0].names }]);
     const k = keys.lineKey('2 [[shallots]], minced');
     expect(resolveItem('2 [[shallots]], minced', index, { items: plan.ties }, k).how).toBe('tied');
+    expect(itemKeyer(index)('2 [[shallots]], minced')).toBe('shallots');
+    // As a run before this made it (Eric's, 2026-12-06): still tied.
+    const before = namesIndex([{ id: plan.creates[0].id, names: ['shallots', '[[shallots]]'] }]);
+    expect(resolveItem('2 [[shallots]], minced', before, { items: plan.ties }, k).how).toBe('tied');
+    expect(itemKeyer(before)('2 [[shallots]], minced')).toBe('shallots');
+  });
+
+  it('reads a link’s label as the app shows it: no bracketed second name', () => {
+    const planner = new KitchenMigrationPlanner([], {}, keys, (item) =>
+      item.replace(/\[\[[^\]|]*\|([^\]]*)\]\]/g, '$1'),
+    );
+    const plan = planner.plan(body('1 bunch [[Basil|Thai basil]]'));
+    expect(plan.creates.map((c) => c.names)).toEqual([['Thai basil']]);
+    expect(plan.counts).toMatchObject({ none: 1 });
   });
 
   it('plans nothing for a recipe with no ingredient lines', () => {

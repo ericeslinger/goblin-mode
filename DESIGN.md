@@ -3498,8 +3498,18 @@ note deleted or archived are later stages.
   no ingredient knows gets an ingredient made for it, its id derived
   from its name, its name the parser's item as plain text (and, since
   2026-12-06, the item as written as its other name when that keys
-  differently, as markup does, so the names say the tie), its section
-  the one Kitchen learned for it (`kitchen.config.sections`) when
+  differently, as markup does, so the names say the tie; a link no
+  longer does, since the re-review of #400 on 2026-12-06: a line
+  written as a link, `2 [[Basil]]`, is looked up by the link read as
+  words when its own key names nothing (`resolveItem`, `itemKeyer`),
+  so the ingredient made for it is just Basil. The line's own key,
+  and the recipe meta's key made from it, are unchanged, so no tie or
+  pin is lost. Ingredients Eric's run made that day keep "[[Basil]]"
+  as a second name, read as before, so their ties stay trusted; no
+  data migration. Also called shows a name's links as words and leaves
+  out one that then says a name before it again (`alsoCalled`), so no
+  brackets show; the tools' `also` still lists the stored names), its
+  section the one Kitchen learned for it (`kitchen.config.sections`) when
   there is one, nothing else guessed, and is tied to it; a "probably"
   match is never tied, only counted, and is left on the recipe's
   Ingredients to check, and since 2026-12-06 (review of #397) so is a
@@ -3924,9 +3934,15 @@ the list's acts, and the plan notes are kept as they were, read only.
   (about 973 KB). `dishes` became optional, so a merge never has to
   write `dishes: []` (below), and `shown` was added for Add a meal.
 - *By id.* A dish names its recipe by id, so renaming a recipe keeps
-  it planned and its made history; the readers that key by name
-  (`madeLine`, Made lately, `suggestRecipes`) get the weeks' history
-  under each title now (`madeByTitle`). The design 2.2 regressions
+  it planned and its made history; the readers of made history
+  (`madeLine`, Made lately, `suggestRecipes`) were first given the
+  weeks' history under each title now (`madeByTitle`). Changed in the
+  review of #400 (2026-12-06): once moved they match each recipe by
+  its id (`MadeOf`, `madeByIdOf`), so two recipes of one title keep
+  their own history, and the use-up of a made slot finds its recipes
+  by id too (the app's `GroceryService.made`, given the ids; the
+  server's always did); a title is matched only before the move, as
+  plan notes name dishes (`madeByTitleOf`). The design 2.2 regressions
   (a slot edited, a list written after planning, a recipe renamed, a
   ratio typed, two dishes, a made slot not shopped, a missed slot) are
   schema specs (`week-plan.spec.ts`). The list reads the dishes from
@@ -3961,7 +3977,14 @@ the list's acts, and the plan notes are kept as they were, read only.
   (the recipe back's Made, Recipes' Made lately), the live and open
   weeks laid over it as they change. Design 5.3 named this week and
   next; from last week on is that, with the week before for the
-  Sunday evening and every later week Shopping may pick.
+  Sunday evening and every later week Shopping may pick. A week takes
+  no change until it has answered (review of #400, 2026-12-06): the
+  live weeks on the live query's first answer, an older week on its
+  own (`WeekService.heardWeek`); before that the tab says the week is
+  opening and a change is refused with that, so an Add never replaces
+  the dishes of a week not yet read with the one new dish. The cache
+  answers first, so only a week this device never held waits on the
+  network, and it says so rather than taking a change it would lose.
 - *A device that never heard the mark.* The plan's mark is read as
   the pantry's and the list's are: the first answer, from the cache or
   the server, decides. A device that never cached the mark, opened
@@ -3984,8 +4007,8 @@ the list's acts, and the plan notes are kept as they were, read only.
   setting (decision 7, its default). Write the week out as a plan note
   makes a plain note of the week, the way back. Home's Tonight, the
   recipe back's Made and Recipes' Made lately read the weeks. While the
-  mark is unknown the tab says the week is opening and nothing is made
-  or written.
+  mark is unknown, or the week shown has not answered, the tab says
+  the week is opening and nothing is made or written.
 - *The old notes.* A plan note opens read only, pointing to its week,
   never the old week view; no tool changes it but archiving
   (`movedPlanRefusal`), though one may read it and link to it. The
@@ -4009,11 +4032,15 @@ the list's acts, and the plan notes are kept as they were, read only.
   whose recipe is not found is counted and dropped. Nothing of a
   carried slot's line is dropped uncounted (review of #400): a link
   that names no recipe, the words after a dish ("[[Dal]] with extra
-  chili"; a ratio said first is the dish's own), and a ratio past
-  x100, kept as words and counted, so the move never throws on what a
-  note says, all stay as the slot's words. Words longer than a slot
-  holds are carried cut short, ending "…", and counted, so the slot
-  never reads as nothing planned; a note too long and notes past three
+  chili"; a ratio said first is the dish's own), a dish link's label
+  (the "lentils" of `[[Dal|lentils]]`, verbatim, before the words
+  after it; 2026-12-06, the re-review of #400: it was dropped), and a
+  ratio past x100, kept as words and counted, so the move never throws
+  on what a note says, all stay as the slot's words. Words longer than
+  a slot holds are carried cut short, ending "…", and counted, so the
+  slot never reads as nothing planned; the cut falls between
+  characters, never inside a surrogate pair nor between a letter and
+  its marks (`cutShort`, 2026-12-06); a note too long and notes past three
   stay only in the old note, counted apart; and the note's other
   lines, neither a slot nor a note under one (its own heading and blank
   lines aside), stay only in the old note, counted. The dry run, the
@@ -4033,10 +4060,11 @@ the list's acts, and the plan notes are kept as they were, read only.
   tick does; refused before the move, which ticks with `check_item`)
   and meal `prep`; results with an imported recipe's title carry
   `fromWeb`. Words after a recipe in `slot` are kept as the slot's
-  words; `add` takes a recipe and its ratio only, refusing other
-  words, and a ratio past x100 is refused, never a server error
-  (review of #400, 2026-12-06). No activity summary names a recipe or
-  a slot's words.
+  words, and so is a recipe link's label (`[[Dal|lentils]]` plans Dal
+  with the words "lentils", 2026-12-06); `add` takes a recipe and its
+  ratio only, refusing other words, a label included, and a ratio past
+  x100 is refused, never a server error (review of #400, 2026-12-06).
+  No activity summary names a recipe or a slot's words.
 
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat
@@ -8104,7 +8132,7 @@ it, one backticked tool name per row.
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
 | `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); once the plan has moved, from the week's record, `id` null, every stored slot (prep too) and `fromWeb` for an imported recipe's title (#392 stage 4b, 2026-12-06); Kitchen only | Meal plan (#129), Several recipes in a slot (#389), The week as a record |
-| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); once the list has moved, writes no list line and returns `grocery.computed` with the rows that came `on`, went `off` or `changed` (#392 stage 4a, 2026-12-06), with `fromWeb` when they hold an imported recipe's words (review of #399); once the plan has moved, one merge of the week's record, `id` null, meal `prep` too, and `made` (true or false) a fourth way, true using up what its recipes used (`usedUp`); `made` is refused before the move (#392 stage 4b, 2026-12-06); once moved, words after a recipe in `slot` are kept as the slot's words, `add` takes one recipe and its ratio only, and a ratio past x100 is refused (review of #400, 2026-12-06); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389), The computed list, The week as a record |
+| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); once the list has moved, writes no list line and returns `grocery.computed` with the rows that came `on`, went `off` or `changed` (#392 stage 4a, 2026-12-06), with `fromWeb` when they hold an imported recipe's words (review of #399); once the plan has moved, one merge of the week's record, `id` null, meal `prep` too, and `made` (true or false) a fourth way, true using up what its recipes used (`usedUp`); `made` is refused before the move (#392 stage 4b, 2026-12-06); once moved, words after a recipe in `slot` are kept as the slot's words, `add` takes one recipe and its ratio only, and a ratio past x100 is refused (review of #400, 2026-12-06); a recipe link's label in `slot` is kept as the slot's words too, and `add` refuses one (2026-12-06); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389), The computed list, The week as a record |
 | `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); once the plan has moved, a note on the week's slot (at most 3 of 200 characters), `id` null (#392 stage 4b, 2026-12-06); Kitchen only | Meal plan (#129), Several recipes in a slot (#389), The week as a record |
 | `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); once the pantry has moved, from the ingredients' stock, with `moved`, each item's `stock` and `out` (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
 | `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); once the pantry has moved, writes the ingredients' stock instead (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |

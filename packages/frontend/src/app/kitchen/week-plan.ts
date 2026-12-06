@@ -78,7 +78,7 @@ const MUCH: readonly { label: string; ratio?: number }[] = [
           <option [value]="r.title"></option>
         }
       </datalist>
-      @if (!weeks.heard()) {
+      @if (!weeks.heardWeek(start())) {
         <p role="status">Opening the week…</p>
       } @else {
         <ul class="slots" aria-label="Meals">
@@ -246,7 +246,7 @@ const MUCH: readonly { label: string; ratio?: number }[] = [
         <p class="muted" role="status">{{ said() }}</p>
       }
       <app-on-hand-held />
-      @if (weeks.heard()) {
+      @if (weeks.heardWeek(start())) {
         <p class="out">
           <button type="button" class="link" (click)="writeOut()">
             Write the week out as a plan note

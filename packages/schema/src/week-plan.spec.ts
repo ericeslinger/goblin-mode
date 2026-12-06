@@ -4,6 +4,7 @@ import { planSlots } from './mealplan';
 import {
   addDishTo,
   addNoteTo,
+  cutShort,
   markMade,
   parseSlotKey,
   planWeekMove,
@@ -120,6 +121,25 @@ describe('readSlotText: the plan grammar as input', () => {
       words: 'with double the garlic',
     });
     expect(readSlotText('[[Shakshuka]] (half recipe)', idOf)).not.toHaveProperty('words');
+  });
+
+  // Review of #400 (2026-12-06): a link's label is his words, kept.
+  it('keeps a dish link’s label as the slot’s words, verbatim, before what follows', () => {
+    expect(readSlotText('[[Shakshuka|eggs, Sam’s way]]', idOf)).toEqual({
+      dishes: [{ recipe: 'r1' }],
+      words: 'eggs, Sam’s way',
+      kind: 'recipe',
+      unresolved: [],
+      ratios: 0,
+    });
+    expect(
+      readSlotText('[[Shakshuka|eggs]] (half recipe) with toast + [[Cornbread]]', idOf),
+    ).toMatchObject({
+      dishes: [{ recipe: 'r1', ratio: 0.5 }, { recipe: 'r2' }],
+      words: 'eggs with toast',
+    });
+    // A label that only says the name again adds nothing.
+    expect(readSlotText('[[Shakshuka|shakshuka]]', idOf)).not.toHaveProperty('words');
   });
 
   it('keeps a ratio a slot cannot hold as words, counted, never a dish', () => {
@@ -368,6 +388,23 @@ describe('planWeekMove: an old plan note as its week’s slots', () => {
     expect(words.endsWith('…')).toBe(true);
     expect(long.startsWith(words.slice(0, -1))).toBe(true);
     expect(counts).toMatchObject({ slots: 1, wordsCut: 1 });
+  });
+
+  // Review of #400 (2026-12-06): cut at a character, never mid-pair.
+  it('cuts words short at a character: never inside a surrogate pair or off its marks', () => {
+    expect(cutShort('short', 10)).toBe('short');
+    // 'ab' then an emoji (two units): a cut at 3 would split it.
+    expect(cutShort('ab\u{1F955}cd', 4)).toBe('ab…');
+    expect(cutShort('abcdef', 4)).toBe('abc…');
+    // 'e' and its combining acute stay together or go together.
+    expect(cutShort('abe\u0301xyz', 4)).toBe('ab…');
+    const cut = cutShort('🥕'.repeat(200), 300);
+    expect(cut.length).toBeLessThanOrEqual(300);
+    // A lone surrogate throws here.
+    expect(() => encodeURIComponent(cut)).not.toThrow();
+    expect(
+      planWeekMove(`- [ ] Tue dinner: ${'🥕'.repeat(200)}`, W, idOf).slots['Tue-dinner'].words,
+    ).toBe(cut);
   });
 
   it('keeps the words after a dish, and a ratio too big as words, counted', () => {

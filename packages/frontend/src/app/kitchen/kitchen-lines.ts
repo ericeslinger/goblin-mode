@@ -6,8 +6,9 @@
 import { plainText } from '@mossgoblin/editor/grammar';
 import {
   FISH_ID,
-  normalizeName,
+  type MadeOf,
   type PantryItem,
+  madeByTitleOf,
   pantryItems,
   planSlots,
   shortDate,
@@ -161,18 +162,20 @@ export interface RecipeRow {
  */
 export function recipeRows(
   notes: readonly { id: string; kind?: string; archived?: boolean; title: string }[],
-  made: ReadonlyMap<string, readonly string[]>,
+  /** By title when a map (the plan notes'), else by `MadeOf` (the weeks', by id). */
+  made: ReadonlyMap<string, readonly string[]> | MadeOf,
   query: string,
   sort: RecipeSort,
 ): RecipeRow[] {
   const want = query.trim().toLowerCase();
+  const madeOf = typeof made === 'function' ? made : madeByTitleOf(made);
   const byName = (a: RecipeRow, b: RecipeRow) =>
     a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
   const rows = notes
     .filter((n) => n.kind === 'recipe' && !n.archived && n.id !== FISH_ID)
     .filter((n) => !want || n.title.toLowerCase().includes(want))
     .map((n): RecipeRow => {
-      const dates = made.get(normalizeName(n.title)) ?? [];
+      const dates = madeOf(n) ?? [];
       const last = dates[dates.length - 1] ?? '';
       return {
         id: n.id,

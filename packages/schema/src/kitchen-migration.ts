@@ -28,7 +28,9 @@ import {
   isPinned,
   namesIndex,
   resolveItem,
+  unlinkedName,
 } from './ingredients';
+import { normalizeName } from './concepts';
 import { matchKey } from './match';
 import { type StockIngredient, type StockWrite, pantryLines } from './pantry';
 import { ingredients as recipeLines } from './recipes';
@@ -66,8 +68,10 @@ export function addCounts(into: MigrationItemCounts, more: MigrationItemCounts):
 /**
  * An ingredient the migration makes: its derived id, its name, and its
  * section if known. `names` is the name, then the item as written when
- * that keys differently (markup in it, "[[Basil]]"), so the names say
- * the tie made to it and every reader matches the line by them.
+ * that keys differently (markup in it other than a link), so the names
+ * say the tie made to it and every reader matches the line by them. A
+ * link ("[[Basil]]") is read as its words and needs no second name
+ * (review of #400, 2026-12-06); runs before kept it as one.
  */
 export interface MigrationNewIngredient {
   id: string;
@@ -184,7 +188,11 @@ export class KitchenMigrationPlanner {
       }
       counts.none++;
       const section = this.sections[r.key]?.trim();
-      const names = matchKey(name) === r.key ? [name] : [name, r.item];
+      // A line written as a link keys by the link read as words
+      // (`resolveItem`, review of #400, 2026-12-06), so "[[Basil]]" needs
+      // no bracketed second name; other markup keeps the item as written.
+      const plain = normalizeName(unlinkedName(r.key));
+      const names = matchKey(name) === r.key || matchKey(name) === plain ? [name] : [name, r.item];
       creates.set(id, { id, name, names, ...(section ? { section } : {}) });
       local.push({ id, names });
       index = namesIndex(local);

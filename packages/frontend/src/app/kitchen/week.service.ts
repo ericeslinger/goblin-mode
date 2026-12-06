@@ -22,8 +22,10 @@ import {
   addDishTo,
   addNoteTo,
   isIsoDate,
+  type MadeOf,
   localDate,
-  madeByTitle,
+  madeByIdOf,
+  madeByTitleOf,
   markMade,
   periodStartFor,
   planStartFor,
@@ -75,10 +77,11 @@ const NOTE_TOO_LONG = `That is too long for a note: ${WEEK_TEXT_MAX} characters 
  * when made history is wanted. Each change is one slot's merge
  * (`slots.Mon-dinner`), never awaited, so two devices change two slots,
  * or two fields of one, and both stay; within `dishes` or `notes`, whole
- * arrays, the last write wins. While the mark is not known, nothing is
- * written and the week says it is opening. Made history (Made 4 times,
- * Made lately, suggestions) is the weeks' made slots, by recipe id, said
- * under each recipe's title now.
+ * arrays, the last write wins. While the mark is not known, or the
+ * week has not answered yet (an older one on its own first answer,
+ * review of #400), nothing is written and the week says it is opening.
+ * Made history (Made 4 times, Made lately, suggestions) is the weeks'
+ * made slots, matched to each recipe by its id.
  */
 @Injectable({ providedIn: 'root' })
 export class WeekService {
@@ -176,8 +179,23 @@ export class WeekService {
       });
   }
 
-  /** The weeks have answered, from the cache or the server. */
+  /** The live weeks have answered, from the cache or the server. */
   readonly heard = computed(() => this.moved() === true && !!this.live()?.heard());
+
+  /**
+   * The week starting `start` has answered, from the cache or the
+   * server (review of #400, 2026-12-06): a live one with the live
+   * weeks, an older one on its own first answer while open. Until then
+   * the week says it is opening and takes no change, so nothing is
+   * planned over a week not yet read (an Add would otherwise replace
+   * its dishes with the one new dish). The cache answers first, so
+   * this waits on the network only for a week this device never held.
+   */
+  heardWeek(start: string): boolean {
+    if (this.moved() !== true || !isIsoDate(start)) return false;
+    if (start >= this.liveFrom()) return !!this.live()?.heard();
+    return !!this.opened().get(start)?.heard();
+  }
 
   /**
    * Each week's slots as read live, by first day, a held write laid over
@@ -229,8 +247,8 @@ export class WeekService {
     return weekMadeHistory([...all].map(([start, slots]) => ({ start, slots })));
   });
 
-  /** Made history under each recipe's title now, as `notes.made()` keys it. */
-  readonly made = computed(() => madeByTitle(this.madeById(), this.titleOf));
+  /** Made history for each recipe, by its id (review of #400, 2026-12-06). */
+  readonly made = computed(() => madeByIdOf(this.madeById()));
 
   /** The slot replaced: its dishes, words and kind; a change unticks it. */
   set(start: string, s: PlanSlot, next: { dishes: PlanDish[]; words?: string; kind?: SlotKind }) {
@@ -262,7 +280,9 @@ export class WeekService {
   setMade(start: string, s: PlanSlot, made: boolean): { refused: Refusal; used?: OnHandOutcome } {
     const refused = this.change(start, s, markMade(s.stored ? s : undefined, made));
     if (refused || !made || s.made) return { refused };
-    return { refused, used: this.grocery.made(this.asSlot(s)) };
+    // By recipe id (review of #400, 2026-12-06), never by title.
+    const ids = s.dishes.map((d) => d.recipe);
+    return { refused, used: this.grocery.made(this.asSlot(s), ids) };
   }
 
   /** An empty slot the week offers once a meal is added: breakfast, lunch or prep on a day. */
@@ -290,7 +310,9 @@ export class WeekService {
   ): Refusal {
     const uid = this.ingredients.uid();
     if (!uid) return 'One moment: you are not signed in yet.';
-    if (this.moved() !== true) return 'One moment: your week is still opening.';
+    if (this.moved() !== true || !this.heardWeek(start)) {
+      return 'One moment: your week is still opening.';
+    }
     return this.report(() =>
       this.weeks.write(
         uid,
@@ -313,8 +335,8 @@ export class WeekService {
   }
 
   /**
-   * A record slot as the use-up reads a plan's slot: its dishes named by
-   * each recipe's title now, so `GroceryService.made` finds them.
+   * A record slot as a held act shows a plan's slot: its dishes named by
+   * each recipe's title now. The use-up finds them by id, given beside.
    */
   private asSlot(s: PlanSlot): Slot {
     const dishes = s.dishes.flatMap((d) => {
@@ -336,15 +358,18 @@ export class WeekService {
 }
 
 /**
- * Made history as the readers key it (Made 4 times, Made lately,
- * suggestions): the weeks' once the plan has moved, the plan notes'
- * before (#392 stage 4b). The weeks' service is reached only once
- * moved, so a screen of a gardener not moved never listens to them.
+ * Made history as the readers ask it (Made 4 times, Made lately,
+ * suggestions): the weeks' once the plan has moved, matched by recipe
+ * id (review of #400, 2026-12-06); the plan notes' before, by title, as
+ * they name dishes (#392 stage 4b). The weeks' service is reached only
+ * once moved, so a screen of a gardener not moved never listens to them.
  */
 export function madeHistory(
   ingredients: Pick<IngredientsService, 'planMoved'>,
   injector: Injector,
   notes: Pick<NotesService, 'made'>,
-): ReadonlyMap<string, readonly string[]> {
-  return ingredients.planMoved() === true ? injector.get(WeekService).made() : notes.made();
+): MadeOf {
+  return ingredients.planMoved() === true
+    ? injector.get(WeekService).made()
+    : madeByTitleOf(notes.made());
 }

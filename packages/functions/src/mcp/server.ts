@@ -80,7 +80,8 @@ export const INSTRUCTIONS = [
     'plan_meal made ticks or unticks a slot made, using up what its recipes used; the old ' +
     'plan notes are kept as they were and Kitchen no longer reads them: you may read and ' +
     'link to them, but no tool but archive_note changes them. Words after a recipe in slot ("[[Dal]] ' +
-    'with extra chili") are kept as the slot\'s words; add takes one recipe and its ratio ' +
+    'with extra chili"), and a link\'s label ("[[Dal|lentils]]" keeps "lentils"), are ' +
+    "kept as the slot's words; add takes one recipe and its ratio " +
     "only, and a ratio past x100 is refused. A slot's words are at most 300 characters, " +
     "a note on it at most 200, three notes a slot; past that, add to the recipe's Notes. " +
     'A new week then has no fish placeholder. ' +
