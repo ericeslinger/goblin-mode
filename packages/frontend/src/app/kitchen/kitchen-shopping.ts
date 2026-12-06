@@ -6,6 +6,8 @@ import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { ListView } from '../shopping/list-view';
 import { GroceryService } from './grocery.service';
 import { KitchenTabs } from './kitchen-tabs';
+import { ComputedList } from './computed-list';
+import { IngredientsService } from './ingredients.service';
 import { OnHandHeld } from './on-hand-held';
 
 /**
@@ -21,10 +23,15 @@ import { OnHandHeld } from './on-hand-held';
  * `always` or never bought) that this week's dinners not yet made want,
  * with what each wants, and Put on the list, which adds it to the list
  * unticked as a line Eric typed. Computed each time, nothing stored.
+ *
+ * Once the list has moved (#392 stage 4a, 2026-12-06) the tab is the
+ * computed list (ComputedList) instead, and the list note is not shown
+ * here; while this device cannot yet tell, it says the list is opening,
+ * so a tick never lands on a note nothing reads.
  */
 @Component({
   selector: 'app-kitchen-shopping',
-  imports: [KitchenTabs, ListView, OnHandHeld, RouterLink],
+  imports: [ComputedList, KitchenTabs, ListView, OnHandHeld, RouterLink],
   template: `
     <main class="page">
       <app-kitchen-tabs active="shopping" heading />
@@ -33,6 +40,11 @@ import { OnHandHeld } from './on-hand-held';
           The grocery list is part of Kitchen, which is switched off.
           <a routerLink="/settings/modules">Switch it on in Settings, Modules</a>.
         </p>
+      } @else if (ingredients.listMoved() === true) {
+        <app-computed-list />
+        <app-on-hand-held />
+      } @else if (ingredients.listMoved() === undefined) {
+        <p class="muted" role="status">Opening the list…</p>
       } @else if (list(); as note) {
         <div class="head">
           <h2>{{ note.title }}</h2>
@@ -134,6 +146,7 @@ export class KitchenShopping {
   protected readonly modules = inject(ModulesService);
   protected readonly notes = inject(NotesService);
   protected readonly grocery = inject(GroceryService);
+  protected readonly ingredients = inject(IngredientsService);
 
   protected readonly list = computed(() => {
     const id = this.grocery.listId();

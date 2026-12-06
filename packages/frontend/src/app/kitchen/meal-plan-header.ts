@@ -31,14 +31,17 @@ import {
 import { Icon } from '../home/icon';
 import { NOW } from '../platform/platform';
 import { readPlan, weekLabel, wordlessLine } from './kitchen-lines';
-import { GroceryService } from './grocery.service';
+import { GroceryService, type ReplanOutcome } from './grocery.service';
 import { OnHandHeld } from './on-hand-held';
 import { IngredientsService } from './ingredients.service';
 import { RemindersService } from '../reminders/reminders.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 
 /** What planning did to the grocery list, said under the week. */
-function groceryNote({ added, removed }: { added: number; removed: number }): string {
+function groceryNote(changed: ReplanOutcome): string {
+  if (!changed || 'computed' in changed) return '';
+  if ('held' in changed) return changed.held;
+  const { added, removed } = changed;
   const lines = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
   if (added && removed) return `Grocery list: ${lines(added)} on, ${lines(removed)} off.`;
   if (added) return `Added ${lines(added)} to the grocery list.`;
@@ -80,7 +83,10 @@ const LATER_MS = 60 * 60 * 1000;
         </nav>
       }
       <div class="week-links">
-        @if (grocery.listId(); as list) {
+        @if (grocery.listWhere() === 'computed') {
+          <!-- Computed (#392 stage 4a): the list is the Shopping screen. -->
+          <a class="secondary" routerLink="/kitchen/shopping">Grocery list</a>
+        } @else if (grocery.listId(); as list) {
           <a class="secondary" [routerLink]="['/n', list]">Grocery list</a>
         } @else {
           <button type="button" class="secondary" (click)="makeList()">
@@ -662,7 +668,7 @@ export class MealPlanHeader {
     // Dinners already made need nothing more from the shop.
     const others = slots.filter((x) => x !== after && !x.made);
     const changed = this.grocery.replan(this.start(), s, after, mealLabel(s.day, s.meal), others);
-    this.refused.set([said, changed ? groceryNote(changed) : ''].filter(Boolean).join(' '));
+    this.refused.set([said, groceryNote(changed)].filter(Boolean).join(' '));
   }
 
   /**

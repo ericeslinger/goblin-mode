@@ -1,5 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { UNIT_NAMES } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { type IngredientRow, IngredientsService } from './ingredients.service';
@@ -66,7 +66,14 @@ function numberOf(form: HTMLFormElement, name: string): number | undefined {
         <form class="add" (submit)="$event.preventDefault(); add(name)">
           <label>
             New ingredient
-            <input #name name="name" autocomplete="off" enterkeyhint="done" placeholder="lemons" />
+            <input
+              #name
+              name="name"
+              autocomplete="off"
+              enterkeyhint="done"
+              placeholder="lemons"
+              [value]="adding"
+            />
           </label>
           <button type="submit" class="primary">Add</button>
         </form>
@@ -407,7 +414,16 @@ export class KitchenIngredients {
   protected readonly ingredients = inject(IngredientsService);
   protected readonly said = signal('');
   /** The ingredient opened to edit, if any. */
-  protected readonly open = signal<string | undefined>(undefined);
+  protected readonly open = signal<string | undefined>(
+    inject(ActivatedRoute, { optional: true })?.snapshot.queryParamMap.get('open') ?? undefined,
+  );
+  /**
+   * A name to add, from a row under the Shopping screen's To sort that
+   * no ingredient is yet (#392 stage 4a, 2026-12-06); `?open=` opens one
+   * that is, to give it a section.
+   */
+  protected readonly adding =
+    inject(ActivatedRoute, { optional: true })?.snapshot.queryParamMap.get('add') ?? '';
   protected readonly units = UNIT_NAMES;
 
   /** The ingredients by section, sections A to Z and those with none last. */

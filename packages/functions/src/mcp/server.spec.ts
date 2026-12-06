@@ -44,6 +44,8 @@ function fakeTools() {
     logMeal: vi.fn(async () => ({})),
     getPantry: vi.fn(async () => ({})),
     updatePantry: vi.fn(async () => ({})),
+    getShoppingList: vi.fn(async () => ({})),
+    updateShoppingList: vi.fn(async () => ({})),
     updateIngredient: vi.fn(async () => ({})),
     suggestRecipes: vi.fn(async () => []),
     listQueue: vi.fn(async () => []),
@@ -91,6 +93,7 @@ describe('the MCP server', () => {
       'get_meal_plan',
       'get_note',
       'get_pantry',
+      'get_shopping_list',
       'import_recipe',
       'link_notes',
       'list_concepts',
@@ -118,6 +121,7 @@ describe('the MCP server', () => {
       'update_note',
       'update_pantry',
       'update_reminder',
+      'update_shopping_list',
       'use_template',
     ]);
     expect(client.getInstructions()).toBe(INSTRUCTIONS);

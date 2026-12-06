@@ -23,6 +23,7 @@ function setup(notes: NoteRecord[], listId?: string) {
   modules.set('kitchen', true);
   const grocery = {
     listId: signal(listId),
+    listWhere: signal('note'),
     makeList: vi.fn(() => 'made'),
     remember: vi.fn(),
     bought: vi.fn(() => ({ done: [] as string[] })),
@@ -301,7 +302,8 @@ describe('Kitchen once the pantry has moved (#392 stage 3)', () => {
     const el = fixture.nativeElement as HTMLElement;
     const line = el.querySelector('app-on-hand-held [role="status"]')!;
     expect(text(line)).toBe(
-      'Not saved: try again in a moment. 1 change to On hand is held: try again. Try again',
+      // Try again, then Discard (#392 stage 4a), side by side.
+      'Not saved: try again in a moment. 1 change to On hand is held: try again. Try againDiscard',
     );
     line.querySelector('button')!.click();
     await fixture.whenStable();

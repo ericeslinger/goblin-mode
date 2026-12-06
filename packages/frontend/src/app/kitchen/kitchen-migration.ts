@@ -47,6 +47,23 @@ export interface PantryMove {
   refused?: string;
 }
 
+/** What the list's move would do or did (the server's ListMoveCounts, #392 stage 4a). */
+export interface ListMoveCounts {
+  lines: number;
+  bought: number;
+  own: number;
+  planned: number;
+  left: number;
+}
+
+/** The list's part of an answer (the server's ListMoveResult): counts, never a line. */
+export interface ListMove {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  note: boolean;
+  counts: ListMoveCounts;
+  refused?: string;
+}
+
 /** What the migrateKitchen callable answers: counts and recipe ids, never a name or a line. */
 export interface KitchenMigrationResult {
   dryRun: boolean;
@@ -60,6 +77,8 @@ export interface KitchenMigrationResult {
   left: number;
   /** Absent from a server older than stage 3. */
   pantry?: PantryMove;
+  /** Absent from a server older than stage 4a. */
+  list?: ListMove;
 }
 
 /** The dry run and the run (onCall), as a seam for unit specs. */
@@ -179,13 +198,65 @@ const otherNotesWords = (n: number) =>
   `${plural(n, 'other pantry note')} ${n === 1 ? 'is' : 'are'} not On hand and ` +
   `${n === 1 ? 'stays' : 'stay'} as ${n === 1 ? 'it is' : 'they are'}.`;
 
+/**
+ * The list's part of the dry run, in plain words (#392 stage 4a,
+ * 2026-12-06): it follows On hand, so it says nothing while On hand
+ * waits on the recipes.
+ */
+export function listDryWords(l: ListMove | undefined): string[] {
+  if (!l) return [];
+  switch (l.state) {
+    case 'moved':
+      return ['The grocery list is worked out from the plan already.'];
+    case 'waiting':
+      return [];
+    case 'refused':
+      return ['Your grocery list note could not be read here and would be left as it is.'];
+    default:
+      break;
+  }
+  const then = 'Then the grocery list is worked out from the plan each time, on Shopping.';
+  if (!l.note) return [then];
+  const c = l.counts;
+  return [
+    then,
+    `From the grocery list note: ${plural(c.bought, 'item')} ticked would stay bought, ` +
+      `${plural(c.own, 'item')} of yours would carry over.` +
+      (c.left ? ` ${plural(c.left, 'line')} would be left in the note.` : ''),
+    'The list note stays as it is; its text does not change.',
+  ];
+}
+
+/** What the run did to the list, in plain words. */
+export function listRunWords(l: ListMove | undefined): string[] {
+  if (!l) return [];
+  switch (l.state) {
+    case 'now':
+      break;
+    case 'refused':
+      return ['Your grocery list note could not be read here and was left as it was.'];
+    default:
+      return [];
+  }
+  const c = l.counts;
+  return [
+    'The grocery list is worked out from the plan from now on, on Shopping.' +
+      (l.note
+        ? ` Kept ${plural(c.bought, 'item')} bought and ${plural(c.own, 'item')} of yours.`
+        : ''),
+  ];
+}
+
 /** Whether a dry run found anything to move. */
-export const hasWork = (r: KitchenMigrationResult) => !!r.todo || r.pantry?.state === 'todo';
+export const hasWork = (r: KitchenMigrationResult) =>
+  !!r.todo || r.pantry?.state === 'todo' || r.list?.state === 'todo';
 
 /** The dry run's counts, in plain words. */
 export function dryRunWords(r: KitchenMigrationResult): string[] {
   const out: string[] = [];
-  if (!r.recipes) return ['There are no recipes to move.', ...pantryDryWords(r.pantry)];
+  if (!r.recipes) {
+    return ['There are no recipes to move.', ...pantryDryWords(r.pantry), ...listDryWords(r.list)];
+  }
   if (!r.todo) {
     out.push(
       r.done === 1
@@ -217,6 +288,7 @@ export function dryRunWords(r: KitchenMigrationResult): string[] {
   }
   out.push('Nothing in a recipe’s text changes.');
   out.push(...pantryDryWords(r.pantry));
+  out.push(...listDryWords(r.list));
   return out;
 }
 
@@ -244,6 +316,7 @@ export function runWords(r: KitchenMigrationResult): string[] {
     out.push(`${plural(r.refused.count, 'recipe')} could not be read and were left as they were.`);
   }
   out.push(...pantryRunWords(r.pantry));
+  out.push(...listRunWords(r.list));
   return out;
 }
 
@@ -269,6 +342,9 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
  * ingredient's stock and the note is archived, its text as it was; the
  * counts say how many of each. Once moved, Write On hand out as a note
  * makes a plain note of what is on hand, by section, the way back.
+ * Since #392 stage 4a (2026-12-06) it then makes the grocery list
+ * worked out from the plan, keeping what this week's list note had
+ * ticked and Eric's own items; the note is left as it is.
  */
 @Component({
   selector: 'app-kitchen-migration',

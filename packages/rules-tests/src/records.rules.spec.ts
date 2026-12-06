@@ -673,3 +673,57 @@ describe('Ingredient, its own cases', () => {
     );
   });
 });
+
+// The week's record and the list's mark (#392 stage 4a, 2026-12-06).
+describe('KitchenWeek, its own cases', () => {
+  const { owner, seed } = within(() => registry);
+  const W = '2026-12-07';
+  const at = `users/owner/kitchenWeeks/${W}`;
+  const entry = (over: object = {}) => ({ at: new Date(), ...over });
+  const base = (list: object) => ({ v: 1, start: W, list, updatedAt: new Date() });
+
+  it('takes a tick merged as its own entry, and a full Done shopping write', async () => {
+    const ref = owner().doc(at);
+    await assertSucceeds(
+      ref.set(base({ 'i-onions': entry({ state: 'bought', for: ['Mon-dinner-x'] }) })),
+    );
+    await assertSucceeds(
+      ref.set(
+        { list: { ['o-' + 'A'.repeat(16)]: entry({ text: SEALED_STAND_IN, done: true }) } },
+        { merge: true },
+      ),
+    );
+    await assertSucceeds(
+      ref.set(
+        { list: { 'i-eggs': entry({ state: 'skipped' }) }, updatedAt: new Date() },
+        { merge: true },
+      ),
+    );
+    // Done shopping: the bought act and his done item leave, in one write.
+    await assertSucceeds(
+      ref.update({
+        'list.i-onions': firebase.firestore.FieldValue.delete(),
+        [`list.o-${'A'.repeat(16)}`]: firebase.firestore.FieldValue.delete(),
+        updatedAt: new Date(),
+        v: 1,
+      }),
+    );
+  });
+
+  it('refuses a week whose id is not its start, and a list past its cap', async () => {
+    await assertFails(owner().doc('users/owner/kitchenWeeks/2026-12-14').set(base({})));
+    const full = Object.fromEntries(
+      Array.from({ length: 251 }, (_, i) => [`i-${String(i).padStart(22, '0')}`, entry()]),
+    );
+    await assertFails(owner().doc(at).set(base(full)));
+  });
+
+  it('keeps the list’s mark server only, as the pantry’s', async () => {
+    const mark = 'users/owner/kitchenMoves/list';
+    const data = { v: 1, run: 'r1', movedAt: new Date(), updatedAt: new Date() };
+    await assertFails(owner().doc(mark).set(data));
+    await seed(mark, data);
+    await assertSucceeds(owner().doc(mark).get());
+    await assertFails(owner().doc(mark).delete());
+  });
+});

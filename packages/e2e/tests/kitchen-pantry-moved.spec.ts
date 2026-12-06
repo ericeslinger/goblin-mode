@@ -10,10 +10,14 @@ import { OWNER } from '../src/personas';
 // under Out; a planned recipe's item that is had is under Check you
 // have enough on the Shopping tab and not on the list; an item always
 // on hand is in neither; and Done shopping makes a bought item had.
-// Since the review of #398 (2026-12-06): the list's own page points to
-// Check you have enough, Put on the list puts the line on the list, the
-// old pantry note opens read only pointing to On hand, and Write On
-// hand out as a note makes a note of what is on hand.
+// Since the review of #398 (2026-12-06): the old pantry note opens read
+// only pointing to On hand, and Write On hand out as a note makes a note
+// of what is on hand.
+// Since #392 stage 4a (2026-12-06) the same move makes the grocery list
+// worked out from the plan: the list note keeps its text and points to
+// Shopping, an item of his own on it carries over, and Shopping is the
+// computed list; Put on the list, a tick, Done shopping and Undo are
+// acts on the week's list, read back through get_shopping_list.
 
 async function noSeriousViolations(page: Page): Promise<void> {
   const { violations } = await new AxeBuilder({ page })
@@ -26,8 +30,18 @@ async function noSeriousViolations(page: Page): Promise<void> {
 const said = (page: Page, text: string) => page.getByRole('status').filter({ hasText: text });
 
 type Pantry = { moved?: boolean; items: { item: string; stock?: string }[]; out?: string[] };
+type Row = { words: string; state: string; wanted?: boolean; kind: string };
+type Week = { periodStart: string; sections: { name: string; rows: Row[] }[]; enough: Row[] };
+const rowsOf = (w: Week) => w.sections.flatMap((s) => s.rows);
 
-test('On hand moves to the ingredients, and Kitchen reads it there', async ({ page }) => {
+/** Today as the page's calendar has it (the journey shops for this week). */
+function today(): string {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+test('On hand and the grocery list move, and Kitchen reads them there', async ({ page }) => {
   test.setTimeout(150_000);
   await signInAs(page, OWNER);
   const call = await connectClaude(page);
@@ -50,12 +64,32 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
     method: ['Cook.'],
   });
 
+  // This week's grocery list note, with an item of his own on it.
+  await page.goto(`/kitchen/${today()}`);
+  await expect(page).toHaveURL(/\/n\/meals-\d{4}-\d{2}-\d{2}$/, { timeout: 15_000 });
+  const start = page.url().split('meals-').pop()!;
+  await page
+    .getByRole('region', { name: 'Meal plan' })
+    .getByRole('button', { name: 'Make the grocery list' })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/n/shopping-${start}$`));
+  await letItSave(page);
+  const listId = `shopping-${start}`;
+  await expect
+    .poll(async () => (await call('get_note', { id: listId }).catch(() => null)) !== null, {
+      timeout: 15_000,
+    })
+    .toBe(true);
+  await call('add_lines', { id: listId, heading: 'Party', lines: ['- [ ] birthday candles'] });
+
   // The move: counted, then confirmed, the pantry with the recipes.
   await openSettings(page, 'Modules');
   await page.getByRole('button', { name: 'Move Kitchen to its new data' }).click();
   await expect(said(page, 'On hand: 3 items to move')).toBeVisible({ timeout: 30_000 });
+  await expect(said(page, '1 item of yours would carry over')).toBeVisible();
   await page.getByRole('button', { name: 'Move it' }).click();
   await expect(said(page, 'Moved On hand: 3 items')).toBeVisible({ timeout: 60_000 });
+  await expect(said(page, 'Kept 0 items bought and 1 item of yours.')).toBeVisible();
   await expect
     .poll(async () => ((await call('get_pantry', {})) as Pantry).moved, { timeout: 15_000 })
     .toBe(true);
@@ -95,60 +129,67 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
     .poll(async () => ((await call('get_pantry', {})) as Pantry).out, { timeout: 15_000 })
     .toEqual(['rice']);
 
-  // A week with the waffles planned.
-  await page.goto('/kitchen/2026-10-19');
-  const plan = page.getByRole('region', { name: 'Meal plan' });
-  await plan.getByRole('button', { name: 'Make the grocery list' }).click();
-  await expect(page).toHaveURL(/\/n\/shopping-2026-10-19$/);
-  await letItSave(page);
-  await expect
-    .poll(
-      async () =>
-        (await call('get_note', { id: 'shopping-2026-10-19' }).catch(() => null)) !== null,
-      {
-        timeout: 15_000,
-      },
-    )
-    .toBe(true);
-  await call('plan_meal', { date: '2026-10-19', slot: '[[Waffles]]' });
-
-  // The list's own page, where Make the grocery list landed, points to
-  // Check you have enough.
-  await page.reload();
-  await expect(page.getByRole('link', { name: 'Check you have enough' })).toBeVisible({
+  // The list note keeps its text and points to Shopping.
+  await page.goto(`/n/${listId}`);
+  await expect(page.getByText('The grocery list is now worked out from the plan')).toBeVisible({
     timeout: 15_000,
   });
+  await expect(page.getByRole('link', { name: 'Go to Shopping' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'New note' })).toContainText('birthday candles');
 
-  // Shopping: the buttermilk, had, is not on the list but under Check
-  // you have enough; the salt, always there, is in neither.
-  await page.goto('/kitchen/shopping');
+  // The waffles planned: plan_meal says the list is computed.
+  const planned = (await call('plan_meal', { date: today(), slot: '[[Waffles]]' })) as {
+    grocery: { computed?: boolean; periodStart?: string };
+  };
+  expect(planned.grocery).toMatchObject({ computed: true, periodStart: start });
+
+  // The plan's Grocery list goes to Shopping.
+  await page.goto(`/kitchen/${today()}`);
+  await page
+    .getByRole('region', { name: 'Meal plan' })
+    .getByRole('link', { name: 'Grocery list' })
+    .click();
+  await expect(page).toHaveURL(/\/kitchen\/shopping$/);
+
+  // Shopping, computed: the flour, filed under no section yet, is under
+  // To sort; the buttermilk, had, is not on the list but under Check you
+  // have enough; the salt, always there, is in neither; his candles are
+  // under Party.
   const list = page.getByRole('region', { name: 'List' });
-  await expect(list).toContainText('2 cups flour', { timeout: 15_000 });
+  await expect(list.getByRole('checkbox', { name: '2 cups flour' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(list.getByRole('list', { name: 'To sort' })).toContainText('2 cups flour');
+  await expect(list.getByRole('list', { name: 'Party' })).toContainText('birthday candles');
   await expect(list).not.toContainText('buttermilk');
   await expect(list).not.toContainText('salt');
   const enough = page.getByRole('region', { name: 'Check you have enough' });
   await expect(enough).toContainText('buttermilk');
-  await expect(enough).toContainText('500 ml buttermilk (Waffles)');
+  await expect(enough).toContainText('500 ml buttermilk (Waffles');
   await expect(enough).not.toContainText('salt');
   await noSeriousViolations(page);
 
   // Put on the list: the buttermilk goes on the list, unticked, and
   // leaves the group.
   await enough.getByRole('button', { name: 'Put buttermilk on the list' }).click();
-  await expect(list.getByRole('checkbox', { name: 'buttermilk' })).not.toBeChecked();
+  await expect(list.getByRole('checkbox', { name: /^buttermilk/ })).not.toBeChecked();
   await expect(page.getByRole('region', { name: 'Check you have enough' })).toHaveCount(0);
   await letItSave(page);
   await expect
     .poll(
       async () =>
-        ((await call('get_note', { id: 'shopping-2026-10-19' })) as { body: string }).body,
+        rowsOf((await call('get_shopping_list', {})) as Week).find((r) => r.words === 'buttermilk')
+          ?.wanted,
       { timeout: 15_000 },
     )
-    .toMatch(/- \[ \] buttermilk/);
+    .toBe(true);
 
-  // Done shopping: the flour bought is had.
+  // A tick sinks the flour to Got it; Done shopping makes it had and
+  // clears the list's ticks; Undo puts the tick back.
   await list.getByRole('checkbox', { name: '2 cups flour' }).check();
+  await expect(list.getByRole('list', { name: 'Got it' })).toContainText('2 cups flour');
   await list.getByRole('button', { name: 'Done shopping' }).click();
+  await expect(list.getByRole('list', { name: 'Got it' })).toHaveCount(0);
   await letItSave(page);
   await expect
     .poll(
@@ -157,6 +198,18 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
       { timeout: 15_000 },
     )
     .toBe('have');
+  await list.getByRole('button', { name: 'Undo' }).click();
+  await expect(list.getByRole('list', { name: 'Got it' })).toContainText('2 cups flour');
+  await letItSave(page);
+  await expect
+    .poll(
+      async () =>
+        rowsOf((await call('get_shopping_list', {})) as Week).find(
+          (r) => r.words === '2 cups flour',
+        )?.state,
+      { timeout: 15_000 },
+    )
+    .toBe('bought');
   await page.goto('/kitchen/pantry');
   await expect(page.getByRole('region', { name: 'On hand' })).toContainText('flour', {
     timeout: 15_000,

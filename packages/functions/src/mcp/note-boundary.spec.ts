@@ -844,6 +844,7 @@ describe('the note text boundary', () => {
       'reader.ts',
       'reminders.ts',
       'shared.ts',
+      'shopping.ts',
       'templates.ts',
     ]);
     // checkParent, the one exempt function, is defined exactly once.

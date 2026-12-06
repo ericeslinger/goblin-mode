@@ -707,6 +707,20 @@ describe('the registered records', () => {
         sealed: false,
         version: 1,
       },
+      {
+        kind: 'kitchenWeek',
+        collection: 'kitchenWeeks',
+        label: 'kitchen weeks',
+        sealed: true,
+        version: 1,
+      },
+      {
+        kind: 'kitchenSettings',
+        collection: 'kitchenSettings',
+        label: 'kitchen settings',
+        sealed: true,
+        version: 1,
+      },
     ]);
     expect(CENSUS_KINDS).toContain('habitLog');
     expect(CENSUS_KINDS).not.toContain('habit');

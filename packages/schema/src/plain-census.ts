@@ -56,7 +56,8 @@ export const RECORD_CENSUS: readonly {
 }[] = RECORDS.filter((d) => isCollectionHome(d.home)).map((d) => ({
   kind: recordKind(d),
   collection: (d.home as { collection: string }).collection,
-  label: `${d.name.replace(/(?<=[a-z0-9])([A-Z])/g, ' $1').toLowerCase()}s`,
+  // Kitchen settings is a name already plural (#392 stage 4a).
+  label: `${d.name.replace(/(?<=[a-z0-9])([A-Z])/g, ' $1').toLowerCase()}${/s$/.test(d.name) ? '' : 's'}`,
   sealed: d.sealed.length > 0,
   version: d.version,
 }));

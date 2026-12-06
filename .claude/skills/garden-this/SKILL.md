@@ -63,7 +63,12 @@ Follow them; they are not repeated here.
   has on hand with `update_pantry`, not `capture` (once his pantry
   has moved to Kitchen's ingredients, #392 stage 3, 2026-12-06, it
   writes their stock; never make a note of kind pantry). For what to
-  cook, `suggest_recipes`.
+  cook, `suggest_recipes`. Once his grocery list has moved (#392
+  stage 4a, 2026-12-06), something to buy goes on it with
+  `update_shopping_list` `add` (his words, an optional section), read
+  with `get_shopping_list`, never as a note or `add_lines` on the old
+  list note; a row under To sort is sorted with `update_ingredient`,
+  offered to Eric, never by changing the recipe.
 - Kitchen's ingredients (#392 stage 2b, 2026-12-05) are not gardened
   either: another name for one ("EVOO is olive oil") is
   `update_pantry` `also` or `update_ingredient` `also`; how one is

@@ -9,6 +9,7 @@ import {
   type IngredientValue,
   KitchenMoveDef,
   PANTRY_MOVED,
+  LIST_MOVED,
   type StockWrite,
   cleanNames,
   ingredientId,
@@ -65,6 +66,7 @@ export class IngredientsService {
   private readonly moves = this.stores.of(KitchenMoveDef);
   private readonly live = signal<RecordQuery<IngredientValue> | undefined>(undefined);
   private readonly mark = signal<RecordDocQuery<unknown> | undefined>(undefined);
+  private readonly listMark = signal<RecordDocQuery<unknown> | undefined>(undefined);
 
   constructor() {
     effect((onCleanup) => {
@@ -73,13 +75,18 @@ export class IngredientsService {
       const query = untracked(() => this.store.listen(uid));
       // The pantry's move mark (#392 stage 3), live through the cache.
       const moved = untracked(() => this.moves.listenDoc(uid, PANTRY_MOVED));
+      // The list's move mark (#392 stage 4a).
+      const listed = untracked(() => this.moves.listenDoc(uid, LIST_MOVED));
       this.live.set(query);
       this.mark.set(moved);
+      this.listMark.set(listed);
       onCleanup(() => {
         query.stop();
         moved.stop();
+        listed.stop();
         this.live.set(undefined);
         this.mark.set(undefined);
+        this.listMark.set(undefined);
       });
     });
   }
@@ -96,6 +103,20 @@ export class IngredientsService {
    */
   readonly pantryMoved = computed<boolean | undefined>(() => {
     const mark = this.mark();
+    if (!mark?.heard()) return undefined;
+    return mark.read() !== undefined;
+  });
+
+  /**
+   * Whether this gardener's grocery list is computed (#392 stage 4a,
+   * 2026-12-06): the mark `kitchenMoves/list`, which the move writes in
+   * the same commit as the bought acts and his own items. Undefined until
+   * answered: the plan then holds what it would write into the list note.
+   * True, the Shopping screen computes the list from the week's dishes
+   * and nothing writes a list note's lines; false, exactly as before.
+   */
+  readonly listMoved = computed<boolean | undefined>(() => {
+    const mark = this.listMark();
     if (!mark?.heard()) return undefined;
     return mark.read() !== undefined;
   });

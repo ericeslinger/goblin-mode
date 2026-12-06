@@ -111,6 +111,7 @@ import {
   suggestChanges,
 } from './tools/organize';
 import { type MigrateArgs, MIGRATION_AGENT, migrateKitchen } from './tools/migrate-kitchen';
+import { type UpdateShoppingArgs, getShoppingList, updateShoppingList } from './tools/shopping';
 import { finishQueued, listQueue } from './tools/queue';
 import { addLines, answerItem, capture, checkItem, uncheckItem } from './tools/lines';
 import { listTemplates, useTemplate } from './tools/templates';
@@ -1182,6 +1183,15 @@ export class NotesTools {
 
   updatePantry(args: Parameters<typeof updatePantry>[1]) {
     return updatePantry(this.ctx, args);
+  }
+
+  /** The computed grocery list (#392 stage 4a): tools/shopping.ts. */
+  getShoppingList(args: { date?: string } = {}) {
+    return getShoppingList(this.ctx, args);
+  }
+
+  updateShoppingList(args: UpdateShoppingArgs) {
+    return updateShoppingList(this.ctx, args);
   }
 
   /** An ingredient's buying facts (#392 stage 2b): tools/ingredient.ts. */

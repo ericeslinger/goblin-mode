@@ -95,6 +95,18 @@ export const INSTRUCTIONS = [
     'dinners want that he has but may not have enough of; you cannot change that group. ' +
     'When Eric asks what to cook, suggest_recipes ranks his recipes by what is on hand and ' +
     'how long since made.',
+  // The computed list (#392 stage 4a, 2026-12-06): the note until Eric's
+  // move, the week's computed list after; the tools ask which.
+  "The grocery list (Kitchen): until Eric moves it to Kitchen's new data it is a note, " +
+    'read with get_note and ticked with check_item, and get_shopping_list refuses. Once ' +
+    "moved it is worked out from the week's plan, its dishes not made and their recipes: " +
+    'get_shopping_list reads it by section, update_shopping_list ticks, unticks, skips, ' +
+    'adds his own items and does Done shopping, and plan_meal writes no lines but returns ' +
+    'grocery.computed with what came on (on), went off (off) or changed. The old list note ' +
+    'is kept as it was and no longer read. Rows under To sort are lines no ingredient ' +
+    'surely is, or an ingredient with no section or way it is sold: offer to sort them ' +
+    'with update_ingredient (its section, how it is sold, or another name), never by ' +
+    'changing the recipe.',
   // Ingredients (#392 stage 2b, Eric, 2026-12-05): Kitchen's own records,
   // read by the list, the pantry, use-up and suggestions.
   'Kitchen knows his ingredients: each has names (one shown, the rest Also called, as EVOO ' +
@@ -542,6 +554,56 @@ export function buildServer(
       annotations: read,
     },
     run(() => tools.getPantry({})),
+  );
+
+  server.registerTool(
+    'get_shopping_list',
+    {
+      title: 'Get the grocery list',
+      description:
+        "The week's grocery list once Kitchen has moved it (Kitchen): worked out from the " +
+        "plan's dishes not yet made and their recipes, by store section in Eric's order, To " +
+        'sort last (lines no ingredient surely is, or ingredients with no section). Each row ' +
+        'has its words ("2 onions", "dozen eggs"), a measure, its state (open, bought, ' +
+        'skipped), the dishes that want it and its key; enough lists what he has on hand that ' +
+        'the week wants (Check you have enough). The week holding date, else the latest ' +
+        'planned from this week on. Refused before the move: the list is then a note.',
+      inputSchema: { date: date.optional() },
+      annotations: read,
+    },
+    run((a) => tools.getShoppingList(a)),
+  );
+
+  server.registerTool(
+    'update_shopping_list',
+    {
+      title: 'Change the grocery list',
+      description:
+        "Acts on the week's computed grocery list as the Shopping screen does (Kitchen, once " +
+        'moved): add his own items (text as he said it, an optional section), tick rows ' +
+        'bought, untick them, skip rows he does not need this week, need them again, want a ' +
+        'row from enough (on the list although on hand), and done: Done shopping, which puts ' +
+        'what is bought on hand and clears it. Rows are named by key, words or an ' +
+        "ingredient's name. Never changes a recipe, the plan or a note; to change what a row " +
+        'says, change the recipe or the ingredient (update_ingredient).',
+      inputSchema: {
+        date: date.optional(),
+        add: z
+          .array(
+            z.object({ text: z.string().min(1).max(120), section: z.string().max(60).optional() }),
+          )
+          .max(50)
+          .optional(),
+        tick: z.array(z.string().min(1)).max(250).optional(),
+        untick: z.array(z.string().min(1)).max(250).optional(),
+        skip: z.array(z.string().min(1)).max(250).optional(),
+        need: z.array(z.string().min(1)).max(250).optional(),
+        want: z.array(z.string().min(1)).max(250).optional(),
+        done: z.boolean().optional(),
+      },
+      annotations: write,
+    },
+    run((a) => tools.updateShoppingList(a)),
   );
 
   server.registerTool(

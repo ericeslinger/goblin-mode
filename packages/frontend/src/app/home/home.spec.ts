@@ -131,7 +131,10 @@ async function render(setup: Setup = {}) {
           due: signal((setup.reminders ?? []).map((text, i) => ({ id: `${i}`, text }))),
         },
       },
-      { provide: GroceryService, useValue: { listId: signal(setup.listId) } },
+      {
+        provide: GroceryService,
+        useValue: { listId: signal(setup.listId), listWhere: signal('note') },
+      },
       ...(setup.habits
         ? [{ provide: HabitsService, useValue: { placed: signal(setup.habits) } }]
         : []),

@@ -39,6 +39,18 @@ import {
   RECIPE_RUN_MAX,
   RecipeMeta,
 } from '../ingredients';
+import {
+  DISH_KEY_MAX,
+  KITCHEN_SETTINGS_ID,
+  KitchenSettings,
+  KitchenWeek,
+  LIST_FOR_MAX,
+  LIST_MOVED,
+  LIST_TEXT_STORED_MAX,
+  SECTION_ORDER_MAX,
+  SLOT_KEYS,
+  WEEK_LIST_MAX,
+} from '../kitchen-week';
 import { type RecordDef, SEALED_STAND_IN, defineRecord, isCollectionHome } from './def';
 
 /** HABIT_ID without its anchors, as an id pattern is written. */
@@ -297,12 +309,15 @@ export const RecipeMetaDef = defineRecord({
  * The mark a part of Kitchen's move writes (#392 stage 3, 2026-12-06;
  * ingredients.ts): `kitchenMoves/pantry` once the pantry is stock. The
  * fence on pantry notes waits for it; the app and the tools read stock
- * with it and the note without it. Only the move writes it.
+ * with it and the note without it. Only the move writes it. Since stage
+ * 4a (2026-12-06) also `kitchenMoves/list`, once the shopping list is
+ * computed (kitchen-week.ts): with it the Shopping screen and the tools
+ * read the computed list, and nothing writes a list note's lines.
  */
 export const KitchenMoveDef = defineRecord({
   name: 'KitchenMove',
   module: 'kitchen',
-  home: { collection: 'kitchenMoves', id: { pattern: PANTRY_MOVED } },
+  home: { collection: 'kitchenMoves', id: { pattern: `(${PANTRY_MOVED}|${LIST_MOVED})` } },
   schema: KitchenMove,
   // No client makes, changes or deletes it (2026-12-06, review of #398):
   // deleting it would reopen the pantry note the move closed.
@@ -356,6 +371,134 @@ export const PantryMetaDef = defineRecord({
   }),
 });
 
+/** A week's slots at their bound, for the worst case: none written yet (stage 4a). */
+const fullSlots = () =>
+  Object.fromEntries(
+    SLOT_KEYS.map((k) => [
+      k,
+      {
+        dishes: Array.from({ length: 8 }, () => ({ recipe: 'r'.repeat(200), ratio: 0.5 })),
+        words: sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        kind: 'recipe',
+        made: true,
+        notes: Array.from({ length: 2 }, () => sealedAt(INGREDIENT_TEXT_STORED_MAX)),
+      },
+    ]),
+  );
+
+/**
+ * A week of Kitchen (#392 stage 4a, 2026-12-06; kitchen-week.ts), at
+ * its first day: the shopping list's acts (bought, not needed, wanted)
+ * and Eric's own items, one merged key per item, so two devices tick
+ * offline and merge item by item. The plan's slots are declared and not
+ * used yet. Checked shallowly by the rules (a map of at most
+ * WEEK_LIST_MAX entries), deeply by zod in every writer, so a whole Done
+ * shopping costs the rules what one tick does.
+ */
+export const KitchenWeekDef = defineRecord({
+  name: 'KitchenWeek',
+  module: 'kitchen',
+  home: {
+    collection: 'kitchenWeeks',
+    id: {
+      pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}',
+      derive: { rules: 'data.start', of: (d) => String(d['start']) },
+    },
+  },
+  schema: KitchenWeek,
+  version: 1,
+  upgrade: { 0: (old) => old },
+  sealed: ['list.*.text', 'list.*.section', 'slots.*.words', 'slots.*.notes'],
+  sealedLists: ['slots.*.notes'],
+  maps: { list: { maxKeys: WEEK_LIST_MAX }, slots: { keys: SLOT_KEYS } },
+  bounds: { start: { min: 10, max: 10 } },
+  example: (now) => ({
+    id: '2026-12-07',
+    data: {
+      v: 1,
+      start: '2026-12-07',
+      slots: {
+        'Mon-dinner': {
+          dishes: [{ recipe: 'r1' }],
+          words: SEALED_STAND_IN,
+          notes: [SEALED_STAND_IN],
+        },
+      },
+      // His own item first: a spec fills the first entry's sealed paths.
+      list: {
+        'o-AAAAAAAAAAAAAAAA': { text: SEALED_STAND_IN, section: SEALED_STAND_IN, at: now() },
+        [EXAMPLE_INGREDIENT]: { state: 'bought', for: ['Mon-dinner-abc'], at: now() },
+      },
+      createdAt: now(),
+      updatedAt: now(),
+    },
+  }),
+  // A whole Done shopping: every entry the list may hold, each at its
+  // bounds (his own item's words and section, and every dish it was
+  // bought for), written in one merge; then every slot at its bounds.
+  worstCase: (now) => ({
+    id: '2026-12-07',
+    writes: [
+      {
+        v: 1,
+        start: '2026-12-07',
+        list: Object.fromEntries(
+          Array.from({ length: WEEK_LIST_MAX }, (_, i) => [
+            `o-${`${i}`.padStart(16, 'w')}`,
+            {
+              state: 'bought',
+              for: Array.from({ length: LIST_FOR_MAX }, (_, j) =>
+                `${j}`.padStart(DISH_KEY_MAX, 'd'),
+              ),
+              text: sealedAt(LIST_TEXT_STORED_MAX),
+              section: sealedAt(LIST_TEXT_STORED_MAX),
+              done: true,
+              at: now(),
+            },
+          ]),
+        ),
+        createdAt: now(),
+        updatedAt: now(),
+      },
+      { start: '2026-12-07', slots: fullSlots(), updatedAt: now() },
+    ],
+  }),
+});
+
+/**
+ * Kitchen's settings as a record (#392 stage 4a, 2026-12-06;
+ * kitchen-week.ts): the order of Eric's store sections, sealed, which
+ * the computed list draws its sections in.
+ */
+export const KitchenSettingsDef = defineRecord({
+  name: 'KitchenSettings',
+  module: 'kitchen',
+  home: { collection: 'kitchenSettings', id: { pattern: KITCHEN_SETTINGS_ID } },
+  schema: KitchenSettings,
+  version: 1,
+  upgrade: { 0: (old) => old },
+  sealed: ['sectionOrder'],
+  sealedLists: ['sectionOrder'],
+  bounds: { sectionOrder: { max: SECTION_ORDER_MAX } },
+  example: (now) => ({
+    id: KITCHEN_SETTINGS_ID,
+    data: { v: 1, sectionOrder: [SEALED_STAND_IN], updatedAt: now(), updatedBy: 'user' },
+  }),
+  worstCase: (now) => ({
+    id: KITCHEN_SETTINGS_ID,
+    writes: [
+      {
+        v: 1,
+        sectionOrder: Array.from({ length: SECTION_ORDER_MAX }, () =>
+          sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        ),
+        updatedAt: now(),
+        updatedBy: 'claude',
+      },
+    ],
+  }),
+});
+
 /** Every registered record, in the order the rules give them. */
 export const RECORDS: readonly RecordDef[] = [
   HabitDef,
@@ -364,6 +507,8 @@ export const RECORDS: readonly RecordDef[] = [
   RecipeMetaDef,
   KitchenMoveDef,
   PantryMetaDef,
+  KitchenWeekDef,
+  KitchenSettingsDef,
 ];
 
 /** The registered record kept in `collection`, if any. */

@@ -1,5 +1,6 @@
 import {
   IngredientDef,
+  KitchenWeekDef,
   PANTRY_ID,
   type IngredientValue,
   aadFor,
@@ -99,6 +100,9 @@ const NO_PANTRY = {
   notItems: { headings: 0, checkboxes: 0, other: 0 },
 };
 
+const LIST_MARK = `users/${UID}/kitchenMoves/list`;
+const NO_LIST = { lines: 0, bought: 0, own: 0, planned: 0, left: 0 };
+
 const body = (...lines: string[]) =>
   `## Ingredients\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n## Method\n\n1. Cook.\n`;
 
@@ -150,6 +154,8 @@ describe('the dry run', () => {
       left: 0,
       // No pantry note: the move would only mark On hand as stock.
       pantry: { state: 'todo', note: false, counts: NO_PANTRY },
+      // No list note: the move would only mark the list computed.
+      list: { state: 'todo', note: false, counts: NO_LIST },
     });
     expect(store).toEqual(before);
     expect(JSON.stringify(result)).not.toMatch(WORDS);
@@ -224,7 +230,8 @@ describe('the run', () => {
       notes: [],
       summary:
         "Moved 2 recipes to Kitchen's new data: tied 5 ingredient lines, added 3 ingredients; " +
-        'kept what is on hand on ingredients from now on',
+        'kept what is on hand on ingredients from now on; made the grocery list worked out ' +
+        'from the plan',
     });
     expect(String(entries[0]['summary'])).not.toMatch(WORDS);
     // The recipe says who wrote its meta.
@@ -394,7 +401,8 @@ describe('the run', () => {
     expect(meta('r1')).toEqual({ v: 1, items: {}, migrated: result.runId });
     expect(activity().map((a) => a['summary'])).toEqual([
       "Moved 1 recipe to Kitchen's new data: tied 0 ingredient lines, added 0 ingredients; " +
-        'kept what is on hand on ingredients from now on',
+        'kept what is on hand on ingredients from now on; made the grocery list worked out ' +
+        'from the plan',
     ]);
   });
 
@@ -406,6 +414,7 @@ describe('the run', () => {
     expect(store.get(notePath('r1'))).toEqual(before.get(notePath('r1')));
     expect([...store.keys()].filter((k) => !before.has(k)).sort()).toEqual([
       expect.stringMatching(new RegExp(`^users/${UID}/activity/`)),
+      LIST_MARK,
       MARK,
     ]);
   });
@@ -633,5 +642,206 @@ describe('the pantry', () => {
     expect(pantryNote()).toEqual(before);
     const entry = activity().find((a) => a['tool'] === 'update_pantry')!;
     expect(String(entry['summary'])).toBe('On hand: added 1 item; took off 1 item');
+  });
+});
+
+describe('the list (#392 stage 4a)', () => {
+  const W = '2026-11-30';
+  const LIST = [
+    'Shopping list',
+    '',
+    '## Produce',
+    '',
+    '- [x] 2 onions',
+    '- [x] limes',
+    '- [x] dragon fruit',
+    '- [ ] 1 bunch fresh basil',
+    '- [ ] birthday candles',
+    '',
+    '## From recipes',
+    '',
+    '- [ ] 1 cup flour',
+    '',
+  ].join('\n');
+
+  function putList(text = LIST) {
+    const base = {
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T - 60_000),
+      updatedAt: Timestamp.fromMillis(T - 60_000),
+      updatedBy: 'user',
+      deviceId: 'phone',
+      titleSource: 'user',
+    };
+    store.set(notePath('t1'), {
+      ...base,
+      kind: 'template',
+      title: 'Shopping list',
+      body: 'Shopping list\n',
+      templateMode: 'living',
+    });
+    store.set(notePath('g1'), {
+      ...base,
+      kind: 'text',
+      title: 'Shopping list',
+      body: text,
+      fromTemplate: 't1',
+      periodStart: W,
+    });
+    store.set(MODULES, {
+      kitchen: {
+        enabled: true,
+        config: {
+          sections: { onions: 'Produce' },
+          groceryList: 'g1',
+          // The plan wrote the basil line.
+          wrote: { [`${W}/Mon/dinner#pesto`]: ['- [ ] 1 bunch fresh basil'] },
+        },
+      },
+      updatedAt: Timestamp.fromMillis(T),
+    });
+  }
+  const week = () => {
+    const raw = store.get(`users/${UID}/kitchenWeeks/${W}`);
+    return raw
+      ? (readRecord(KitchenWeekDef, raw, { key: TEST_KEY, uid: UID, id: W }).value as {
+          list: Record<string, Data>;
+        })
+      : undefined;
+  };
+  const LIST_WORDS = /onion|lime|dragon|basil|candles|flour/;
+
+  it('counts the move in the dry run, writing nothing, naming nothing', async () => {
+    await garden();
+    putList();
+    const before = new Map(store);
+    const dry = await tools().migrateKitchen({});
+    expect(dry.list).toEqual({
+      state: 'todo',
+      note: true,
+      counts: { lines: 6, bought: 0, own: 2, planned: 1, left: 3 },
+    });
+    expect(store).toEqual(before);
+    expect(JSON.stringify(dry)).not.toMatch(LIST_WORDS);
+  });
+
+  it('keeps what was bought and his own items, leaves the plan’s, and changes no note', async () => {
+    const t = await garden();
+    await t.updateIngredient({ name: 'limes' });
+    putList();
+    const notes = texts();
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.list).toEqual({
+      state: 'now',
+      note: true,
+      counts: { lines: 6, bought: 2, own: 2, planned: 1, left: 1 },
+    });
+    expect(JSON.stringify(result)).not.toMatch(LIST_WORDS);
+    const list = week()!.list;
+    // onions is one the recipes' move made; dragon fruit no ingredient is.
+    expect(list[idOf('onions')]).toMatchObject({ state: 'bought' });
+    expect(list[idOf('limes')]).toMatchObject({ state: 'bought' });
+    const own = Object.entries(list).filter(([k]) => k.startsWith('o-'));
+    expect(own.map(([, e]) => [e['text'], e['section']])).toEqual([
+      ['birthday candles', 'Produce'],
+      ['1 cup flour', undefined],
+    ]);
+    // Sealed where it is stored.
+    expect(JSON.stringify(store.get(`users/${UID}/kitchenWeeks/${W}`))).not.toMatch(LIST_WORDS);
+    expect(store.get(LIST_MARK)).toMatchObject({ v: 1, run: result.runId });
+    // No note changed: the list note's text and filing are as they were.
+    expect(texts()).toEqual(notes);
+    expect(openedNote(UID, 'g1', store.get(notePath('g1')))!['archived']).toBe(false);
+    const entry = activity().find((a) => a['tool'] === 'migrate_kitchen')!;
+    expect(String(entry['summary'])).toContain('made the grocery list worked out from the plan');
+    expect(String(entry['summary'])).not.toMatch(LIST_WORDS);
+  });
+
+  it('changes nothing when run again', async () => {
+    await garden();
+    putList();
+    await tools().migrateKitchen({ run: true });
+    const before = new Map(store);
+    const again = await tools().migrateKitchen({ run: true });
+    expect(again.list).toEqual({ state: 'moved', note: false, counts: NO_LIST });
+    expect(store).toEqual(before);
+  });
+
+  it('never makes a bought act of a line no ingredient surely is', async () => {
+    putIngredient('i-' + 'a'.repeat(22), ['limes']);
+    putIngredient('i-' + 'b'.repeat(22), ['limes']);
+    putList('## Fruit\n\n- [x] limes\n- [x] lime\n');
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.list.counts).toMatchObject({ lines: 2, bought: 0, left: 2 });
+    expect(week()).toBeUndefined();
+    expect(store.has(LIST_MARK)).toBe(true);
+  });
+
+  it('waits for the pantry: no mark while the pantry has not moved', async () => {
+    putList();
+    store.set(notePath(PANTRY_ID), {
+      kind: 'pantry',
+      body: sealText(newDataKey(), aadFor(UID, PANTRY_ID, 'body'), '- limes\n'),
+      title: 'On hand',
+      titleSource: 'user',
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T),
+      updatedAt: Timestamp.fromMillis(T),
+    });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry.state).toBe('refused');
+    expect(result.list.state).toBe('waiting');
+    expect(store.has(LIST_MARK)).toBe(false);
+  });
+
+  it('reads and acts on the computed list once moved, and refuses before', async () => {
+    const t = await garden();
+    putList();
+    await expect(t.getShoppingList({ date: W })).rejects.toThrow(/still a note/);
+    await t.migrateKitchen({ run: true });
+    store.set(notePath('meals'), {
+      kind: 'mealplan',
+      body: '- [ ] Mon dinner: [[Pesto]]\n',
+      title: 'Meals',
+      titleSource: 'user',
+      periodStart: W,
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T),
+      updatedAt: Timestamp.fromMillis(T),
+      updatedBy: 'user',
+    });
+    const got = await t.getShoppingList({ date: W });
+    const rows = got.sections.flatMap((s) => s.rows);
+    expect(rows.find((r) => r.words === 'birthday candles')).toMatchObject({ kind: 'own' });
+    const onions = rows.find((r) => r.ingredient === idOf('onions'))!;
+    expect(onions).toMatchObject({
+      state: 'open',
+      dishes: ['Pesto (Mon)'],
+      reopened: ['Pesto (Mon)'],
+    });
+    const done = await t.updateShoppingList({
+      date: W,
+      tick: ['onions'],
+      add: [{ text: 'matches', section: 'Household' }],
+    });
+    expect(done.changed).toBe(true);
+    const after = done.sections.flatMap((s) => s.rows);
+    expect(after.find((r) => r.ingredient === idOf('onions'))!.state).toBe('bought');
+    expect(after.find((r) => r.words === 'matches')).toMatchObject({ section: 'Household' });
+    const shopped = await t.updateShoppingList({ date: W, done: true });
+    expect(shopped.onHand).toBeDefined();
+    expect(ingredient('onions')).toMatchObject({ stock: 'have' });
+    expect(week()!.list[idOf('onions')]).toBeUndefined();
+    await expect(t.updateShoppingList({ date: W, tick: ['durian'] })).rejects.toThrow(
+      /no row "durian"/,
+    );
+    const entry = activity().find((a) => a['tool'] === 'update_shopping_list')!;
+    expect(String(entry['summary'])).not.toMatch(/onion|matches|Household/);
   });
 });

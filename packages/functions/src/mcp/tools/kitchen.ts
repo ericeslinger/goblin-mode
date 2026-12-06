@@ -92,6 +92,7 @@ import { screenRecipe } from '../../kitchen/screen';
 import type { NoteSnap } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
+import { computeWeek, listMoved } from './shopping';
 import {
   type Ingredients,
   addAlso,
@@ -645,6 +646,10 @@ export async function planMeal(
     }
   }
   const { id, made } = planned;
+  // Computed (#392 stage 4a, 2026-12-06): no list note is written; what
+  // the change did to the week's computed list is said instead.
+  const computed = await listMoved(ctx);
+  const was = computed ? await listRows(ctx, start) : undefined;
   // Set in the edit below; typed so, as TypeScript cannot see it run.
   let before = undefined as Slot | undefined;
   let after = undefined as Slot | undefined;
@@ -687,9 +692,11 @@ export async function planMeal(
     },
     { made },
   );
-  const grocery = result.changed
-    ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
-    : { list: null, added: 0, removed: 0 };
+  const grocery = computed
+    ? listChange(was!, result.changed ? await listRows(ctx, start) : was!, start)
+    : result.changed
+      ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
+      : { list: null, added: 0, removed: 0 };
   const names = await ctx.names();
   const held = (s: Slot | undefined) => (s?.dishes ?? []).map((d) => normalizeName(d.recipe));
   // `slot` replaced a recipe the slot held: said, with what it held.
@@ -711,11 +718,45 @@ export async function planMeal(
   };
 }
 
+/** The week's computed list's rows (not his own, not Check you have enough), by key: their words. */
+async function listRows(ctx: ToolsContext, start: string): Promise<Map<string, string>> {
+  const week = await computeWeek(ctx, start);
+  return new Map(
+    week.list.rows
+      .filter((r) => r.kind !== 'own')
+      .map((r) => [r.key, r.measure ? `${r.words} (${r.measure})` : r.words]),
+  );
+}
+
+/**
+ * What a plan change did to the computed list (#392 stage 4a): rows
+ * that came on, went off, or changed their amount, in the list's words.
+ */
+function listChange(was: Map<string, string>, now: Map<string, string>, start: string) {
+  const on = [...now].filter(([k]) => !was.has(k)).map(([, w]) => w);
+  const off = [...was].filter(([k]) => !now.has(k)).map(([, w]) => w);
+  const changed = [...now].filter(([k, w]) => was.has(k) && was.get(k) !== w).map(([, w]) => w);
+  // `list` null as with no list note: the list is the Shopping screen.
+  return {
+    list: null,
+    added: on.length,
+    removed: off.length,
+    computed: true,
+    periodStart: start,
+    on,
+    off,
+    changed,
+  };
+}
+
 /**
  * The grocery list the plan feeds (#130): the one Kitchen's settings
  * name, else the living note of the Shopping list template.
  */
-async function groceryList(ctx: ToolsContext, config: KitchenConfig): Promise<string | undefined> {
+export async function groceryList(
+  ctx: ToolsContext,
+  config: KitchenConfig,
+): Promise<string | undefined> {
   if (config.groceryList) {
     const named = await ctx.readNote(config.groceryList);
     if (named.exists && named.get('archived') !== true && !inTrash(named.known())) return named.id;

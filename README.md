@@ -436,34 +436,38 @@ gcloud firestore backups list --project=<project> \
 
 Kitchen's recipes are tied to its ingredients once, from the app
 (2026-12-05, #392 stage 2c; DESIGN.md, Kitchen, Moving Kitchen to its
-new data), and since stage 3 (2026-12-06) the same press then moves
-On hand from its note to the ingredients' stock (DESIGN.md, On hand
-as stock). A second census, `npm run count:kitchen`, counts what is
-to move and what moved, with the same tripwire, the same login (the
-read-only one above works) and the same `--uid`, `--ids` and
-`--emulator` as `count:plain`. It prints counts only: recipes (those
-in Trash apart) by their meta's version and how many the move marked
-done, ingredients by version, the pantry, meal plan and shopping list
-notes, pantries moved and not, a pantry note left live after its
-move, and how many keys Kitchen's settings hold in `wrote` and
-`sections`. With `--ids` it names the recipes not done, by id (for
-your eyes only, as above). It exits 0 when every recipe is done,
-every ingredient current and every pantry moved with no pantry note
-live after it, 1 when one is not or a version is not understood, and
-2 when it read nothing or failed.
+new data), and since stage 3 (2026-12-06) the same press then moves On
+hand from its note to the ingredients' stock (DESIGN.md, On hand as
+stock), and since stage 4a (2026-12-06) makes the grocery list worked
+out from the plan (DESIGN.md, The computed list). A second census,
+`npm run count:kitchen`, counts what is to move and what moved, with the
+same tripwire, the same login (the read-only one above works) and the
+same `--uid`, `--ids` and `--emulator` as `count:plain`. It prints
+counts only: recipes (those in Trash apart) by their meta's version and
+how many the move marked done, ingredients by version, the pantry, meal
+plan and shopping list notes, pantries moved and not, grocery lists
+moved and not, a pantry note left live after its move, and how many keys
+Kitchen's settings hold in `wrote` and `sections`. With `--ids` it names
+the recipes not done, by id (for your eyes only, as above). It exits 0
+when every recipe is done, every ingredient current, every pantry and
+grocery list moved, and no pantry note live after its move, 1 when one
+is not or a version is not understood, and 2 when it read nothing or
+failed.
 
 The steps:
 
 1. Census before: `npm run count:kitchen -- --project <project>`.
-   Exit 1 is expected here: no recipe is done and no pantry moved yet.
+   Exit 1 is expected here: no recipe is done and no pantry or list
+   moved yet.
    Keep the output.
 2. Dry run: in the app, Settings, Modules, Kitchen, press Move Kitchen
    to its new data. It counts on the server what the move would do
    (recipes to move, lines it would tie, ingredients it would add,
    lines left for you to check; and for On hand, items to move, those
    matching an ingredient Kitchen has, new ingredients, items left in
-   the note, and lines that are not items, by kind) and writes
-   nothing.
+   the note, and lines that are not items, by kind; and for the
+   grocery list note, items ticked that stay bought, items of yours
+   that carry over, and lines left in the note) and writes nothing.
 3. Run: press Move it. Each recipe is moved in a write of its own, so
    a move cut short loses nothing; if it says it stopped for time,
    press again and it goes on from the recipes not done. It names, by
@@ -471,13 +475,17 @@ The steps:
    server, or does not read as a recipe), and leaves those as they are.
    Once every recipe is done, On hand moves in one write: each item
    becomes its ingredient's stock, and the On hand note is archived,
-   its text as it was. If it says On hand waits, press again.
+   its text as it was. If it says On hand waits, press again. Then
+   the grocery list is made worked out from the plan, in one write of
+   its own: what the list note had ticked that surely is an ingredient
+   stays bought on that week's list, and your own items carry over;
+   the list note is left as it is, and points to Shopping.
 4. Census after: the same command. Exit 0 means every recipe is done
-   and On hand is moved. A recipe still not done is one the move could
+   and On hand and the grocery list are moved. A recipe still not done is one the move could
    not read: run with `--ids` to find it.
 
 Pressing again later is safe: a recipe done is skipped, and On hand
-moved is never moved again. Lines left to check are under Ingredients
+moved is never moved again, nor is a list moved. Lines left to check are under Ingredients
 to check on each recipe. To see On hand as a note again, Settings,
 Modules, Kitchen, Write On hand out as a note makes one; it moves
 nothing back.

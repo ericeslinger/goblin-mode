@@ -168,7 +168,7 @@ function stamp(ms: number | undefined): string {
       }
     </ng-template>
     <ng-template #takesPart>
-      @if (takes()) {
+      @if (takes() && !shut()) {
         <div class="settings">
           <label>
             Takes new material as
@@ -223,74 +223,78 @@ function stamp(ms: number | undefined): string {
       }
     </ng-template>
     <ng-template #sendPart>
-      <h3 id="send-to">Send to an assistant</h3>
-      @if (note().sendState && note().sentOnArrival) {
-        <p class="arrival">Sent on arrival {{ sentAt() }}, with no ask, to be filed.</p>
-      }
-      @if (note().sendState === 'queued') {
-        @if (run(); as r) {
-          <p role="status" class="run">
-            @switch (r.status) {
-              @case ('working') {
-                @if (stale()) {
-                  The run seems lost after {{ r.steps }} {{ r.steps === 1 ? 'step' : 'steps' }}; try
-                  again.
-                } @else {
-                  Doing it now: {{ r.steps }} {{ r.steps === 1 ? 'step' : 'steps' }} so far.
+      @if (!shut()) {
+        <h3 id="send-to">Send to an assistant</h3>
+        @if (note().sendState && note().sentOnArrival) {
+          <p class="arrival">Sent on arrival {{ sentAt() }}, with no ask, to be filed.</p>
+        }
+        @if (note().sendState === 'queued') {
+          @if (run(); as r) {
+            <p role="status" class="run">
+              @switch (r.status) {
+                @case ('working') {
+                  @if (stale()) {
+                    The run seems lost after {{ r.steps }} {{ r.steps === 1 ? 'step' : 'steps' }};
+                    try again.
+                  } @else {
+                    Doing it now: {{ r.steps }} {{ r.steps === 1 ? 'step' : 'steps' }} so far.
+                  }
+                }
+                @case ('failed') {
+                  Could not do it now: {{ r.error || r.outcome || (r.sealed ? sealedOutcome : '') }}
+                }
+                @case ('done') {
+                  Done: {{ r.sealed ? sealedOutcome : r.outcome }}
+                }
+                @default {
+                  Starting…
                 }
               }
-              @case ('failed') {
-                Could not do it now: {{ r.error || r.outcome || (r.sealed ? sealedOutcome : '') }}
+            </p>
+          } @else {
+            <p role="status">
+              Waiting for your assistant since {{ sentAt() }}
+              @if (note().sendAsk; as ask) {
+                : “{{ ask }}”
               }
-              @case ('done') {
-                Done: {{ r.sealed ? sealedOutcome : r.outcome }}
-              }
-              @default {
-                Starting…
-              }
-            }
-          </p>
-        } @else {
-          <p role="status">
-            Waiting for your assistant since {{ sentAt() }}
-            @if (note().sendAsk; as ask) {
-              : “{{ ask }}”
-            }
-            .
-          </p>
-        }
-        <div class="actions">
-          @if (canRunNow()) {
-            <button type="button" [disabled]="starting()" (click)="doItNow()">Do it now</button>
+              .
+            </p>
           }
-          <button type="button" class="link" (click)="notes.unsend(note().id)">Take it back</button>
-        </div>
-        @if (runStatus()) {
-          <p role="status">{{ runStatus() }}</p>
-        }
-      } @else {
-        @if (note().sendState === 'done') {
-          <p role="status" class="done">
-            Done: {{ note().sendOutcome }}
-            <button type="button" class="link" (click)="notes.unsend(note().id)">Clear</button>
+          <div class="actions">
+            @if (canRunNow()) {
+              <button type="button" [disabled]="starting()" (click)="doItNow()">Do it now</button>
+            }
+            <button type="button" class="link" (click)="notes.unsend(note().id)">
+              Take it back
+            </button>
+          </div>
+          @if (runStatus()) {
+            <p role="status">{{ runStatus() }}</p>
+          }
+        } @else {
+          @if (note().sendState === 'done') {
+            <p role="status" class="done">
+              Done: {{ note().sendOutcome }}
+              <button type="button" class="link" (click)="notes.unsend(note().id)">Clear</button>
+            </p>
+          }
+          <form class="send" (submit)="send($event, ask)">
+            <label class="instructions">
+              What should it do?
+              <input
+                #ask
+                type="text"
+                maxlength="500"
+                placeholder="Optional: with nothing, it files the note"
+              />
+            </label>
+            <button type="submit">Send</button>
+          </form>
+          <p class="hint">
+            Your assistant picks it up the next time it checks; Settings, AI assistants, says how to
+            set that up.
           </p>
         }
-        <form class="send" (submit)="send($event, ask)">
-          <label class="instructions">
-            What should it do?
-            <input
-              #ask
-              type="text"
-              maxlength="500"
-              placeholder="Optional: with nothing, it files the note"
-            />
-          </label>
-          <button type="submit">Send</button>
-        </form>
-        <p class="hint">
-          Your assistant picks it up the next time it checks; Settings, AI assistants, says how to
-          set that up.
-        </p>
       }
 
       @if (canHold()) {
@@ -343,7 +347,7 @@ function stamp(ms: number | undefined): string {
       />
     </ng-template>
     <ng-template #tagsPart>
-      @if (note().tags?.length) {
+      @if (note().tags?.length && !shut()) {
         <h3 id="note-tags">Tags</h3>
         <ul aria-labelledby="note-tags" class="chips">
           @for (t of note().tags; track t) {
@@ -724,6 +728,13 @@ export class NoteBack {
   });
   /** Whether the note carries a mode and Instructions for Claude (#231). */
   protected readonly takes = computed(() => takesInstructions(this.note().kind));
+  /**
+   * A note its move shut (the pantry's, 2026-12-06, #392 stage 4a, from
+   * the review of #398): what the rules would refuse to change on it,
+   * its tags, what it takes and Send, is hidden, not offered and then
+   * refused. Archive, Trash, Share and Leave this note alone stay.
+   */
+  protected readonly shut = computed(() => !!this.note().pantryMoved);
   protected readonly modes = MODES;
   protected readonly modeIds = MODE_IDS;
   /** What a living note takes from its template, when it sets nothing itself (#231). */

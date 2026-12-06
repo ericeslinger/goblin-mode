@@ -226,6 +226,13 @@
       @if (kitchenTab() === 'shopping') {
         <!-- The grocery list's text is a screen the Shopping tab leads to, not the tab's own. -->
         <app-kitchen-tabs class="kitchen-tabs" active="shopping" current="true" />
+        @if (grocery.listWhere() === 'computed') {
+          <!-- Computed (#392 stage 4a): this note is no longer the list. -->
+          <p class="note-status">
+            The grocery list is now worked out from the plan, on Shopping; this note is kept as it
+            was. <a routerLink="/kitchen/shopping">Go to Shopping</a>
+          </p>
+        }
       }
       @if (kitchenScreen() && asText() && !flipped() && !locked()) {
         <!-- Edit as text (#288): the plain editor, as it always was, and

@@ -24,6 +24,7 @@ import { ACTIVITY_QUERY } from '../claude/activity';
 import { DB } from '../data/db';
 import { HabitsService } from '../habits/habits.service';
 import { GroceryService } from '../kitchen/grocery.service';
+import { ShoppingService } from '../kitchen/shopping.service';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
@@ -873,7 +874,14 @@ export class Home {
     const listId = this.grocery.listId();
     const list = listId ? this.notes.find(listId) : undefined;
     let open = 0;
-    if (list) {
+    if (this.grocery.listWhere() === 'computed') {
+      // Computed (#392 stage 4a): its rows still to buy, once it has opened.
+      const shopping = this.injector.get(ShoppingService);
+      if (shopping.list()) {
+        open = shopping.toBuy();
+        parts.push(`${open} to buy`);
+      }
+    } else if (list) {
       open = checklist(list.body).reduce(
         (sum, s) => sum + s.items.filter((i) => !i.done).length,
         0,

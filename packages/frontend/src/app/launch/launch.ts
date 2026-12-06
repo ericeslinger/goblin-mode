@@ -126,7 +126,7 @@ export class Launch {
   protected readonly capture = inject(CaptureService);
   protected readonly notes = inject(NotesService);
   private readonly router = inject(Router);
-  private readonly grocery = inject(GroceryService);
+  protected readonly grocery = inject(GroceryService);
   private readonly ingredients = inject(IngredientsService);
   private readonly route = inject(ActivatedRoute);
   protected readonly modes = inject(EditorModeService);

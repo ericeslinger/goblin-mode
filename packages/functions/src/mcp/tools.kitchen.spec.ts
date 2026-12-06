@@ -370,6 +370,8 @@ describe('on hand as stock', () => {
     recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda', '2 cups flour']);
     const t = ticking();
     expect((await t.migrateKitchen({ run: true })).pantry.state).toBe('now');
+    // A gardener of stage 3: the pantry moved, the list not yet.
+    store.delete(`users/${UID}/kitchenMoves/list`);
     const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]]' });
     expect(planned.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
     expect(read('g1')['body']).toContain('flour');
@@ -385,6 +387,34 @@ describe('on hand as stock', () => {
     expect(read('pantry')['body']).toBe(pantryText);
     expect(summaries()).toContain('Marked 1 ingredient out, used by a dinner made');
     expect(summaries().join(' ')).not.toMatch(/baking soda/);
+  });
+
+  // The computed list (#392 stage 4a, 2026-12-06): no list line is
+  // written; what came on the week's list is said instead.
+  it('writes no list line once the list is computed, and says what came on', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    put('pantry', '## Pantry\n\n- baking soda\n- salt: always\n', {
+      kind: 'pantry',
+      title: 'On hand',
+      titleSource: 'user',
+    });
+    recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda', '2 cups flour']);
+    const t = ticking();
+    expect((await t.migrateKitchen({ run: true })).list.state).toBe('now');
+    const listBody = read('g1')['body'];
+    const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]]' });
+    expect(planned.grocery).toMatchObject({
+      list: null,
+      computed: true,
+      periodStart: '2026-10-19',
+      on: ['2 cups flour'],
+      off: [],
+    });
+    expect(read('g1')['body']).toBe(listBody);
+    const cleared = await t.planMeal({ date: '2026-10-19', slot: '' });
+    expect(cleared.grocery).toMatchObject({ on: [], off: ['2 cups flour'] });
   });
 });
 

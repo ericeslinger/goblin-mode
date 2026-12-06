@@ -284,3 +284,41 @@ describe('KitchenMigration, the pantry', () => {
     );
   });
 });
+
+// The list's part (#392 stage 4a, 2026-12-06): after On hand, counts only.
+describe('KitchenMigration, the list', () => {
+  const counts = { lines: 6, bought: 2, own: 1, planned: 2, left: 1 };
+
+  it('says what the list note would keep, and what the run kept', () => {
+    const dry = dryRunWords(result({ list: { state: 'todo', note: true, counts } }));
+    expect(dry).toContain(
+      'Then the grocery list is worked out from the plan each time, on Shopping.',
+    );
+    expect(dry).toContain(
+      'From the grocery list note: 2 items ticked would stay bought, 1 item of yours would ' +
+        'carry over. 1 line would be left in the note.',
+    );
+    expect(dry).toContain('The list note stays as it is; its text does not change.');
+    expect(runWords(result({ list: { state: 'now', note: true, counts } }))).toContain(
+      'The grocery list is worked out from the plan from now on, on Shopping. Kept 2 items ' +
+        'bought and 1 item of yours.',
+    );
+  });
+
+  it('says nothing while On hand waits, and plainly when moved or refused', () => {
+    const none = { lines: 0, bought: 0, own: 0, planned: 0, left: 0 };
+    const waiting = dryRunWords(result({ list: { state: 'waiting', note: false, counts: none } }));
+    expect(waiting.join(' ')).not.toContain('grocery list');
+    expect(dryRunWords(result({ list: { state: 'moved', note: false, counts: none } }))).toContain(
+      'The grocery list is worked out from the plan already.',
+    );
+    expect(
+      runWords(
+        result({ list: { state: 'refused', note: true, counts: none, refused: 'list note' } }),
+      ),
+    ).toContain('Your grocery list note could not be read here and was left as it was.');
+    expect(runWords(result({ list: { state: 'now', note: false, counts: none } }))).toContain(
+      'The grocery list is worked out from the plan from now on, on Shopping.',
+    );
+  });
+});

@@ -25,6 +25,7 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
   const reminders = { add: vi.fn() };
   const grocery = {
     listId: signal<string | undefined>('g1'),
+    listWhere: signal('note'),
     replan: vi.fn(() => ({ added: 2, removed: 0 })),
     makeList: vi.fn(() => 'g1'),
     made: vi.fn((): { done: string[] } | { held: string } => ({ done: ['onions'] })),
