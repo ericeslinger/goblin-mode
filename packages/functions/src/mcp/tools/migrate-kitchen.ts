@@ -27,11 +27,30 @@
 // `meta.pantry.migrated`, its text never in the write. All or none, so
 // the app and the tools read the note before it and stock after it,
 // never both and never neither. A second run finds the mark and skips.
+//
+// The list part (#392 stage 4a, 2026-12-06) follows the pantry, once its
+// mark is there, in one transaction of its own: the grocery list note
+// read, never written, and planned (`planListMove`): a ticked line that
+// surely is an ingredient is a bought act on its week's list, an
+// unticked line Eric wrote his own item, words as written, and a line
+// the plan wrote is left to the computed list; a ★ staple's ingredient
+// is marked every week (made when none has its name), and one Kitchen
+// cannot tell for sure is his own item this week, said not to be every
+// week yet (review of #399, 2026-12-06); all on the week the Shopping
+// screen shows, with the list's mark in the same commit. No note is changed, and none
+// fenced: the list notes have no kind of their own to fence by (they
+// are kind text, made from the Shopping list template), so the app and
+// the tools tell by the mark alone.
 import {
   IngredientDef,
   KitchenMigrationPlanner,
   KitchenMove,
   KitchenMoveDef,
+  KitchenWeekDef,
+  LIST_MOVED,
+  type ListMoveCounts,
+  type NeedRow,
+  noListCounts,
   type MigrationItemCounts,
   Note,
   PANTRY_ID,
@@ -51,13 +70,17 @@ import {
   noteMetaWrite,
   paths,
   planPantryMove,
+  planListMove,
   recipeItemKey,
+  WEEK_LIST_MAX,
 } from '@mossgoblin/schema';
 import { plainText } from '@mossgoblin/editor/grammar';
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
 import { ingredientsOf, pantryMoved, stockRecordWrites } from './ingredient';
+import { groceryList } from './kitchen';
+import { computeWeek, listMoved, listWeek } from './shopping';
 import { type Data, inTrash, newId, plural, withoutDeletes } from './shared';
 
 /** The tool name the run's activity entry carries. */
@@ -107,7 +130,26 @@ export interface MigrateResult {
   left: number;
   /** The pantry part (#392 stage 3): what it did or would do. */
   pantry: PantryMoveResult;
+  /** The list part (#392 stage 4a): what it did or would do. */
+  list: ListMoveResult;
 }
+
+/**
+ * The list's move, as answered, as the pantry's is: `moved` before,
+ * `todo` (a dry run), `now`, `waiting` (the pantry has not moved yet), or
+ * `refused`, with why, never a line. With no list note, a move still
+ * writes the mark, so the list is computed from then on.
+ */
+export interface ListMoveResult {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  /** Whether there is a list note to read (not archived, not in Trash). */
+  note: boolean;
+  counts: ListMoveCounts;
+  refused?: string;
+}
+
+/** No lines yet. */
+const noList = noListCounts;
 
 /**
  * The pantry's move, as answered: `moved` before (the mark is there),
@@ -207,6 +249,7 @@ export async function migrateKitchen(
     refused: { count: 0, ids: [] },
     left: 0,
     pantry: { state: 'waiting', note: false, counts: noPantry() },
+    list: { state: 'waiting', note: false, counts: noList() },
   };
   const refuse = (id: string) => {
     result.refused.count++;
@@ -271,11 +314,20 @@ export async function migrateKitchen(
       result.pantry = args.run
         ? await movePantry(ctx, runId!, keys.ingredientId)
         : await countPantry(ctx, planner, ings.list, keys.ingredientId);
+      // The list, once the pantry has moved (#392 stage 4a): Done
+      // shopping on the computed list puts on hand into stock. A dry run
+      // counts it when the pantry would move too.
+      const p = result.pantry.state;
+      if (p === 'moved' || p === 'now' || (!args.run && p === 'todo')) {
+        result.list = args.run
+          ? await moveList(ctx, runId!, keys.ingredientId)
+          : await countList(ctx, keys.ingredientId);
+      }
     }
   } finally {
     // One entry for the run, for what it did, even when it failed after
     // some recipes: each of those carries the run id too.
-    if (runId && (result.todo || result.pantry.state === 'now')) {
+    if (runId && (result.todo || result.pantry.state === 'now' || result.list.state === 'now')) {
       await runEntry(ctx, runId, result);
     }
   }
@@ -430,6 +482,143 @@ async function movePantry(
   });
 }
 
+/** The grocery list note, its week, and why it is refused, if it is; read, never written. */
+async function listNote(ctx: ToolsContext, tx?: Transaction) {
+  const settings = await ctx.db.doc(paths.modules(ctx.uid)).get();
+  const config = kitchenConfig(settings.get('kitchen.config'));
+  const id = await groceryList(ctx, config);
+  const doc = id === undefined ? undefined : await ctx.readNote(id, tx);
+  const known = doc?.exists ? doc.known() : undefined;
+  if (!doc || !known || inTrash(known)) return { config, note: false as const };
+  if (doc.locked) return { config, note: true as const, refused: `${doc.id} will not open` };
+  const start = known['periodStart'];
+  return {
+    config,
+    note: true as const,
+    id: doc.id,
+    body: String(known['body'] ?? ''),
+    start: typeof start === 'string' ? start : undefined,
+  };
+}
+
+/**
+ * Which dishes of the week want each ingredient, for the bought acts'
+ * `for`, and what the week wants of it, for their `got` (review of
+ * #399), from the week the Shopping screen will show.
+ */
+async function wantedFor(ctx: ToolsContext, start: string) {
+  const week = await computeWeek(ctx, start);
+  const by = new Map<string, NeedRow>();
+  for (const r of [...week.list.rows, ...week.list.enough]) {
+    if (r.ingredient) by.set(r.ingredient, r);
+  }
+  return {
+    forOf: (id: string) => by.get(id)?.dishKeys ?? [],
+    gotOf: (id: string) => by.get(id)?.cover,
+  };
+}
+
+/** The dry run's list: what a move would keep, counted, writing nothing. */
+async function countList(
+  ctx: ToolsContext,
+  idOf: (name: string) => string,
+): Promise<ListMoveResult> {
+  if (await listMoved(ctx)) return { state: 'moved', note: false, counts: noList() };
+  const found = await listNote(ctx);
+  if (found.refused) {
+    return { state: 'refused', note: true, counts: noList(), refused: found.refused };
+  }
+  if (!found.note) return { state: 'todo', note: false, counts: noList() };
+  const ings = await ingredientsOf(ctx);
+  const plan = planListMove(found.body!, ings.list, found.config.wrote, { idOf, nameOf });
+  return { state: 'todo', note: true, counts: plan.counts };
+}
+
+/**
+ * The run's list (#392 stage 4a), in one transaction, once the pantry
+ * has moved: the bought acts and his own items on the week's record,
+ * the ★ staples' ingredients marked every week (made when none has the
+ * name; review of #399), and the mark. The note is read, never written.
+ * The acts go on the week the Shopping screen shows (`listWeek`), not
+ * the note's own week, which may be an older one (review of #399).
+ */
+async function moveList(
+  ctx: ToolsContext,
+  runId: string,
+  idOf: (name: string) => string,
+): Promise<ListMoveResult> {
+  const first = await listNote(ctx);
+  const start = await listWeek(ctx);
+  const wanted =
+    first.note && !first.refused
+      ? await wantedFor(ctx, start)
+      : { forOf: () => [], gotOf: () => undefined };
+  return ctx.db.runTransaction(async (tx) => {
+    if (await listMoved(ctx, tx)) return { state: 'moved', note: false, counts: noList() };
+    if (!(await pantryMoved(ctx, tx))) return { state: 'waiting', note: false, counts: noList() };
+    const found = await listNote(ctx, tx);
+    if (found.refused) {
+      return { state: 'refused', note: true, counts: noList(), refused: found.refused };
+    }
+    const reads = await ctx.records(IngredientDef).query({}, tx);
+    const unread = unreadIngredient(reads);
+    if (found.note && unread) {
+      return { state: 'refused', note: true, counts: noList(), refused: unread };
+    }
+    const list = reads.map((r) => ({ ...r.value!, id: r.id }));
+    const week = start;
+    const stored = await ctx.records(KitchenWeekDef).get(week, tx);
+    const had = Object.keys((stored?.value as { list?: object } | undefined)?.list ?? {});
+    const plan = found.note
+      ? planListMove(found.body!, list, found.config.wrote, {
+          ...wanted,
+          room: WEEK_LIST_MAX - had.length,
+          idOf,
+          nameOf,
+        })
+      : { entries: {}, weekly: [], counts: noList() };
+    const now = Timestamp.fromMillis(ctx.now());
+    // An entry already on the week (another device's act) is left as it is.
+    const entries = Object.fromEntries(
+      Object.entries(plan.entries)
+        .filter(([k]) => !had.includes(k))
+        .map(([k, e]) => [k, { ...e, at: now }]),
+    );
+    const stamp = { updatedAt: now, updatedBy: 'claude', agent: ctx.agent };
+    const moved = KitchenMove.parse({ v: 1, run: runId, movedAt: now, updatedAt: now });
+    const made = await ctx.recordsIn(
+      tx,
+      [
+        // The staples: every week from now on, as the ★ carried them.
+        ...plan.weekly.map((w) => ({
+          def: IngredientDef,
+          id: w.id,
+          set: {
+            ...(w.create ? { names: w.create.names, createdAt: now } : {}),
+            weekly: true,
+            ...stamp,
+          },
+          ...(w.create ? { create: true } : {}),
+        })),
+        ...(Object.keys(entries).length
+          ? [
+              {
+                def: KitchenWeekDef,
+                id: week,
+                set: { start: week, list: entries, updatedAt: now },
+                create: true,
+              },
+            ]
+          : []),
+        { def: KitchenMoveDef, id: LIST_MOVED, set: moved, create: true },
+      ],
+      'Made the grocery list worked out from the plan',
+    );
+    made.commit();
+    return { state: 'now', note: found.note, counts: plan.counts };
+  });
+}
+
 /**
  * The run's one activity entry (review of #397, 2026-12-06): its counts,
  * never a name, the run id in `migration`, agent `migration`, no notes
@@ -450,11 +639,19 @@ async function runEntry(ctx: ToolsContext, runId: string, r: MigrateResult): Pro
         : `moved ${plural(p.items - p.left, 'item')} on hand to ingredients` +
           (p.created ? `, adding ${plural(p.created, 'ingredient')}` : '') +
           (p.left ? `, leaving ${plural(p.left, 'item')} in the old note` : '');
-  const summary = recipes
-    ? pantry
-      ? `${recipes}; ${pantry}`
-      : recipes
-    : `${pantry[0]!.toUpperCase()}${pantry.slice(1)}`;
+  // The list's counts, naming no line (#392 stage 4a).
+  const l = r.list.counts;
+  const list =
+    r.list.state !== 'now'
+      ? ''
+      : `made the grocery list worked out from the plan` +
+        (l.bought || l.own
+          ? `, keeping ${plural(l.bought, 'item')} bought and ${plural(l.own, 'item')} of yours`
+          : '') +
+        (l.staples ? `, ${plural(l.staples, 'staple')} every week` : '') +
+        (l.staplesUnsure ? `, ${plural(l.staplesUnsure, 'staple')} not yet every week` : '');
+  const parts = [recipes, pantry, list].filter(Boolean).join('; ');
+  const summary = `${parts[0]!.toUpperCase()}${parts.slice(1)}`;
   await ctx.db.runTransaction(async (tx) => {
     tx.set(...ctx.activity(MIGRATE_TOOL, summary, [], [], { migration: runId }));
   });

@@ -3744,6 +3744,155 @@ record, the computed list and deleting any note are later stages.
   it. The rail still marks Kitchen current on the archived note (it
   does not read the mark).
 
+**The computed list (#392 stage 4a, 2026-12-06).** Once moved, the
+grocery list is no longer a note Kitchen writes lines into: it is
+worked out each time from the week's dishes not made, their recipes
+and the ingredients (`weekNeeds`, schema `kitchen-week.ts`, design
+11.2), and only Eric's acts on it are stored. The plan's slots stay in
+the meal plan note for now (moving them, breakfast, lunch and prep
+slots, deleting `wrote` and binning old lists are later stages).
+
+- *What it says.* Each dish's lines, scaled by its ratio, each to an
+  ingredient by `resolveItem`; a "probably" or a name two claim stays
+  a row of its own, in its recipe's words, under To sort, never merged.
+  `from` counts as the source ingredient, turned by `per` when the
+  units agree, else the source once with no amount. Never bought and
+  `always` drop the row; `have` goes to Check you have enough with the
+  week's total and the dishes. Amounts sum only in exactly one unit,
+  rounded up to whole packs ("2 onions", "quart buttermilk", "dozen
+  eggs", "2 dozen eggs"); otherwise each amount as written. A measured
+  amount with no `sold` is the name with the measure small beside it.
+  Ranges take the larger end; prep words never reach the list; weekly
+  staples join. To sort holds rows no ingredient surely is and
+  ingredients with neither section nor `sold`, each linked to
+  Ingredients (`?open=` an ingredient, `?add=` a name).
+- *Where the acts live.* `users/{uid}/kitchenWeeks/{start}`
+  (`KitchenWeekDef`): `list`, keyed by ingredient id (bought, with the
+  dishes it was bought for, so a dish planned later opens it again;
+  skipped; wanted although on hand), by the id a line no ingredient
+  surely is would make, or by `o-` and a random id for his own items,
+  their words and section sealed; at most 250 entries. `slots` is
+  declared, optional and unused. Eric's order of sections is
+  `kitchenSettings/kitchen` (`sectionOrder`, sealed); with none, the
+  sections Kitchen learned from his lists, then the ingredients' A to
+  Z; unknown sections after known ones, To sort last. The week shown is
+  the latest planned from this week on, as the list note followed the
+  newest week planned (#207); his own items do not carry to the next
+  week, as the note's did not. The note's staples (★) did carry: a
+  staple is now its ingredient marked `weekly`, on every week's list
+  (review of #399, 2026-12-06).
+- *The screen.* Shopping shows the computed list by section, each row
+  a whole-row 44 px tap target to tick it bought, with Don't need and,
+  asked, the dishes that want it; ticked rows sink to Got it, as on
+  the note (#39); Done shopping puts what was bought on hand through
+  the held act above (`boughtItems`) and clears the bought acts and
+  his done items, with Undo for the list entries only, as before.
+  Sections move with up and down buttons. Add takes his own item and,
+  if he likes, a section. While the mark is unknown the tab says the
+  list is opening, so a tick never lands on a note nothing reads. The
+  meal plan's Grocery list link and the old list note's page lead to
+  Shopping; the tabs' and Home's "to buy" count its open rows.
+- *How it is known.* The mark `kitchenMoves/list`, server only like
+  the pantry's (`IngredientsService.listMoved`, the tools' `listMoved`).
+  A plan change is a held act too (`replan`) while this device cannot
+  tell: with the note, it writes the note's lines as before; computed,
+  nothing. Held acts on hand and plan changes keep their own orders,
+  so a refused act on hand never holds up the list.
+- *No fence.* The pantry's move fences new pantry notes by kind; the
+  list notes have no kind of their own (kind `text`, made from the
+  Shopping list template, `fromTemplate`), so nothing can be fenced by
+  kind, and none is. The app and the tools tell by the mark alone; an
+  old build may still write lines into the old note, which nothing
+  reads once moved. Since the review of #399 (2026-12-06) the tools
+  (`add_lines`, `check_item`, `uncheck_item`, a new body through
+  `update_note`) refuse to change the
+  old list note, naming `update_shopping_list`: the note Kitchen's
+  settings name as the list, and any list made from the Shopping list
+  template for the week the list moved in or later
+  (`movedListRefusal`); an older week's list stays as it is. `capture`
+  writes only under a project, never a list. The app opens the same
+  notes read only, their ticks too, pointing to Shopping, as it does
+  the moved pantry note; while the mark is unknown, read only too.
+- *The move* is the list part of Moving Kitchen, after the pantry's
+  mark is there (`waiting` before), in one transaction: the grocery
+  list note is read, never written (`planListMove`). A ticked line that
+  surely is an ingredient becomes a bought act; one no ingredient
+  surely is stays ticked in the note and is counted as left. An
+  unticked line Eric wrote (not in `wrote`) becomes his own item, its
+  words as written, its section the heading it is under (none under a
+  catch-all heading). An unticked line the plan wrote is left to the
+  computation. The dry run gives counts only. A second run finds the
+  mark and does nothing.
+- *The tools.* `get_shopping_list` and `update_shopping_list` read and
+  act on the computed list once moved and refuse before, naming the
+  note tools; `plan_meal` writes no list line once moved and returns
+  `grocery.computed` with the rows that came on, went off or changed.
+  Rows under To sort are offered to be sorted with `update_ingredient`.
+- *Held acts, from the review of #398.* Each held act carries an id;
+  the held acts are read again from storage before every change, and
+  a drain takes each act from storage before it applies it, so two
+  tabs apply each once. A drain plans each act over what the acts
+  before it wrote (`stockAfter`), not over a read that has not heard
+  them. A refused act can be let go with Discard beside Try again,
+  after a confirm saying what is let go. The moved pantry note's back
+  hides its tags, what it takes and Send, which the rules would refuse.
+- *From the review of #399 (2026-12-06).*
+  - *Staples.* The move marks the ingredient a ★ line surely is
+    `weekly`, ticked or not, and makes one, named from the item
+    without the star, when no ingredient has a name like it; the star
+    never reaches an item's words. A ★ line Kitchen cannot tell for
+    sure (a "probably", a name two claim) is his own item this week,
+    marked `staple`, and the list says it is not every week yet; the
+    dry run counts both (`staples`, `staplesUnsure`). Eric sets and
+    clears `weekly` on Ingredients ("On every week's list") and on
+    Shopping ("Every week", on a row, or on his own item, which then
+    becomes an ingredient of its words and leaves the list), and an
+    assistant with `update_ingredient`'s `weekly`.
+  - *A tick that falls short.* A bought act records `got`, how much
+    the row's words covered when ticked (packs times their size, a
+    count, or the measure; a plain number and a parser unit, never a
+    name). The row opens again, saying "Bought, and more is wanted
+    now", when the week then wants more in that unit or no longer
+    wants it in one unit. A tick from before `got` is never reopened
+    by amount. A ticked note line for an ingredient bought `from`
+    another moves as an act on that one, as its row is keyed.
+  - *The week moved to.* The move files its acts and his items on the
+    week Shopping shows (`listWeek`), not the note's own `periodStart`.
+  - *Never short.* A further amount after the first comma ("1 onion,
+    plus 1 onion for garnish") is added when it is plainly the same
+    item in the same unit; any other further amount ("plus 1 yolk",
+    "plus 2 tbsp" after cups) leaves the row's amounts as written,
+    never a smaller sum. A further amount counts when "plus", "and" or
+    "+" comes before its number, or a unit or the line's own item
+    after it ("cut into 8 wedges" does not). `sold` with a word and no
+    size says the count as is with the word ("3 cans tomatoes"); a
+    count says its name's last word singular for one and plural for
+    more by a few plain rules and irregulars, leaving a word it is
+    unsure of as stored.
+  - *Dishes that could not be read.* A planned dish whose recipe is
+    not found, will not open or is in Trash adds its slot ("Tue
+    lunch", never a name) to what Shopping and `get_shopping_list`
+    (`unreadDishes`) say, so Eric knows the list is short.
+  - *fromWeb.* `get_shopping_list` and `plan_meal`'s list change carry
+    `fromWeb`, `webLabel` of each imported recipe whose words a row
+    holds (To sort rows and `lines`).
+  - *Writes.* `update_shopping_list`'s Done shopping writes the list's
+    acts and what goes on hand in one batch, all or none. The drain's
+    claim is a compare and remove: a tab that read an act but lost
+    the race to take it leaves it.
+  - *Focus.* After a tick focus goes to the next row's box, the next
+    section's heading when it was its section's last, else the add
+    field; Don't need is one button whose label changes; Done shopping
+    moves focus to Undo; the status line is there from the start,
+    empty; the dishes' list is there, hidden, for `aria-controls`.
+  - *Known limits.* Only the first number after the comma is read;
+    "2 lemons, juiced, plus 1 for garnish" is read as written, and
+    words like "a few more" give no amount. The plurals are plain
+    rules, not a dictionary: an odd name may read "2 sheeps". An
+    amount needed after a tick is compared only in one unit, so a
+    change from cups to grams reopens a row even when what was bought
+    covers it.
+
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat
 and work out the week together, down to "and what are the ingredients
@@ -7810,11 +7959,13 @@ it, one backticked tool name per row.
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
 | `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
-| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389) |
+| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); once the list has moved, writes no list line and returns `grocery.computed` with the rows that came `on`, went `off` or `changed` (#392 stage 4a, 2026-12-06), with `fromWeb` when they hold an imported recipe's words (review of #399); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389), The computed list |
 | `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
 | `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); once the pantry has moved, from the ingredients' stock, with `moved`, each item's `stock` and `out` (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
 | `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); once the pantry has moved, writes the ingredients' stock instead (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
-| `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05); Kitchen only | Ingredients |
+| `get_shopping_list` | The week's computed grocery list (the week holding `date`, else the latest planned from this week on): rows by section in Eric's order, To sort last, each with its words, measure, state, dishes and key (`more` when bought and the week now wants more, `notWeekly` on an unsure staple), and `enough` (Check you have enough); `unreadDishes`, the slots whose recipe could not be read, and `fromWeb` when a row holds an imported recipe's words (review of #399, 2026-12-06); refused before the list has moved (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
+| `update_shopping_list` | Acts on the computed list as the Shopping screen does: `add` his own items (text, optional section), `tick`, `untick`, `skip`, `need`, `want`, and `done` (Done shopping: bought rows go on hand and leave the list with his done items); rows by key, words or an ingredient's name; never changes a recipe, the plan or a note; refused before the move (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
+| `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05), `weekly`, on every week's grocery list (the old list's ★ staple; review of #399, 2026-12-06); Kitchen only | Ingredients, The computed list |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |
 | `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |
 | `list_concepts` | Concepts with type, other names and link counts | Organize tools (#34) |
@@ -7830,8 +7981,8 @@ it, one backticked tool name per row.
 | `suggest_changes` | Stores link, merge and refile suggestions for Eric to accept | Nightly suggestions (#35) |
 | `list_templates` | Templates with their Instructions for Claude (field, or old section) and skeleton; `takes` when one sets a mode | Using templates (#38), #111, Document modes (#231) |
 | `use_template` | Opens a template's note to work in; a living note it makes takes new material as the template does | Using templates (#38), Document modes (#231) |
-| `add_lines` | Adds lines under a heading, without rewriting the body; on a Log, under today's date heading (`timeZone`) | Safe co-editing (#37), Document modes (#231) |
-| `check_item` | Ticks a checklist item, by its text | Safe co-editing (#37) |
+| `add_lines` | Adds lines under a heading, without rewriting the body; on a Log, under today's date heading (`timeZone`); refused on the old grocery list note once the list is computed (review of #399, 2026-12-06) | Safe co-editing (#37), Document modes (#231), The computed list |
+| `check_item` | Ticks a checklist item, by its text; refused on the old grocery list note once the list is computed, as `uncheck_item` and a new body through `update_note` are (review of #399, 2026-12-06) | Safe co-editing (#37), The computed list |
 | `uncheck_item` | Unticks a checklist item, by its text | Safe co-editing (#37) |
 | `capture` | Files chat words under a project, verbatim ("garden this"): an idea or question as its own note, named as the project links it and kept so (`user`, 2026-12-05), a decision as a dated line | Garden this (#42, #119) |
 | `add_attachment` | Saves a link or PDF to the reading queue | Attachment text, server half (#45) |

@@ -30,6 +30,11 @@ const answer: MigrateResult = {
       notItems: { headings: 0, checkboxes: 0, other: 0 },
     },
   },
+  list: {
+    state: 'waiting',
+    note: false,
+    counts: { lines: 0, bought: 0, own: 0, planned: 0, left: 0, staples: 0, staplesUnsure: 0 },
+  },
 };
 
 describe('migrateKitchenFor', () => {

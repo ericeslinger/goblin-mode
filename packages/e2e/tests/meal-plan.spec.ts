@@ -667,15 +667,6 @@ test('a note is archived from its back, and restored', async ({ page }) => {
   await expect(page.getByRole('main')).not.toContainText('Glaze notes');
 });
 
-// Kitchen writes nothing over its plan, the pantry or the "Fish of the
-// week" recipe while one is in Trash (2026-12-02, #364). The app offers
-// no Delete for the plan or the pantry (#217), so another writer puts
-// them in Trash here, as an older version of the app could have; Kitchen
-// then stays on its opening line, as before the notes are here (the
-// notice with Restore was cut, Eric, 2026-12-02). The fish recipe is
-// deleted in the app, from its back.
-
-/** Puts note `id` in Trash from outside the app, as the server sees any writer. */
 /**
  * The plan's own status line. The plan also holds the line that says
  * what became of a held Done shopping or made dinner (2026-12-06,
@@ -685,6 +676,15 @@ function said(plan: Locator): Locator {
   return plan.locator('[role="status"]:not(app-on-hand-held [role="status"])');
 }
 
+// Kitchen writes nothing over its plan, the pantry or the "Fish of the
+// week" recipe while one is in Trash (2026-12-02, #364). The app offers
+// no Delete for the plan or the pantry (#217), so another writer puts
+// them in Trash here, as an older version of the app could have; Kitchen
+// then stays on its opening line, as before the notes are here (the
+// notice with Restore was cut, Eric, 2026-12-02). The fish recipe is
+// deleted in the app, from its back.
+
+/** Puts note `id` in Trash from outside the app, as the server sees any writer. */
 async function trashFromOutside(id: string): Promise<void> {
   const base = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents`;
   const res = await fetch(

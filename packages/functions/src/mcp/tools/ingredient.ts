@@ -97,6 +97,7 @@ export function ingredientView(ing: IngredientRow, ings: Ingredients) {
       : {}),
     ...(ing.never ? { never: true } : {}),
     ...(ing.stock === 'always' ? { always: true } : {}),
+    ...(ing.weekly ? { weekly: true } : {}),
   };
 }
 
@@ -217,13 +218,15 @@ export interface IngredientArgs {
   boughtAs?: { ingredient: string; per?: number; unit?: string } | null;
   never?: boolean;
   always?: boolean;
+  /** On every week's list (review of #399, 2026-12-06). */
+  weekly?: boolean;
 }
 
 /**
  * Sets an ingredient's buying facts (update_ingredient): its other
  * names (added to those it has), section, how it is sold, what it is
  * bought as (another ingredient, by name), never bought, always on
- * hand. Makes it, named `name`, when no ingredient has the name. One
+ * hand, on every week's list. Makes it, named `name`, when no ingredient has the name. One
  * merge of the fields given, through `ctx.records`.
  */
 export async function updateIngredient(ctx: ToolsContext, args: IngredientArgs) {
@@ -263,6 +266,7 @@ export async function updateIngredient(ctx: ToolsContext, args: IngredientArgs) 
     ...(args.sold !== undefined ? { sold: args.sold } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(args.never !== undefined ? { never: args.never } : {}),
+    ...(args.weekly !== undefined ? { weekly: args.weekly } : {}),
     // Stage 2b sets only `always`: taking it off leaves another stock as it is.
     ...(args.always !== undefined && (args.always || had?.stock === 'always')
       ? { always: args.always }

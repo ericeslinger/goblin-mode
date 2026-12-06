@@ -621,3 +621,35 @@ export function checkEnough(
   }
   return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * `list` as it will be once `writes` land (2026-12-06, review of #398):
+ * made ones added, stock, amount and section changed, so a second act
+ * held on a device is planned over what the first wrote, not over a
+ * read that has not heard it yet.
+ */
+export function stockAfter<T extends StockIngredient>(
+  list: readonly T[],
+  writes: readonly StockWrite[],
+): T[] {
+  let next = [...list];
+  for (const w of writes) {
+    if (w.create && !next.some((i) => i.id === w.id)) {
+      next.push({
+        id: w.id,
+        names: [...w.create.names],
+        ...(w.create.section ? { section: w.create.section } : {}),
+      } as unknown as T);
+    }
+    next = next.map((i) => {
+      if (i.id !== w.id) return i;
+      const out: T = { ...i };
+      if (w.stock) out.stock = w.stock;
+      if (w.amount === null) delete out.amount;
+      else if (w.amount !== undefined) out.amount = w.amount;
+      if (w.section && !i.section) out.section = w.section;
+      return out;
+    });
+  }
+  return next;
+}

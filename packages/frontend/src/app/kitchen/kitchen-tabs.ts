@@ -1,9 +1,10 @@
-import { Component, booleanAttribute, computed, inject, input } from '@angular/core';
+import { Component, Injector, booleanAttribute, computed, inject, input } from '@angular/core';
 import { checklist } from '@mossgoblin/schema';
 import { PageHeader } from '../home/page-header';
 import { type ModuleTab, ModuleTabs } from '../home/module-tabs';
 import { type NoteRecord, NotesService } from '../notes/notes.service';
 import { GroceryService } from './grocery.service';
+import { ShoppingService } from './shopping.service';
 
 export type KitchenTab = 'meals' | 'shopping' | 'recipes' | 'pantry';
 
@@ -61,9 +62,18 @@ export class KitchenTabs {
 
   private readonly grocery = inject(GroceryService);
   private readonly notes = inject(NotesService);
+  private readonly injector = inject(Injector);
 
-  /** What the grocery list has open, or nothing while there is no list. */
+  /**
+   * What the grocery list has open, or nothing while there is no list;
+   * the computed list's rows still to buy once it has moved (#392 stage
+   * 4a), its service made only then.
+   */
   private readonly toBuy = computed(() => {
+    if (this.grocery.listWhere() === 'computed') {
+      const shopping = this.injector.get(ShoppingService);
+      return shopping.list() ? shopping.toBuy() : undefined;
+    }
     const id = this.grocery.listId();
     const list = id ? this.notes.find(id) : undefined;
     if (!list) return undefined;

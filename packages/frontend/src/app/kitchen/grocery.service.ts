@@ -32,6 +32,8 @@ import {
   FROM_RECIPES,
   insertUnder,
   usedStock,
+  stockAfter,
+  type StockIngredient,
 } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
@@ -43,13 +45,63 @@ import { IngredientsService } from './ingredients.service';
 /**
  * An act of Eric's on what is on hand: Done shopping's ticked items, or
  * a dinner ticked made. Held on this device while it cannot yet tell
- * where on hand is (2026-12-06, review of #398).
+ * where on hand is (2026-12-06, review of #398). Since #392 stage 4a
+ * (2026-12-06) also a slot of the plan changed while this device cannot
+ * yet tell whether the list is a note the plan writes lines into or
+ * computed (`replan`), so the plan's lines are never written onto a
+ * list nothing reads, nor left off one that is read.
  */
 export type OnHandAct =
-  { kind: 'bought'; items: { text: string; section: string }[] } | { kind: 'made'; slot: Slot };
+  | { kind: 'bought'; items: { text: string; section: string }[] }
+  | { kind: 'made'; slot: Slot }
+  | {
+      kind: 'replan';
+      start: string;
+      before?: Slot;
+      after?: Slot;
+      label: string;
+      others: Slot[];
+    };
+
+/**
+ * A held act as kept (2026-12-06, #392 stage 4a, from the review of
+ * #398): with an id, so two tabs each reading the device's held acts
+ * apply each once, the first to take it from storage.
+ */
+export type HeldAct = OnHandAct & { id: string };
 
 /** What became of an act on hand: done, naming what changed, or held, with why. */
 export type OnHandOutcome = { done: string[] } | { held: string };
+
+/** What replanning did: lines on and off a list note, held, or nothing (the list is computed). */
+export type ReplanOutcome =
+  { added: number; removed: number } | { held: string } | { computed: true } | undefined;
+
+/** An id for a held act. */
+const actId = () => `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
+/** A stable id for an act kept before acts had one, so every tab names it alike. */
+function legacyId(a: OnHandAct, i: number): string {
+  const text = JSON.stringify(a);
+  let h = 0x811c9dc5;
+  for (let j = 0; j < text.length; j++) h = Math.imul(h ^ text.charCodeAt(j), 0x01000193) >>> 0;
+  return `l${i}-${h.toString(36)}`;
+}
+
+/** Which order a held act keeps: on hand's, or the list's. */
+const classOf = (a: OnHandAct): 'onHand' | 'list' => (a.kind === 'replan' ? 'list' : 'onHand');
+
+/** What a held act is, said for the confirm before it is let go. */
+export function heldActWords(a: OnHandAct): string {
+  if (a.kind === 'bought') {
+    const n = a.items.length;
+    return `Done shopping's ${n === 1 ? 'item' : `${n} items`} will not go on hand.`;
+  }
+  if (a.kind === 'made') {
+    return `What ${a.slot.day} ${a.slot.meal} used will not be marked out.`;
+  }
+  return `The grocery list will not follow the change to ${a.label}.`;
+}
 
 /** Where held acts on hand are kept on this device, by uid: they outlive a reload. */
 export const ON_HAND_HELD_KEY = 'goblin.onHandHeld';
@@ -57,6 +109,7 @@ export const ON_HAND_HELD_KEY = 'goblin.onHandHeld';
 const NO_UID = '?';
 
 const WAITING = 'Held: On hand changes once this device has opened your data.';
+const LIST_WAITING = 'Held: the grocery list follows once this device has opened your data.';
 
 /**
  * The grocery list the meal plan feeds (#130): the note Kitchen's
@@ -82,21 +135,25 @@ export class GroceryService {
   private readonly ingredients = inject(IngredientsService);
   private readonly local = inject(LocalStore);
 
-  /** Every held act on hand, by uid, as kept on this device. */
-  private readonly kept = signal<Record<string, OnHandAct[]>>(
-    this.local.get<Record<string, OnHandAct[]>>(ON_HAND_HELD_KEY) ?? {},
-  );
+  /** Storage would not keep the held acts (none, or full): they live in `kept` alone. */
+  private memoryOnly = false;
+  /** Every held act on hand, by uid, as kept on this device; read again before every change. */
+  private readonly kept = signal<Record<string, HeldAct[]>>(this.stored());
   /** Why the last held act was refused; held acts wait for Try again while set. */
   readonly onHandRefused = signal<string | undefined>(undefined);
   /** What the held acts did once applied, said once. */
   readonly onHandDone = signal('');
 
-  /** This gardener's held acts on hand, oldest first. */
-  readonly onHandHeld = computed(() => {
+  /** This gardener's held acts, oldest first. */
+  private readonly allHeld = computed(() => {
     const uid = this.ingredients.uid();
     const kept = this.kept();
     return [...(kept[NO_UID] ?? []), ...(uid ? (kept[uid] ?? []) : [])];
   });
+  /** This gardener's held acts on hand, oldest first. */
+  readonly onHandHeld = computed(() => this.allHeld().filter((a) => classOf(a) === 'onHand'));
+  /** Plan changes held for the list while this device cannot tell where it is. */
+  readonly listHeld = computed(() => this.allHeld().filter((a) => classOf(a) === 'list'));
 
   /**
    * Where on hand is (2026-12-06, review of #398): `off` with Kitchen off
@@ -111,6 +168,20 @@ export class GroceryService {
     if (moved === undefined || !this.ingredients.uid() || !this.notes.ready) return 'unknown';
     if (!moved) return 'note';
     return this.ingredients.heard() && this.ingredients.idOf() ? 'stock' : 'unknown';
+  });
+
+  /**
+   * Where the grocery list is (#392 stage 4a, 2026-12-06): `off` with
+   * Kitchen off, `unknown` until the list's mark has answered and the
+   * notes are here, then `note` (the plan writes lines into the list
+   * note, as before) or `computed` (the Shopping screen computes it and
+   * nothing writes a list note's lines). From the persistent cache.
+   */
+  readonly listWhere = computed<'off' | 'unknown' | 'note' | 'computed'>(() => {
+    if (!this.modules.kitchen()) return 'off';
+    const moved = this.ingredients.listMoved();
+    if (moved === undefined || !this.ingredients.uid() || !this.notes.ready) return 'unknown';
+    return moved ? 'computed' : 'note';
   });
 
   /** What to say of held acts on hand, or '' with none. */
@@ -128,9 +199,11 @@ export class GroceryService {
     // Held acts are applied, in order, once on hand is known, without
     // a press, unless one was refused (then Try again).
     effect(() => {
-      const where = this.onHandWhere();
-      const held = this.onHandHeld().length;
-      if (where === 'off' || where === 'unknown' || !held || this.onHandRefused()) return;
+      // Either place becoming known may free the first held act.
+      this.onHandWhere();
+      this.listWhere();
+      this.onHandRefused();
+      if (!this.allHeld().length) return;
       untracked(() => this.drain());
     });
   }
@@ -227,6 +300,8 @@ export class GroceryService {
    */
   checkEnough(note: NoteRecord, body = note.body): CheckEnoughRow[] {
     if (this.ingredients.pantryMoved() !== true) return [];
+    // Computed (#392 stage 4a): the Shopping screen says it, not the old note.
+    if (this.ingredients.listMoved() !== false) return [];
     const start = note.periodStart ?? this.thisWeek();
     const plan = this.notes
       .notes()
@@ -298,6 +373,37 @@ export class GroceryService {
     after: Slot | undefined,
     label: string,
     /** The plan's other slots, for items another dinner still needs. */
+    others: readonly Slot[] = [],
+  ): ReplanOutcome {
+    const where = this.listWhere();
+    if (where === 'off') return undefined;
+    // Computed (#392 stage 4a): the list follows the plan by itself, and
+    // nothing writes a list note's lines.
+    if (where === 'computed') return { computed: true };
+    const act: HeldAct = {
+      kind: 'replan',
+      id: actId(),
+      start,
+      ...(before ? { before } : {}),
+      ...(after ? { after } : {}),
+      label,
+      others: [...others],
+    };
+    // Not known yet, or behind a held change: held, applied in order.
+    this.drain();
+    if (where === 'unknown' || this.listHeld().length) {
+      this.hold(act);
+      return { held: LIST_WAITING };
+    }
+    return this.replanNow(start, before, after, label, others);
+  }
+
+  /** `replan` on the list note, as before #392 stage 4a. */
+  private replanNow(
+    start: string,
+    before: Slot | undefined,
+    after: Slot | undefined,
+    label: string,
     others: readonly Slot[] = [],
   ): { added: number; removed: number } | undefined {
     const current = this.notes.find(this.listId() ?? '');
@@ -392,6 +498,16 @@ export class GroceryService {
   }
 
   /**
+   * Done shopping on the computed list (#392 stage 4a, 2026-12-06): the
+   * rows bought, by name and section, go on hand as the note's ticked
+   * items do, held the same way.
+   */
+  boughtItems(items: readonly { text: string; section: string }[]): OnHandOutcome {
+    if (!items.length) return { done: [] };
+    return this.act({ kind: 'bought', items: [...items] });
+  }
+
+  /**
    * A dinner ticked made (#131): what its recipes used comes off, every
    * dish's (#389), except `always`. Held as Done shopping is.
    */
@@ -406,43 +522,89 @@ export class GroceryService {
     this.drain();
   }
 
+  /**
+   * Lets the first held act go, the one refused (2026-12-06, #392 stage
+   * 4a, from the review of #398): Eric's act, after a confirm saying
+   * what is let go (`heldActWords`). The acts behind it then apply.
+   */
+  discardOnHand(): void {
+    const first = this.onHandHeld()[0];
+    if (!first) return;
+    this.mutateHeld((acts) => acts.filter((a) => a.id !== first.id));
+    this.onHandRefused.set(undefined);
+    this.onHandDone.set('');
+    this.drain();
+  }
+
   /** An act on hand: applied now if on hand is known and nothing is held before it, else held. */
   private act(a: OnHandAct): OnHandOutcome {
-    const where = this.onHandWhere();
-    if (where === 'off') return { done: [] };
+    if (this.onHandWhere() === 'off') return { done: [] };
+    const held = { ...a, id: actId() } as HeldAct;
     this.onHandDone.set('');
-    if (where !== 'unknown' && !this.onHandRefused()) this.drain();
-    if (where === 'unknown' || this.onHandHeld().length || this.onHandRefused()) {
-      this.hold(a);
+    this.drain();
+    const where = this.readiness(held);
+    if (!where || this.onHandHeld().length || this.onHandRefused()) {
+      this.hold(held);
       return { held: this.onHandRefused() ? this.onHandStatus() : WAITING };
     }
-    const r = this.apply(a, where);
+    const r = this.apply(held, where, this.ingredients.all());
     if ('refused' in r) {
-      this.hold(a);
+      this.hold(held);
       this.onHandRefused.set(r.refused);
       return { held: this.onHandStatus() };
     }
-    return r;
+    return { done: r.done };
   }
 
-  /** Applies held acts in order; stops, keeping the rest, at the first refused. */
+  /**
+   * Where `a` applies: on hand's place, or the list's; undefined while
+   * unknown, or with Kitchen off (held acts wait for it on again).
+   */
+  private readiness(a: OnHandAct): 'note' | 'stock' | 'computed' | undefined {
+    const where = a.kind === 'replan' ? this.listWhere() : this.onHandWhere();
+    return where === 'unknown' || where === 'off' ? undefined : where;
+  }
+
+  /**
+   * Applies held acts in order, on hand's and the list's each in their
+   * own; each order stops, keeping the rest, at its first refused or not
+   * yet known. Each act is read again from storage and
+   * taken from it before it is applied, so another tab draining at once
+   * applies each act once; and each is planned over what the acts before
+   * it wrote, not over a read that has not heard them yet.
+   */
   private drain(): void {
-    const where = this.onHandWhere();
-    if (where === 'off' || where === 'unknown') return;
-    const acts = this.onHandHeld();
-    if (!acts.length) return;
+    let working: readonly StockIngredient[] = this.ingredients.all();
     let n = 0;
     const names: string[] = [];
-    for (const a of acts) {
-      const r = this.apply(a, where);
-      if ('refused' in r) {
-        this.onHandRefused.set(r.refused);
-        break;
+    // On hand's acts and the list's keep their own order; one waiting
+    // never holds up the other's.
+    const blocked = new Set<'onHand' | 'list'>();
+    if (this.onHandRefused()) blocked.add('onHand');
+    for (;;) {
+      const a = this.readHeld().find((x) => !blocked.has(classOf(x)));
+      if (!a) break;
+      const where = this.readiness(a);
+      if (!where) {
+        blocked.add(classOf(a));
+        continue;
       }
-      names.push(...r.done);
-      n++;
+      // Compare and remove (review of #399): another tab that took it
+      // first applies it; this one leaves it.
+      if (!this.claim(a.id)) continue;
+      const r = this.apply(a, where, working);
+      if ('refused' in r) {
+        this.mutateHeld((acts) => [a, ...acts.filter((x) => x.id !== a.id)]);
+        this.onHandRefused.set(r.refused);
+        blocked.add(classOf(a));
+        continue;
+      }
+      working = r.after ?? working;
+      if (a.kind !== 'replan') {
+        names.push(...r.done);
+        n++;
+      }
     }
-    this.keep(acts.slice(n));
     if (n) {
       this.onHandDone.set(
         `On hand is up to date: ${n === 1 ? '1 held change' : `${n} held changes`} done` +
@@ -451,16 +613,27 @@ export class GroceryService {
     }
   }
 
-  /** One act, where on hand is known: what changed, or why it could not. */
-  private apply(a: OnHandAct, where: 'note' | 'stock'): { done: string[] } | { refused: string } {
+  /**
+   * One act, where its place is known, planned over `list`: what changed
+   * and the ingredients after it, or why it could not.
+   */
+  private apply(
+    a: OnHandAct,
+    where: 'note' | 'stock' | 'computed',
+    list: readonly StockIngredient[],
+  ): { done: string[]; after?: StockIngredient[] } | { refused: string } {
+    if (a.kind === 'replan') {
+      if (where === 'note') this.replanNow(a.start, a.before, a.after, a.label, a.others);
+      return { done: [] };
+    }
     if (a.kind === 'bought') {
       if (where === 'stock') {
         // Moved (#392 stage 3): each bought item's ingredient goes to
         // have, made if none has it; an item it cannot tell from another
         // is left.
-        const plan = boughtStock(a.items, this.ingredients.all(), this.ingredients.idOf()!);
+        const plan = boughtStock(a.items, list, this.ingredients.idOf()!);
         const refused = this.ingredients.applyStock(plan.writes);
-        return refused ? { refused } : { done: plan.added };
+        return refused ? { refused } : { done: plan.added, after: stockAfter(list, plan.writes) };
       }
       const key = this.itemKey();
       // In Trash, the pantry is left alone (#364).
@@ -469,7 +642,7 @@ export class GroceryService {
     const slot = a.slot;
     // Moved (#392 stage 3): each `have` ingredient its recipes surely use
     // (pinned, tied, or by a name) goes out; `always` stays.
-    if (where === 'stock') return this.usedUp(slot);
+    if (where === 'stock') return this.usedUp(slot, list);
     const dishes = this.dishes(slot, slot.day);
     if (!dishes.length) return { done: [] };
     const key = this.itemKey();
@@ -483,24 +656,72 @@ export class GroceryService {
     };
   }
 
-  private hold(a: OnHandAct): void {
-    this.keep([...this.onHandHeld(), a]);
+  /** Takes act `id` out of storage as it is now: whether it was still there to take. */
+  private claim(id: string): boolean {
+    let had = false;
+    this.mutateHeld((acts) => {
+      had = acts.some((x) => x.id === id);
+      return had ? acts.filter((x) => x.id !== id) : acts;
+    });
+    return had;
   }
 
-  /** Keeps `acts` as this gardener's held acts, on the device too. */
-  private keep(acts: OnHandAct[]): void {
+  private hold(a: HeldAct): void {
+    this.mutateHeld((acts) => [...acts, a]);
+  }
+
+  /** What storage holds now, every gardener's, each act with an id. */
+  private stored(): Record<string, HeldAct[]> {
+    const raw = this.local.get<Record<string, OnHandAct[]>>(ON_HAND_HELD_KEY);
+    if (this.memoryOnly && raw === undefined) return untracked(() => this.kept());
+    if (!raw || typeof raw !== 'object') return {};
+    return Object.fromEntries(
+      Object.entries(raw).map(([uid, acts]) => [
+        uid,
+        (Array.isArray(acts) ? acts : []).map((a, i) =>
+          typeof (a as Partial<HeldAct>).id === 'string'
+            ? (a as HeldAct)
+            : ({ ...a, id: legacyId(a, i) } as HeldAct),
+        ),
+      ]),
+    );
+  }
+
+  /** This gardener's held acts as storage holds them now. */
+  private readHeld(): HeldAct[] {
+    const all = this.stored();
+    // Set only when storage says otherwise: a new object each time would
+    // wake the effect that drains, again and again.
+    if (JSON.stringify(all) !== JSON.stringify(untracked(() => this.kept()))) this.kept.set(all);
+    const uid = this.ingredients.uid();
+    return [...(all[NO_UID] ?? []), ...(uid ? (all[uid] ?? []) : [])];
+  }
+
+  /**
+   * Changes this gardener's held acts as `change` says, on what storage
+   * holds now (another tab's too), and keeps them, on the device too.
+   */
+  private mutateHeld(change: (acts: HeldAct[]) => HeldAct[]): void {
+    const acts = change(this.readHeld());
     const uid = this.ingredients.uid() ?? NO_UID;
-    const next = { ...this.kept() };
+    const next = { ...this.stored() };
     delete next[NO_UID];
     if (acts.length) next[uid] = acts;
     else delete next[uid];
     this.kept.set(next);
-    if (Object.keys(next).length) this.local.set(ON_HAND_HELD_KEY, next);
-    else this.local.remove(ON_HAND_HELD_KEY);
+    if (Object.keys(next).length) {
+      this.local.set(ON_HAND_HELD_KEY, next);
+      this.memoryOnly = this.local.get(ON_HAND_HELD_KEY) === undefined;
+    } else {
+      this.local.remove(ON_HAND_HELD_KEY);
+    }
   }
 
   /** A made slot's recipes, with their pins, marking out what they surely used. */
-  private usedUp(slot: Slot): { done: string[] } | { refused: string } {
+  private usedUp(
+    slot: Slot,
+    all: readonly StockIngredient[],
+  ): { done: string[]; after?: StockIngredient[] } | { refused: string } {
     const pinKey = this.ingredients.pinKey();
     const recipes = slot.dishes.flatMap((dish) => {
       const id = this.notes.names().get(normalizeName(dish.recipe));
@@ -514,16 +735,14 @@ export class GroceryService {
         },
       ];
     });
-    const all = this.ingredients.all();
     const used = usedStock(recipes, all);
-    const refused = this.ingredients.applyStock(
-      used.ids.map((id) => ({
-        id,
-        stock: 'out' as const,
-        ...(all.find((i) => i.id === id)?.amount !== undefined ? { amount: null } : {}),
-      })),
-    );
-    return refused ? { refused } : { done: used.names };
+    const writes = used.ids.map((id) => ({
+      id,
+      stock: 'out' as const,
+      ...(all.find((i) => i.id === id)?.amount !== undefined ? { amount: null } : {}),
+    }));
+    const refused = this.ingredients.applyStock(writes);
+    return refused ? { refused } : { done: used.names, after: stockAfter(all, writes) };
   }
 
   /** Edits the pantry, made first if missing; returns what changed. */

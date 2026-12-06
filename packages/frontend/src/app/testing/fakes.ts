@@ -418,6 +418,9 @@ export class FakeIngredients {
   readonly movedAt = signal<number | undefined>(undefined);
   /** Whether the pantry has moved to stock (#392 stage 3): not, unless a spec says so. */
   readonly pantryMoved = signal<boolean | undefined>(false);
+  /** Whether the list is computed (#392 stage 4a): not, unless a spec says so. */
+  readonly listMovedAt = signal<number | undefined>(undefined);
+  readonly listMoved = signal<boolean | undefined>(false);
   readonly onHand = computed(() => stockOnHand(this.all(), this.index()));
   readonly never = computed(() => neverBought(this.all(), this.index()));
   readonly idOf = signal<((name: string) => string) | undefined>(

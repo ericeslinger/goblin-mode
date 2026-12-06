@@ -20,10 +20,16 @@
 // it reads `archived` as well, to count one live after the move (made
 // by a device offline since before it), which wants a look.
 //
+// Since #392 stage 4a (2026-12-06) it counts the lists too: a user's
+// grocery list is computed when its move's mark
+// (users/{uid}/kitchenMoves/list) is there, of which it reads only that
+// it exists.
+//
 // Exit 0 when every recipe is done (its meta at the current version and
 // marked by the migration), every ingredient is at its current version
-// and every pantry is moved with no pantry note live after it; 1 when a
-// recipe or a pantry is not, or a version is not understood; 2 when
+// and every pantry and list is moved with no pantry note live after it;
+// 1 when a recipe, a pantry or a list is not, or a version is not
+// understood; 2 when
 // nothing was read, or on an error. The project comes from
 // --project and nothing else (CLAUDE.md, No deployment in the code).
 // README, Checks, says how to run it.
@@ -45,8 +51,8 @@ Counts Kitchen's recipes, ingredients, pantries, plans and lists, read only.
   --help          this
 
 Exit status: 0 every recipe done, every ingredient current and every
-pantry moved; 1 a recipe or a pantry not, or a version not understood;
-2 nothing was read, or an error.`;
+pantry and list moved; 1 a recipe, a pantry or a list not, or a version
+not understood; 2 nothing was read, or an error.`;
 
 /** The Firestore emulator's port in firebase.json, when FIRESTORE_EMULATOR_HOST is not set. */
 const EMULATOR_HOST = '127.0.0.1:8080';
@@ -120,6 +126,8 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
     pantriesMoved: 0,
     pantriesNotMoved: 0,
     pantryLiveAfter: 0,
+    listsMoved: 0,
+    listsNotMoved: 0,
     plans: 0,
     lists: 0,
     wrote: 0,
@@ -151,6 +159,12 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
       report.read++;
       report.pantriesMoved++;
     } else report.pantriesNotMoved++;
+    // The list's move (#392 stage 4a): only that its mark exists.
+    const listMark = await db.doc(`users/${u}/kitchenMoves/list`).get();
+    if (listMark.exists) {
+      report.read++;
+      report.listsMoved++;
+    } else report.listsNotMoved++;
     for await (const d of pages(db, notesPath, byId, size)) {
       report.read++;
       const data = d.data() ?? {};
@@ -218,7 +232,8 @@ export function exitStatus(report) {
     metaOdd(report) > 0 ||
     report.settingsOdd ||
     report.pantriesNotMoved > 0 ||
-    report.pantryLiveAfter > 0
+    report.pantryLiveAfter > 0 ||
+    report.listsNotMoved > 0
     ? 1
     : 0;
 }
@@ -264,6 +279,7 @@ export function format(report, { where, at, ids = false }) {
     `  pantries moved: ${report.pantriesMoved}, not moved: ${report.pantriesNotMoved}`,
     `meal plan notes: ${report.plans}`,
     `shopping list notes: ${report.lists}`,
+    `  lists moved: ${report.listsMoved}, not moved: ${report.listsNotMoved}`,
     `settings: ${n(report.wrote, 'wrote key')}, ${n(report.sections, 'sections key')}`,
   );
   if (report.settingsOdd) {
@@ -291,6 +307,12 @@ export function format(report, { where, at, ids = false }) {
         'Settings, Modules, Kitchen, Move Kitchen to its new data.',
     );
   } else lines.push('Every pantry is moved.');
+  if (report.listsNotMoved) {
+    lines.push(
+      `Not moved: ${n(report.listsNotMoved, 'grocery list')}. ` +
+        'Settings, Modules, Kitchen, Move Kitchen to its new data.',
+    );
+  } else lines.push('Every grocery list is moved.');
   if (report.pantryLiveAfter) {
     lines.push(
       `Live after the move: ${n(report.pantryLiveAfter, 'pantry note')} neither archived nor in Trash; ` +

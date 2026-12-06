@@ -123,6 +123,7 @@ function configure(setup: Setup = {}) {
         provide: GroceryService,
         useValue: {
           listId: signal(setup.listId),
+          listWhere: signal('note'),
           isList: (n: NoteRecord) => n.id === setup.listId,
         },
       },

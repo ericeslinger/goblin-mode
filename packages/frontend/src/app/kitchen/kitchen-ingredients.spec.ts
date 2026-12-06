@@ -75,7 +75,16 @@ describe('KitchenIngredients (#392 stage 2b)', () => {
       from: null,
       never: false,
       always: false,
+      weekly: false,
     });
+    // On every week's list (review of #399): set, and said on its row.
+    el.querySelector<HTMLInputElement>('input[name="weekly"]')!.checked = true;
+    el.querySelector<HTMLFormElement>('form.facts')!.requestSubmit();
+    await fixture.whenStable();
+    expect(ingredients.update).toHaveBeenLastCalledWith(
+      lemons,
+      expect.objectContaining({ weekly: true }),
+    );
   });
 
   it('adds a new ingredient and opens it', async () => {

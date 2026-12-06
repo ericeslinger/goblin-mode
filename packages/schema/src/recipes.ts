@@ -129,6 +129,20 @@ function toNumber(written: string): number | undefined {
   return total;
 }
 
+const RANGE = new RegExp(String.raw`^(?:${NUMBER})\s*(?:-|–|to)\s*(${NUMBER})$`);
+
+/**
+ * A written amount's larger end as a number (2026-12-06, #392 stage 4a:
+ * the shopping list buys for the larger end of a range): "2-3" 3, "1
+ * 1/2" 1.5, "4 to 6" 6; undefined when it does not read as a number.
+ */
+export function quantityHigh(quantity: string): number | undefined {
+  const q = quantity.trim();
+  if (!isRange(q)) return toNumber(q);
+  const high = RANGE.exec(q);
+  return high ? toNumber(high[1]) : undefined;
+}
+
 /** Reads one ingredient line (its bullet already off). */
 export function parseIngredient(text: string, line = 0, group?: string): Ingredient {
   let rest = text.trim();

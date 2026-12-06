@@ -5,7 +5,7 @@ import { addDish, planSlots, removeDish } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW, STORAGE } from '../platform/platform';
-import { GroceryService, ON_HAND_HELD_KEY } from './grocery.service';
+import { GroceryService, ON_HAND_HELD_KEY, heldActWords } from './grocery.service';
 
 const LIST = 'Shopping list\n\n## Produce\n\n- [ ] limes\n';
 const SHAKSHUKA = '## Ingredients\n\n- 2 onions\n- limes\n\n## Method\n\n1. Cook.\n';
@@ -603,5 +603,167 @@ describe('GroceryService, on hand as stock (#392 stage 3)', () => {
     expect(body).toContain('- [ ] limes');
     // On the list now, so no longer in the group.
     expect(grocery.checkEnough(week, body)).toEqual([]);
+  });
+});
+
+describe('GroceryService, held acts and the computed list (#392 stage 4a)', () => {
+  const template: NoteRecord = {
+    ...noteRecord('t1', 'Shopping list\n'),
+    kind: 'template',
+    title: 'Shopping list',
+    templateMode: 'living',
+  };
+  const list: NoteRecord = { ...noteRecord('g1', LIST), fromTemplate: 't1' };
+  const recipe: NoteRecord = { ...noteRecord('r1', SHAKSHUKA), kind: 'recipe', title: 'Shakshuka' };
+  const SHOPPED = 'Shopping list\n\n## Produce\n\n- [x] limes\n';
+
+  function shared(): Storage {
+    const m = new Map<string, string>();
+    return {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    } as Storage;
+  }
+
+  function at(notes: NoteRecord[], storage?: Storage) {
+    if (storage) TestBed.overrideProvider(STORAGE, { useValue: storage });
+    const s = setup(notes);
+    const ingredients = TestBed.inject(IngredientsService) as unknown as FakeIngredients;
+    return { ...s, ingredients };
+  }
+
+  it('holds a plan change while the list’s mark is unknown, then writes the note', () => {
+    const { grocery, notes, ingredients } = at([list, template, recipe]);
+    ingredients.listMoved.set(undefined);
+    expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toEqual({
+      held: 'Held: the grocery list follows once this device has opened your data.',
+    });
+    expect(notes.save).not.toHaveBeenCalled();
+    expect(grocery.listHeld()).toHaveLength(1);
+    // Not an act on hand: On hand's line says nothing of it.
+    expect(grocery.onHandStatus()).toBe('');
+    ingredients.listMoved.set(false);
+    TestBed.tick();
+    expect(grocery.listHeld()).toEqual([]);
+    expect(notes.save.mock.calls[0][1]).toContain('- [ ] 2 onions');
+  });
+
+  it('writes no list line once the list is computed, held or not', () => {
+    const { grocery, notes, ingredients } = at([list, template, recipe]);
+    ingredients.listMoved.set(undefined);
+    grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon');
+    ingredients.listMoved.set(true);
+    TestBed.tick();
+    expect(grocery.listHeld()).toEqual([]);
+    expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toEqual({ computed: true });
+    expect(notes.save).not.toHaveBeenCalled();
+    expect(grocery.checkEnough(list)).toEqual([]);
+  });
+
+  it('keeps a plan change apart from a refused act on hand', () => {
+    const { grocery, notes, ingredients } = at([list, template, recipe]);
+    ingredients.pantryMoved.set(true);
+    ingredients.applyStock.mockReturnValueOnce('Not saved: try again in a moment.');
+    expect(grocery.bought(SHOPPED)).toMatchObject({ held: expect.any(String) });
+    // The list is known: the plan's lines go on, not held behind On hand.
+    expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toMatchObject({
+      added: 1,
+    });
+    expect(notes.save).toHaveBeenCalled();
+  });
+
+  it('plans each held act over what the one before it wrote', () => {
+    const { grocery, ingredients } = at([list, template, recipe]);
+    ingredients.pantryMoved.set(undefined);
+    // The store has not heard the first act's writes when the second plans.
+    ingredients.applyStock.mockImplementation(() => undefined);
+    grocery.bought(SHOPPED);
+    grocery.made(slot('[[Shakshuka]]'));
+    ingredients.pantryMoved.set(true);
+    TestBed.tick();
+    const limes = ingredients.idOf()!('limes');
+    expect(ingredients.applyStock.mock.calls).toEqual([
+      [[{ id: limes, create: { names: ['limes'], section: 'Produce' }, stock: 'have' }]],
+      [[{ id: limes, stock: 'out' }]],
+    ]);
+  });
+
+  it('applies a held act once, though another tab took it first', () => {
+    const storage = shared();
+    const { grocery, ingredients } = at([list, template, recipe], storage);
+    ingredients.pantryMoved.set(undefined);
+    grocery.bought(SHOPPED);
+    expect(grocery.onHandHeld()).toHaveLength(1);
+    // Another tab drained it: storage no longer holds it.
+    storage.removeItem(ON_HAND_HELD_KEY);
+    ingredients.pantryMoved.set(true);
+    TestBed.tick();
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+    expect(grocery.onHandHeld()).toEqual([]);
+  });
+
+  // Review of #399 (2026-12-06): the claim is a compare and remove, so a
+  // tab that read the act but lost the race to take it leaves it.
+  it('does not apply an act another tab took between its read and its claim', () => {
+    const m = new Map<string, string>();
+    let race = false;
+    const storage = {
+      getItem: (k: string) => {
+        const v = m.get(k) ?? null;
+        // The other tab takes it just after this tab has read it.
+        if (race && k === ON_HAND_HELD_KEY && v !== null) {
+          race = false;
+          m.delete(k);
+        }
+        return v;
+      },
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    } as Storage;
+    const { grocery, ingredients } = at([list, template, recipe], storage);
+    ingredients.pantryMoved.set(undefined);
+    grocery.bought(SHOPPED);
+    expect(grocery.onHandHeld()).toHaveLength(1);
+    race = true;
+    ingredients.pantryMoved.set(true);
+    TestBed.tick();
+    expect(race).toBe(false);
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+  });
+
+  it('gives an act kept before acts had ids one every tab names alike', () => {
+    const storage = shared();
+    const old = { u1: [{ kind: 'bought', items: [{ text: 'limes', section: 'Produce' }] }] };
+    storage.setItem(ON_HAND_HELD_KEY, JSON.stringify(old));
+    const { grocery, ingredients } = at([list, template, recipe], storage);
+    ingredients.pantryMoved.set(undefined);
+    const first = grocery.onHandHeld()[0].id;
+    expect(first).toMatch(/^l0-/);
+    TestBed.resetTestingModule();
+    const again = at([list, template, recipe], storage);
+    again.ingredients.pantryMoved.set(undefined);
+    expect(again.grocery.onHandHeld()[0].id).toBe(first);
+  });
+
+  it('lets a refused act go on Discard, saying what goes, and applies the next', () => {
+    const { grocery, ingredients } = at([list, template, recipe]);
+    ingredients.pantryMoved.set(true);
+    ingredients.list.set([
+      { id: 'i-onions', names: ['onions'], stock: 'have', held: false } as IngredientRow,
+    ]);
+    ingredients.applyStock.mockReturnValueOnce('Not saved: try again in a moment.');
+    grocery.bought(SHOPPED);
+    grocery.made(slot('[[Shakshuka]]'));
+    expect(grocery.onHandHeld()).toHaveLength(2);
+    expect(heldActWords(grocery.onHandHeld()[0])).toBe("Done shopping's item will not go on hand.");
+    expect(heldActWords(grocery.onHandHeld()[1])).toBe(
+      'What Mon dinner used will not be marked out.',
+    );
+    grocery.discardOnHand();
+    expect(grocery.onHandHeld()).toEqual([]);
+    expect(grocery.onHandRefused()).toBeUndefined();
+    expect(ingredients.find('i-onions')?.stock).toBe('out');
+    expect(ingredients.find(ingredients.idOf()!('limes'))).toBeUndefined();
   });
 });

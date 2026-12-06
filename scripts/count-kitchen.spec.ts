@@ -74,6 +74,8 @@ function after(): Store {
   s.set('users/alice/notes/r2', recipe({ v: 1, items: { k: 'i-x' }, migrated: 'run1' }));
   // The pantry moved (#392 stage 3): its mark, and the note archived.
   s.set('users/alice/kitchenMoves/pantry', { v: 1, run: 'run1' });
+  // The list moved too (#392 stage 4a, 2026-12-06): its mark.
+  s.set('users/alice/kitchenMoves/list', { v: 1, run: 'run1' });
   s.set('users/alice/notes/pantry', { kind: 'pantry', body: BODY, archived: true });
   return s;
 }
@@ -97,6 +99,8 @@ describe('the Kitchen census', () => {
       pantry: 1,
       pantriesMoved: 0,
       pantriesNotMoved: 1,
+      listsMoved: 0,
+      listsNotMoved: 1,
       pantryLiveAfter: 0,
       plans: 1,
       lists: 2,
@@ -113,16 +117,26 @@ describe('the Kitchen census', () => {
     expect(out).toContain('  users/alice/notes/r1\n  users/alice/notes/r2');
     expect(out).toContain('  pantries moved: 0, not moved: 1');
     expect(out).toContain('Not moved: 1 pantry.');
+    expect(out).toContain('  lists moved: 0, not moved: 1');
+    expect(out).toContain('Not moved: 1 grocery list');
     for (const w of WORDS) expect(out).not.toContain(w);
   });
 
   it('exits 0 once every recipe is done, and names no id without --ids', async () => {
     const report = await run(after());
-    expect(report).toMatchObject({ done: 2, migrated: 2, pantriesMoved: 1, pantriesNotMoved: 0 });
+    expect(report).toMatchObject({
+      done: 2,
+      migrated: 2,
+      pantriesMoved: 1,
+      pantriesNotMoved: 0,
+      listsMoved: 1,
+      listsNotMoved: 0,
+    });
     expect(exitStatus(report)).toBe(0);
     const out = text(report);
     expect(out).toContain('Every recipe is done.');
     expect(out).toContain('Every pantry is moved.');
+    expect(out).toContain('Every grocery list is moved.');
     expect(out).not.toContain('users/alice/notes/');
   });
 
@@ -137,6 +151,16 @@ describe('the Kitchen census', () => {
     const out = text(report);
     expect(out).toContain('Live after the move: 1 pantry note neither archived nor in Trash');
     for (const w of WORDS) expect(out).not.toContain(w);
+  });
+
+  // #392 stage 4a (2026-12-06): a pantry moved but its list not yet.
+  it('exits 1 on a list not yet moved', async () => {
+    const s = after();
+    s.delete('users/alice/kitchenMoves/list');
+    const report = await run(s);
+    expect(report).toMatchObject({ pantriesMoved: 1, listsMoved: 0, listsNotMoved: 1 });
+    expect(exitStatus(report)).toBe(1);
+    expect(text(report)).toContain('Not moved: 1 grocery list');
   });
 
   it('exits 1 on a version it does not know, or an old ingredient', async () => {

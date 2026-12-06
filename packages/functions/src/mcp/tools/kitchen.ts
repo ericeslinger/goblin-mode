@@ -86,12 +86,18 @@ import {
   usedStock,
 } from '@mossgoblin/schema';
 import * as schema from '@mossgoblin/schema';
-import { type DocumentReference, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import {
+  type DocumentReference,
+  FieldValue,
+  Timestamp,
+  type Transaction,
+} from 'firebase-admin/firestore';
 import type { ImportedRecipe } from '../../kitchen/recipe-import';
 import { screenRecipe } from '../../kitchen/screen';
 import type { NoteSnap } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
+import { computeWeek, listMoved } from './shopping';
 import {
   type Ingredients,
   addAlso,
@@ -645,6 +651,10 @@ export async function planMeal(
     }
   }
   const { id, made } = planned;
+  // Computed (#392 stage 4a, 2026-12-06): no list note is written; what
+  // the change did to the week's computed list is said instead.
+  const computed = await listMoved(ctx);
+  const was = computed ? await listRows(ctx, start) : undefined;
   // Set in the edit below; typed so, as TypeScript cannot see it run.
   let before = undefined as Slot | undefined;
   let after = undefined as Slot | undefined;
@@ -687,9 +697,11 @@ export async function planMeal(
     },
     { made },
   );
-  const grocery = result.changed
-    ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
-    : { list: null, added: 0, removed: 0 };
+  const grocery = computed
+    ? listChange(was!, result.changed ? await listRows(ctx, start) : was!, start)
+    : result.changed
+      ? await replanGrocery(ctx, start, config, before, after, mealLabel(day, meal), others)
+      : { list: null, added: 0, removed: 0 };
   const names = await ctx.names();
   const held = (s: Slot | undefined) => (s?.dishes ?? []).map((d) => normalizeName(d.recipe));
   // `slot` replaced a recipe the slot held: said, with what it held.
@@ -711,11 +723,56 @@ export async function planMeal(
   };
 }
 
+/** The week's computed list's rows (not his own, not Check you have enough), by key: their words. */
+interface ListRows {
+  rows: Map<string, string>;
+  /** The fromWeb label of the rows that hold an imported recipe's words (review of #399). */
+  fromWeb?: string;
+}
+
+async function listRows(ctx: ToolsContext, start: string): Promise<ListRows> {
+  const week = await computeWeek(ctx, start);
+  const rows = week.list.rows.filter((r) => r.kind !== 'own');
+  return {
+    rows: new Map(rows.map((r) => [r.key, r.measure ? `${r.words} (${r.measure})` : r.words])),
+    ...week.fromWeb(rows),
+  };
+}
+
+/**
+ * What a plan change did to the computed list (#392 stage 4a): rows
+ * that came on, went off, or changed their amount, in the list's words.
+ */
+function listChange(before: ListRows, after: ListRows, start: string) {
+  const was = before.rows;
+  const now = after.rows;
+  const on = [...now].filter(([k]) => !was.has(k)).map(([, w]) => w);
+  const off = [...was].filter(([k]) => !now.has(k)).map(([, w]) => w);
+  const changed = [...now].filter(([k, w]) => was.has(k) && was.get(k) !== w).map(([, w]) => w);
+  // A recipe imported from a page: its words are content (review of #399).
+  const labels = new Set([before.fromWeb, after.fromWeb].filter((l): l is string => !!l));
+  // `list` null as with no list note: the list is the Shopping screen.
+  return {
+    list: null,
+    added: on.length,
+    removed: off.length,
+    computed: true,
+    periodStart: start,
+    on,
+    off,
+    changed,
+    ...(labels.size ? { fromWeb: [...labels].join(' ') } : {}),
+  };
+}
+
 /**
  * The grocery list the plan feeds (#130): the one Kitchen's settings
  * name, else the living note of the Shopping list template.
  */
-async function groceryList(ctx: ToolsContext, config: KitchenConfig): Promise<string | undefined> {
+export async function groceryList(
+  ctx: ToolsContext,
+  config: KitchenConfig,
+): Promise<string | undefined> {
   if (config.groceryList) {
     const named = await ctx.readNote(config.groceryList);
     if (named.exists && named.get('archived') !== true && !inTrash(named.known())) return named.id;
@@ -727,6 +784,47 @@ async function groceryList(ctx: ToolsContext, config: KitchenConfig): Promise<st
     .filter((d) => d.get('archived') !== true && !inTrash(d.known()))
     .sort((a, b) => (millis(b.get('updatedAt')) ?? 0) - (millis(a.get('updatedAt')) ?? 0))[0];
   return newest?.id;
+}
+
+/**
+ * Why a note's text may not change, when it is the old grocery list
+ * note of a week the list's move covers (review of #399, 2026-12-06):
+ * once the list is computed nothing reads the note, so a line added or
+ * ticked there would be silently lost. Covered are the note Kitchen's
+ * settings name as the list and any list made from the Shopping list
+ * template for the week the list moved in or later; an older week's
+ * list stays as it is. Undefined when the write may go ahead. Reads
+ * the mark in `tx`, if given.
+ */
+export async function movedListRefusal(
+  ctx: ToolsContext,
+  id: string,
+  note: Data,
+  tx?: Transaction,
+): Promise<string | undefined> {
+  // A list note is a plain note, made from the Shopping list template.
+  if ((note['kind'] ?? 'text') !== 'text') return undefined;
+  const period = note['periodStart'];
+  const mark = await ctx.records(schema.KitchenMoveDef).get(schema.LIST_MOVED, tx);
+  if (!mark) return undefined;
+  const config = await kitchenConfig(ctx);
+  const current = await groceryList(ctx, config);
+  let covered = id === current;
+  if (!covered) {
+    const template = await shoppingTemplate(ctx);
+    if (!template || note['fromTemplate'] !== template.id) return undefined;
+    if (typeof period !== 'string') return undefined;
+    const at = millis((mark.value as { movedAt?: unknown } | undefined)?.movedAt);
+    const since =
+      at === undefined ? undefined : planStartFor(schema.localDate(at), config.weekStart, []);
+    covered = since === undefined || period >= since;
+  }
+  if (!covered) return undefined;
+  return (
+    `${id} is the old grocery list note, kept as it was: the grocery list is now worked ` +
+    'out from the plan and this note is no longer read, so a change here would be lost. Use ' +
+    'update_shopping_list to add an item, tick or untick, and get_shopping_list to read it'
+  );
 }
 
 /** The Shopping list template, if there is one. */

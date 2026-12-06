@@ -45,3 +45,4 @@ export * from './share-shell';
 export * from './stamps';
 export * from './records';
 export * from './ingredients';
+export * from './kitchen-week';

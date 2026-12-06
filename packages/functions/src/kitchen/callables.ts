@@ -100,6 +100,13 @@ export async function migrateKitchenFor(
       pantry: result.pantry.state,
       pantryItems: result.pantry.counts.items,
       pantryLeft: result.pantry.counts.left,
+      // The list part (#392 stage 4a): its state and counts, never a line.
+      list: result.list.state,
+      listBought: result.list.counts.bought,
+      listOwn: result.list.counts.own,
+      listLeft: result.list.counts.left,
+      listStaples: result.list.counts.staples,
+      listStaplesUnsure: result.list.counts.staplesUnsure,
     });
     return result;
   } catch (err) {

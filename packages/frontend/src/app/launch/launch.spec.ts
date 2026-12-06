@@ -1502,4 +1502,65 @@ describe('Launch', () => {
     );
     expect(link!.parentElement!.textContent).toContain('1 item on hand that this week');
   });
+
+  // The old grocery list note once the list is computed (2026-12-06,
+  // review of #399): read only, its ticks too, pointing to Shopping; an
+  // older week's list stays as it is.
+  describe('the grocery list note, once the list is computed', () => {
+    const W = '2026-11-16';
+    async function open(moved: boolean | undefined, id = 'g1', period = W) {
+      const notes = new FakeNotes();
+      notes.signIn([
+        {
+          ...noteRecord('t1', 'Shopping list\n'),
+          kind: 'template',
+          title: 'Shopping list',
+          templateMode: 'living',
+        },
+        {
+          ...noteRecord(id, 'Shopping list\n\n- [ ] onions\n'),
+          fromTemplate: 't1',
+          periodStart: period,
+        },
+      ]);
+      const ingredients = new FakeIngredients();
+      ingredients.listMoved.set(moved);
+      // Moved on Wednesday Nov 18: the week of Nov 16.
+      ingredients.listMovedAt.set(new Date(2026, 10, 18, 12).getTime());
+      const r = await render({ notes, url: `/n/${id}`, ingredients });
+      (TestBed.inject(ModulesService) as unknown as FakeModules).set('kitchen', true);
+      await r.fixture.whenStable();
+      return { ...r, ingredients };
+    }
+
+    it('lists and ticks as before while not moved', async () => {
+      const { el, editor } = await open(false);
+      expect(el.textContent).not.toContain('worked out from the plan');
+      expect(editor().readOnly()).toBe(false);
+    });
+
+    it('opens read only, no list to tick, pointing to Shopping, once moved', async () => {
+      const { el, editor } = await open(true);
+      expect(el.textContent).toContain('The grocery list is now worked out from the plan');
+      const go = [...el.querySelectorAll('a[href="/kitchen/shopping"]')].find((a) =>
+        a.textContent?.includes('Go to Shopping'),
+      );
+      expect(go).toBeDefined();
+      expect(el.querySelector('app-list-view')).toBeNull();
+      expect(editor().readOnly()).toBe(true);
+      expect(el.querySelector('app-note-editor')!.classList.contains('hidden')).toBe(false);
+    });
+
+    it('is read only while the mark is unknown', async () => {
+      const { el, editor } = await open(undefined);
+      expect(el.textContent).toContain('read only until this device knows where the list is');
+      expect(editor().readOnly()).toBe(true);
+    });
+
+    it('leaves an older week’s list as it is', async () => {
+      const { el, editor } = await open(true, 'g0', '2026-11-02');
+      expect(el.textContent).not.toContain('worked out from the plan');
+      expect(editor().readOnly()).toBe(false);
+    });
+  });
 });

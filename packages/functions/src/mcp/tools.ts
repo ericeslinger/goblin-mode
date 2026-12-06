@@ -94,6 +94,7 @@ import {
   getPantry,
   importRecipe,
   logMeal,
+  movedListRefusal,
   planMeal,
   suggestRecipes,
   updatePantry,
@@ -111,6 +112,7 @@ import {
   suggestChanges,
 } from './tools/organize';
 import { type MigrateArgs, MIGRATION_AGENT, migrateKitchen } from './tools/migrate-kitchen';
+import { type UpdateShoppingArgs, getShoppingList, updateShoppingList } from './tools/shopping';
 import { finishQueued, listQueue } from './tools/queue';
 import { addLines, answerItem, capture, checkItem, uncheckItem } from './tools/lines';
 import { listTemplates, useTemplate } from './tools/templates';
@@ -799,6 +801,9 @@ export class NotesTools {
       if (args.body !== undefined) {
         if (!args.body.trim())
           throw new ToolError('body must not be empty; archive the note instead');
+        // The old grocery list note once the list is computed (review of #399).
+        const moved = await movedListRefusal(this.ctx, args.id, current, tx);
+        if (moved) throw new ToolError(moved);
         update['body'] = args.body;
         update['baseHash'] = await this.bodyHash(doc, current['body']);
         update['links'] = this.relink(args.body, names!, current['links']);
@@ -978,6 +983,9 @@ export class NotesTools {
       if (inTrash(doc.known())) throw trashError(id);
       const current = doc.data()!;
       if (current['archived'] === true) throw new ToolError(`note ${id} is archived`);
+      // The old grocery list note once the list is computed (review of #399).
+      const moved = await movedListRefusal(this.ctx, id, current, tx);
+      if (moved) throw new ToolError(moved);
       // The title is the summary's only: a sealed one goes in as "a sealed note".
       const result = edit(String(current['body'] ?? ''), titleIn(current['title'], doc.forms));
       if (!result) return { id, changed: false };
@@ -1182,6 +1190,15 @@ export class NotesTools {
 
   updatePantry(args: Parameters<typeof updatePantry>[1]) {
     return updatePantry(this.ctx, args);
+  }
+
+  /** The computed grocery list (#392 stage 4a): tools/shopping.ts. */
+  getShoppingList(args: { date?: string } = {}) {
+    return getShoppingList(this.ctx, args);
+  }
+
+  updateShoppingList(args: UpdateShoppingArgs) {
+    return updateShoppingList(this.ctx, args);
   }
 
   /** An ingredient's buying facts (#392 stage 2b): tools/ingredient.ts. */
