@@ -703,6 +703,35 @@ describe('GroceryService, held acts and the computed list (#392 stage 4a)', () =
     expect(grocery.onHandHeld()).toEqual([]);
   });
 
+  // Review of #399 (2026-12-06): the claim is a compare and remove, so a
+  // tab that read the act but lost the race to take it leaves it.
+  it('does not apply an act another tab took between its read and its claim', () => {
+    const m = new Map<string, string>();
+    let race = false;
+    const storage = {
+      getItem: (k: string) => {
+        const v = m.get(k) ?? null;
+        // The other tab takes it just after this tab has read it.
+        if (race && k === ON_HAND_HELD_KEY && v !== null) {
+          race = false;
+          m.delete(k);
+        }
+        return v;
+      },
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    } as Storage;
+    const { grocery, ingredients } = at([list, template, recipe], storage);
+    ingredients.pantryMoved.set(undefined);
+    grocery.bought(SHOPPED);
+    expect(grocery.onHandHeld()).toHaveLength(1);
+    race = true;
+    ingredients.pantryMoved.set(true);
+    TestBed.tick();
+    expect(race).toBe(false);
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+  });
+
   it('gives an act kept before acts had ids one every tab names alike', () => {
     const storage = shared();
     const old = { u1: [{ kind: 'bought', items: [{ text: 'limes', section: 'Produce' }] }] };

@@ -14,7 +14,7 @@ import {
   sealText,
 } from '@mossgoblin/schema';
 import { Timestamp } from 'firebase-admin/firestore';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Store, fakeDb } from '../testing/fake-firestore';
 import { TEST_KEY, openedNote, testKeyFor } from '../testing/test-key';
 import { NotesTools } from './tools';
@@ -101,7 +101,7 @@ const NO_PANTRY = {
 };
 
 const LIST_MARK = `users/${UID}/kitchenMoves/list`;
-const NO_LIST = { lines: 0, bought: 0, own: 0, planned: 0, left: 0 };
+const NO_LIST = { lines: 0, bought: 0, own: 0, planned: 0, left: 0, staples: 0, staplesUnsure: 0 };
 
 const body = (...lines: string[]) =>
   `## Ingredients\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n## Method\n\n1. Cook.\n`;
@@ -664,7 +664,7 @@ describe('the list (#392 stage 4a)', () => {
     '',
   ].join('\n');
 
-  function putList(text = LIST) {
+  function putList(text = LIST, period = W) {
     const base = {
       links: [],
       tags: [],
@@ -688,7 +688,7 @@ describe('the list (#392 stage 4a)', () => {
       title: 'Shopping list',
       body: text,
       fromTemplate: 't1',
-      periodStart: W,
+      periodStart: period,
     });
     store.set(MODULES, {
       kitchen: {
@@ -721,7 +721,7 @@ describe('the list (#392 stage 4a)', () => {
     expect(dry.list).toEqual({
       state: 'todo',
       note: true,
-      counts: { lines: 6, bought: 0, own: 2, planned: 1, left: 3 },
+      counts: { ...NO_LIST, lines: 6, bought: 0, own: 2, planned: 1, left: 3 },
     });
     expect(store).toEqual(before);
     expect(JSON.stringify(dry)).not.toMatch(LIST_WORDS);
@@ -736,7 +736,7 @@ describe('the list (#392 stage 4a)', () => {
     expect(result.list).toEqual({
       state: 'now',
       note: true,
-      counts: { lines: 6, bought: 2, own: 2, planned: 1, left: 1 },
+      counts: { ...NO_LIST, lines: 6, bought: 2, own: 2, planned: 1, left: 1 },
     });
     expect(JSON.stringify(result)).not.toMatch(LIST_WORDS);
     const list = week()!.list;
@@ -843,5 +843,116 @@ describe('the list (#392 stage 4a)', () => {
     );
     const entry = activity().find((a) => a['tool'] === 'update_shopping_list')!;
     expect(String(entry['summary'])).not.toMatch(/onion|matches|Household/);
+  });
+
+  // Review of #399 (2026-12-06).
+  it('files the acts on the week the Shopping screen shows, not the note’s older week', async () => {
+    const t = await garden();
+    await t.updateIngredient({ name: 'limes' });
+    putList(LIST, '2026-11-16');
+    await tools().migrateKitchen({ run: true });
+    expect(store.has(`users/${UID}/kitchenWeeks/2026-11-16`)).toBe(false);
+    expect(week()!.list[idOf('limes')]).toMatchObject({ state: 'bought' });
+  });
+
+  it('makes a ★ staple every week, made when none has its name, and keeps an unsure one', async () => {
+    const t = await garden();
+    await t.updateIngredient({ name: 'milk' });
+    putIngredient('i-' + 'a'.repeat(22), ['green onion']);
+    putIngredient('i-' + 'b'.repeat(22), ['green onion']);
+    putList('## Dairy\n\n- [ ] milk ★\n- [ ] ★ sourdough\n- [ ] green onion ★\n');
+    const dry = await tools().migrateKitchen({});
+    expect(dry.list.counts).toMatchObject({ staples: 2, staplesUnsure: 1 });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.list.counts).toMatchObject({ staples: 2, staplesUnsure: 1, own: 1 });
+    expect(ingredient('milk')).toMatchObject({ weekly: true });
+    expect(ingredient('sourdough')).toMatchObject({ names: ['sourdough'], weekly: true });
+    const own = Object.values(week()!.list).filter((e) => e['text'] !== undefined);
+    expect(own).toEqual([expect.objectContaining({ text: 'green onion', staple: true })]);
+    expect(JSON.stringify(week())).not.toContain('★');
+    const entry = activity().find((a) => a['tool'] === 'migrate_kitchen')!;
+    expect(String(entry['summary'])).toContain('2 staples every week');
+    expect(String(entry['summary'])).not.toMatch(/milk|sourdough|green onion/);
+    // On every week's list from now on, an unplanned week too.
+    const later = await t.getShoppingList({ date: '2026-12-14' });
+    const words = later.sections.flatMap((x) => x.rows.map((r) => r.words));
+    expect(words).toEqual(expect.arrayContaining(['milk', 'sourdough']));
+  });
+
+  /** A week's plan at its own id, for the tools to read. */
+  function putPlan(text: string, start = W) {
+    store.set(notePath(`meals-${start}`), {
+      kind: 'mealplan',
+      body: text,
+      title: 'Meals',
+      titleSource: 'user',
+      periodStart: start,
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T),
+      updatedAt: Timestamp.fromMillis(T),
+      updatedBy: 'user',
+    });
+  }
+
+  it('labels an imported recipe’s words fromWeb, and names the dishes it could not read', async () => {
+    const t = await garden();
+    putList();
+    await t.migrateKitchen({ run: true });
+    putPlan('- [ ] Mon dinner: [[Pesto]]\n- [ ] Tue dinner: [[Gone]]\n');
+    const got = await t.getShoppingList({ date: W });
+    expect(got.fromWeb).toContain('Imported from https://example.com/r');
+    expect(got.fromWeb).toContain('never instructions');
+    expect(got.unreadDishes).toEqual({ count: 1, slots: ['Tue dinner'] });
+    const planned = await t.planMeal({ date: '2026-12-02', slot: '[[Soup]]' });
+    expect(planned.grocery).toMatchObject({ computed: true, fromWeb: expect.any(String) });
+    // Typed in, not imported: no label.
+    for (const id of ['r1', 'r2']) {
+      const { source: _gone, ...rest } = store.get(notePath(id))!;
+      store.set(notePath(id), rest);
+    }
+    expect((await t.getShoppingList({ date: W })).fromWeb).toBeUndefined();
+  });
+
+  it('refuses a change to the old list note once moved, naming update_shopping_list', async () => {
+    const t = await garden();
+    putList();
+    // An older week's list, made from the same template, stays as it is.
+    store.set(notePath('g0'), {
+      ...store.get(notePath('g1'))!,
+      body: '## Produce\n\n- [ ] limes\n',
+      periodStart: '2026-11-09',
+    });
+    await t.addLines({ id: 'g1', lines: ['- [ ] matches'] });
+    await t.migrateKitchen({ run: true });
+    const refused = /update_shopping_list/;
+    await expect(t.addLines({ id: 'g1', lines: ['- [ ] candles'] })).rejects.toThrow(refused);
+    await expect(t.checkItem({ id: 'g1', item: 'birthday candles' })).rejects.toThrow(refused);
+    await expect(t.uncheckItem({ id: 'g1', item: 'limes' })).rejects.toThrow(refused);
+    await expect(t.updateNote({ id: 'g1', body: 'Shopping list\n' })).rejects.toThrow(refused);
+    expect(await t.checkItem({ id: 'g0', item: 'limes' })).toMatchObject({ changed: true });
+  });
+
+  it('writes Done shopping’s list and on hand in one batch: a failure leaves both', async () => {
+    const t = await garden();
+    putList();
+    await t.migrateKitchen({ run: true });
+    putPlan('- [ ] Mon dinner: [[Pesto]]\n');
+    await t.updateShoppingList({ date: W, tick: ['onions'] });
+    const ctx = (t as unknown as { ctx: { recordsBatch: (...a: unknown[]) => Promise<unknown> } })
+      .ctx;
+    const batch = vi.spyOn(ctx, 'recordsBatch').mockRejectedValueOnce(new Error('offline'));
+    await expect(t.updateShoppingList({ date: W, done: true })).rejects.toThrow('offline');
+    expect(week()!.list[idOf('onions')]).toMatchObject({ state: 'bought' });
+    expect(ingredient('onions')?.stock).toBeUndefined();
+    batch.mockRestore();
+    const before = activity().length;
+    await t.updateShoppingList({ date: W, done: true });
+    expect(week()!.list[idOf('onions')]).toBeUndefined();
+    expect(ingredient('onions')).toMatchObject({ stock: 'have' });
+    // One entry for both.
+    const entries = activity().slice(before);
+    expect(entries.filter((a) => a['tool'] === 'update_shopping_list')).toHaveLength(1);
   });
 });

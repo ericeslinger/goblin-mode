@@ -589,7 +589,9 @@ export class GroceryService {
         blocked.add(classOf(a));
         continue;
       }
-      this.mutateHeld((acts) => acts.filter((x) => x.id !== a.id));
+      // Compare and remove (review of #399): another tab that took it
+      // first applies it; this one leaves it.
+      if (!this.claim(a.id)) continue;
       const r = this.apply(a, where, working);
       if ('refused' in r) {
         this.mutateHeld((acts) => [a, ...acts.filter((x) => x.id !== a.id)]);
@@ -652,6 +654,16 @@ export class GroceryService {
           return { body: next.body, added: next.used };
         }) ?? [],
     };
+  }
+
+  /** Takes act `id` out of storage as it is now: whether it was still there to take. */
+  private claim(id: string): boolean {
+    let had = false;
+    this.mutateHeld((acts) => {
+      had = acts.some((x) => x.id === id);
+      return had ? acts.filter((x) => x.id !== id) : acts;
+    });
+    return had;
   }
 
   private hold(a: HeldAct): void {

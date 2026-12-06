@@ -255,6 +255,10 @@ function numberOf(form: HTMLFormElement, name: string): number | undefined {
                         <input type="checkbox" name="always" [checked]="i.stock === 'always'" />
                         Always on hand
                       </label>
+                      <label class="check">
+                        <input type="checkbox" name="weekly" [checked]="!!i.weekly" />
+                        On every week's list
+                      </label>
                       <button type="submit" class="primary">Save</button>
                     </form>
                   </div>
@@ -489,6 +493,7 @@ export class KitchenIngredients {
       from ? `bought as ${from}` : '',
       i.never ? 'never bought' : '',
       i.stock === 'always' ? 'always on hand' : '',
+      i.weekly ? 'every week' : '',
       i.held ? 'waiting on this device' : '',
     ]
       .filter(Boolean)
@@ -530,7 +535,11 @@ export class KitchenIngredients {
     this.said.set(refused ?? `${i.names[0]} is no longer called ${name}.`);
   }
 
-  /** Section, how it is sold, what it is bought as, and the two switches, as the form has them. */
+  /**
+   * Section, how it is sold, what it is bought as, and the switches
+   * (never bought, always on hand, and on every week's list since the
+   * review of #399), as the form has them.
+   */
   protected save(i: IngredientRow, form: HTMLFormElement): void {
     const size = numberOf(form, 'size');
     const per = numberOf(form, 'per');
@@ -545,6 +554,7 @@ export class KitchenIngredients {
       from: from ? { id: from, per, unit: valueOf(form, 'perUnit') || undefined } : null,
       never: checked(form, 'never'),
       always: checked(form, 'always'),
+      weekly: checked(form, 'weekly'),
     });
     this.said.set(refused ?? `Saved ${i.names[0]}.`);
   }

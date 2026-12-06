@@ -18,6 +18,10 @@ import { OWNER } from '../src/personas';
 // Shopping, an item of his own on it carries over, and Shopping is the
 // computed list; Put on the list, a tick, Done shopping and Undo are
 // acts on the week's list, read back through get_shopping_list.
+// Since the review of #399 (2026-12-06): a ★ staple on the list note
+// goes on every week's list; the moved list note opens read only and
+// add_lines on it is refused, naming update_shopping_list. Eric's core
+// ask, by section and by the dozen, is kitchen-shopping.spec.ts.
 
 async function noSeriousViolations(page: Page): Promise<void> {
   const { violations } = await new AxeBuilder({ page })
@@ -81,15 +85,19 @@ test('On hand and the grocery list move, and Kitchen reads them there', async ({
     })
     .toBe(true);
   await call('add_lines', { id: listId, heading: 'Party', lines: ['- [ ] birthday candles'] });
+  // A staple, starred: it stays on the list from week to week.
+  await call('add_lines', { id: listId, heading: 'Staples', lines: ['- [ ] milk ★'] });
 
   // The move: counted, then confirmed, the pantry with the recipes.
   await openSettings(page, 'Modules');
   await page.getByRole('button', { name: 'Move Kitchen to its new data' }).click();
   await expect(said(page, 'On hand: 3 items to move')).toBeVisible({ timeout: 30_000 });
   await expect(said(page, '1 item of yours would carry over')).toBeVisible();
+  await expect(said(page, "1 staple (★) would go on every week's list")).toBeVisible();
   await page.getByRole('button', { name: 'Move it' }).click();
   await expect(said(page, 'Moved On hand: 3 items')).toBeVisible({ timeout: 60_000 });
   await expect(said(page, 'Kept 0 items bought and 1 item of yours.')).toBeVisible();
+  await expect(said(page, "1 staple (★) went on every week's list")).toBeVisible();
   await expect
     .poll(async () => ((await call('get_pantry', {})) as Pantry).moved, { timeout: 15_000 })
     .toBe(true);
@@ -129,13 +137,23 @@ test('On hand and the grocery list move, and Kitchen reads them there', async ({
     .poll(async () => ((await call('get_pantry', {})) as Pantry).out, { timeout: 15_000 })
     .toEqual(['rice']);
 
-  // The list note keeps its text and points to Shopping.
+  // The list note keeps its text and points to Shopping, read only:
+  // nothing written there now would reach the list.
   await page.goto(`/n/${listId}`);
-  await expect(page.getByText('The grocery list is now worked out from the plan')).toBeVisible({
+  await expect(said(page, 'The grocery list is now worked out from the plan')).toBeVisible({
     timeout: 15_000,
   });
   await expect(page.getByRole('link', { name: 'Go to Shopping' })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'New note' })).toContainText('birthday candles');
+  const oldList = page.getByRole('textbox', { name: 'New note' });
+  await expect(oldList).toContainText('birthday candles');
+  await expect(oldList).toHaveAttribute('contenteditable', 'false');
+  // And Claude is told so, never written there silently.
+  await expect(
+    call('add_lines', { id: listId, heading: 'Party', lines: ['- [ ] balloons'] }),
+  ).rejects.toThrow(/update_shopping_list/);
+  await expect(call('check_item', { id: listId, item: 'birthday candles' })).rejects.toThrow(
+    /update_shopping_list/,
+  );
 
   // The waffles planned: plan_meal says the list is computed.
   const planned = (await call('plan_meal', { date: today(), slot: '[[Waffles]]' })) as {
@@ -161,6 +179,13 @@ test('On hand and the grocery list move, and Kitchen reads them there', async ({
   });
   await expect(list.getByRole('list', { name: 'To sort' })).toContainText('2 cups flour');
   await expect(list.getByRole('list', { name: 'Party' })).toContainText('birthday candles');
+  // The milk, a staple, is on the list as every week's, its star gone.
+  await expect(list.getByRole('list', { name: 'To sort' })).toContainText('milk');
+  await expect(list).not.toContainText('★');
+  await expect(list.getByRole('button', { name: 'Every week: milk' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(list).not.toContainText('buttermilk');
   await expect(list).not.toContainText('salt');
   const enough = page.getByRole('region', { name: 'Check you have enough' });

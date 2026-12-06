@@ -226,11 +226,16 @@
       @if (kitchenTab() === 'shopping') {
         <!-- The grocery list's text is a screen the Shopping tab leads to, not the tab's own. -->
         <app-kitchen-tabs class="kitchen-tabs" active="shopping" current="true" />
-        @if (grocery.listWhere() === 'computed') {
-          <!-- Computed (#392 stage 4a): this note is no longer the list. -->
-          <p class="note-status">
-            The grocery list is now worked out from the plan, on Shopping; this note is kept as it
-            was. <a routerLink="/kitchen/shopping">Go to Shopping</a>
+        @if (listShut(); as shut) {
+          <!-- Computed (#392 stage 4a): this note is no longer the list;
+               read only, its ticks too (review of #399). -->
+          <p class="note-status" role="status">
+            @if (shut === 'moved') {
+              The grocery list is now worked out from the plan, on Shopping; this note is kept as it
+              was, to read. <a routerLink="/kitchen/shopping">Go to Shopping</a>
+            } @else {
+              Opening the list. This note is read only until this device knows where the list is.
+            }
           </p>
         }
       }
@@ -340,7 +345,7 @@
           }
         </p>
       }
-      @if (listable() && listMode() && !flipped()) {
+      @if (listable() && listMode() && !flipped() && !listShut()) {
         <app-list-view class="list-view" [body]="capture.current()" (edited)="listChange($event)" />
         <app-on-hand-held class="note-status" />
       }
@@ -352,14 +357,16 @@
       }
       <app-note-editor
         class="editor"
-        [class.hidden]="(listable() && listMode()) || flipped() || locked() || kitchenView()"
+        [class.hidden]="
+          (listable() && listMode() && !listShut()) || flipped() || locked() || kitchenView()
+        "
         label="New note"
         placeholder="Plant a thought"
         autofocus
         [noteId]="capture.open().id"
         [text]="capture.open().text"
         [base]="capture.open().base"
-        [readOnly]="waiting() || locked() || !!pantryShut()"
+        [readOnly]="waiting() || locked() || !!pantryShut() || !!listShut()"
         [viewOnly]="viewing()"
         [suggestLinks]="suggest"
         [suggestMoods]="suggestMood"

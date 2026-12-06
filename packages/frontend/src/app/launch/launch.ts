@@ -28,6 +28,8 @@ import {
   suggestMoods,
   listSections,
   withProjectSections,
+  localDate,
+  planStartFor,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import { projectTree } from '../browse/lenses';
@@ -261,6 +263,27 @@ export class Launch {
     if (!this.modules.kitchen()) return undefined;
     const moved = this.ingredients.pantryMoved();
     return moved === true ? 'moved' : moved === undefined ? 'unknown' : undefined;
+  });
+  /**
+   * The old grocery list note once the list is computed (review of
+   * #399, 2026-12-06), or while this device does not know yet whether it
+   * is: its text read only, its ticks too, with a pointer to Shopping,
+   * so a line added or ticked here is never silently lost. As the tools
+   * refuse it: the list Kitchen's settings name, and a list for the week
+   * the list moved in or later; an older week's list stays as it is.
+   */
+  protected readonly listShut = computed<'moved' | 'unknown' | undefined>(() => {
+    const note = this.record();
+    if (!note || this.kitchenTab() !== 'shopping') return undefined;
+    const where = this.grocery.listWhere();
+    if (where === 'unknown') return 'unknown';
+    if (where !== 'computed') return undefined;
+    if (note.id === this.modules.kitchenConfig().groceryList) return 'moved';
+    if (!note.periodStart) return undefined;
+    const at = this.ingredients.listMovedAt();
+    if (at === undefined) return 'moved';
+    const since = planStartFor(localDate(at), this.modules.kitchenConfig().weekStart, []);
+    return note.periodStart >= since ? 'moved' : undefined;
   });
   /**
    * Meals or On hand (#288, 2026-11-15): Kitchen's header and tabs in

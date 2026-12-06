@@ -105,6 +105,8 @@ export async function migrateKitchenFor(
       listBought: result.list.counts.bought,
       listOwn: result.list.counts.own,
       listLeft: result.list.counts.left,
+      listStaples: result.list.counts.staples,
+      listStaplesUnsure: result.list.counts.staplesUnsure,
     });
     return result;
   } catch (err) {

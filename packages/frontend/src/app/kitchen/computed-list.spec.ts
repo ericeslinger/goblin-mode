@@ -23,9 +23,12 @@ function weekList(rows: NeedRow[], enough: NeedRow[] = []): WeekList {
   return { sections, enough, rows: sections.flatMap((s) => s.rows) };
 }
 
-function setup(list: WeekList | undefined) {
+function setup(list: WeekList | undefined, missed: string[] = []) {
   const shopping = {
     list: signal(list),
+    missed: signal(missed),
+    weekly: vi.fn(() => false),
+    everyWeek: vi.fn((): string | undefined => undefined),
     tick: vi.fn(() => undefined),
     skip: vi.fn(() => undefined),
     want: vi.fn(() => undefined),
@@ -39,6 +42,7 @@ function setup(list: WeekList | undefined) {
     providers: [provideRouter([]), { provide: ShoppingService, useValue: shopping }],
   });
   const fixture = TestBed.createComponent(ComputedList);
+  document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
   const el = fixture.nativeElement as HTMLElement;
   return { fixture, el, shopping };
@@ -90,9 +94,13 @@ describe('ComputedList (#392 stage 4a)', () => {
     expect(shopping.skip).toHaveBeenCalledWith(onions, true);
     const dishes = button(el, 'Which dishes want 2 onions')!;
     expect(dishes.getAttribute('aria-expanded')).toBe('false');
+    // What it controls is there, hidden, before it opens (review of #399).
+    const lines = el.querySelector<HTMLElement>(`#${dishes.getAttribute('aria-controls')}`)!;
+    expect(lines.hidden).toBe(true);
     dishes.click();
     fixture.detectChanges();
     expect(dishes.getAttribute('aria-expanded')).toBe('true');
+    expect(lines.hidden).toBe(false);
     expect(el.querySelector('.lines')?.textContent).toContain('2 onions (Shakshuka (Mon))');
   });
 
@@ -135,5 +143,81 @@ describe('ComputedList (#392 stage 4a)', () => {
     const { el, shopping } = setup(weekList([milk, onions]));
     button(el, 'Move Produce up')!.click();
     expect(shopping.moveSection).toHaveBeenCalledWith('Produce', -1, ['Dairy', 'Produce']);
+  });
+
+  // Review of #399 (2026-12-06): focus never falls to the page, the
+  // status line is there from the start, and what is short is said.
+  describe('focus and what it says', () => {
+    const garlic = need({ key: 'i-garlic', words: '3 cloves garlic', section: 'Produce' });
+
+    it('has its status line from the start, empty', () => {
+      const { el } = setup(weekList([onions]));
+      const status = el.querySelector('[role="status"]')!;
+      expect(status.textContent!.trim()).toBe('');
+    });
+
+    it('moves focus after a tick to the next row, else the next heading, else the add field', async () => {
+      const { el, fixture, shopping } = setup(weekList([milk, onions, garlic]));
+      const box = (key: string) => el.querySelector<HTMLInputElement>(`[id="tick-${key}"]`)!;
+      box('i-garlic').click();
+      shopping.list.set(weekList([milk, onions, { ...garlic, state: 'bought' }]));
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(box('i-onions'));
+      box('i-onions').click();
+      shopping.list.set(
+        weekList([milk, { ...onions, state: 'bought' }, { ...garlic, state: 'bought' }]),
+      );
+      await fixture.whenStable();
+      // Produce is gone: the heading of the section before it, Dairy.
+      expect(document.activeElement?.textContent?.trim()).toBe('Dairy');
+      box('i-milk').click();
+      shopping.list.set(
+        weekList([
+          { ...milk, state: 'bought' },
+          { ...onions, state: 'bought' },
+          { ...garlic, state: 'bought' },
+        ]),
+      );
+      await fixture.whenStable();
+      expect(document.activeElement?.id).toBe('computed-add');
+    });
+
+    it("keeps focus on Don't need as its label changes", async () => {
+      const { el, fixture, shopping } = setup(weekList([onions]));
+      const toggle = button(el, "Don't need 2 onions")!;
+      toggle.focus();
+      toggle.click();
+      shopping.list.set(weekList([{ ...onions, state: 'skipped' }]));
+      await fixture.whenStable();
+      expect(button(el, 'Need 2 onions after all')).toBe(toggle);
+      expect(document.activeElement).toBe(toggle);
+    });
+
+    it('moves focus to Undo after Done shopping, and says the list is cleared', async () => {
+      const { el, fixture } = setup(weekList([{ ...onions, state: 'bought' }]));
+      button(el, 'Done shopping')!.click();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(button(el, 'Undo'));
+      expect(el.querySelector('[role="status"]')!.textContent).toContain('List cleared.');
+    });
+
+    it('says which slots could not be read, and the bought rows the week wants more of', () => {
+      const { el } = setup(
+        weekList([
+          { ...onions, more: true },
+          { ...milk, kind: 'own', notWeekly: true, lines: [] },
+        ]),
+        ['Tue lunch', 'Wed dinner'],
+      );
+      expect(el.textContent).toContain('2 dishes could not be read (Tue lunch, Wed dinner)');
+      expect(el.textContent).toContain('Bought, and more is wanted now.');
+      expect(el.textContent).toContain('not every week yet');
+    });
+
+    it("puts a row on every week's list", () => {
+      const { el, shopping } = setup(weekList([onions]));
+      button(el, 'Every week: 2 onions')!.click();
+      expect(shopping.everyWeek).toHaveBeenCalledWith(onions, true);
+    });
   });
 });

@@ -305,6 +305,22 @@ describe('KitchenMigration, the list', () => {
     );
   });
 
+  // Review of #399 (2026-12-06): the ★ staples are counted, sure and not.
+  it('counts the staples, those going on every week and those it cannot tell', () => {
+    const c = { ...counts, staples: 2, staplesUnsure: 1 };
+    expect(dryRunWords(result({ list: { state: 'todo', note: true, counts: c } }))).toContain(
+      'From the grocery list note: 2 items ticked would stay bought, 1 item of yours would ' +
+        "carry over. 2 staples (★) would go on every week's list; 1 staple Kitchen cannot " +
+        "tell would stay on this week's list as an item of yours, not every week yet. 1 line " +
+        'would be left in the note.',
+    );
+    expect(runWords(result({ list: { state: 'now', note: true, counts: c } }))).toContain(
+      'The grocery list is worked out from the plan from now on, on Shopping. Kept 2 items ' +
+        "bought and 1 item of yours. 2 staples (★) went on every week's list; 1 staple " +
+        "Kitchen cannot tell stayed on this week's list as an item of yours, not every week yet.",
+    );
+  });
+
   it('says nothing while On hand waits, and plainly when moved or refused', () => {
     const none = { lines: 0, bought: 0, own: 0, planned: 0, left: 0 };
     const waiting = dryRunWords(result({ list: { state: 'waiting', note: false, counts: none } }));

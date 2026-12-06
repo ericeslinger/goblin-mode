@@ -88,7 +88,11 @@ export const IngredientRecord = z.object({
   stock: Stock.optional(),
   /** What is left, in his words ("half a bag"); sealed. Stage 3. */
   amount: sealedText(INGREDIENT_TEXT_STORED_MAX).optional(),
-  /** Put on every week's list (the list's ★ staple today). Stage 4. */
+  /**
+   * Put on every week's list: the list note's ★ staple, which the
+   * list's move sets (#392 stage 4a; settable by Eric and
+   * update_ingredient since the review of #399, 2026-12-06).
+   */
   weekly: z.boolean().optional(),
   /** Never bought (water): never on a list, never in On hand. */
   never: z.boolean().optional(),
@@ -481,6 +485,8 @@ export interface IngredientChange {
   from?: { id: string; per?: number; unit?: string } | null;
   never?: boolean;
   always?: boolean;
+  /** On every week's list (2026-12-06, #392, review of #399). */
+  weekly?: boolean;
 }
 
 /**
@@ -558,6 +564,10 @@ export function ingredientWrite(
   if (change.always !== undefined) {
     if (change.always) set['stock'] = 'always';
     else remove.push('stock');
+  }
+  if (change.weekly !== undefined) {
+    if (change.weekly) set['weekly'] = true;
+    else remove.push('weekly');
   }
   return { set, remove };
 }

@@ -218,4 +218,52 @@ describe('ShoppingService (#392 stage 4a)', () => {
     expect(stored).toBeDefined();
     expect(JSON.stringify(stored)).not.toContain('Bakery');
   });
+
+  // Review of #399 (2026-12-06).
+  it('records what a tick covered, and drops it on untick', async () => {
+    const { db, shopping } = setup(STOCK);
+    await settle();
+    shopping.tick(shopping.list()!.rows[0], true);
+    await settle();
+    expect(week(db)?.list?.['i-onions']).toMatchObject({ state: 'bought', got: { n: 2 } });
+    shopping.skip(shopping.list()!.rows[0], true);
+    await settle();
+    expect(week(db)?.list?.['i-onions']).toEqual({ state: 'skipped', at: expect.anything() });
+  });
+
+  it('says which slots hold a dish whose recipe could not be read', async () => {
+    const { notes, shopping } = setup(STOCK);
+    await settle();
+    expect(shopping.missed()).toEqual([]);
+    notes.signIn([
+      {
+        ...noteRecord(
+          'meals-2026-10-19',
+          '- [ ] Mon dinner: [[Shakshuka]]\n- [ ] Tue lunch: [[Gone]]\n',
+        ),
+        kind: 'mealplan',
+        periodStart: W,
+      },
+      { ...noteRecord('r1', SHAKSHUKA), kind: 'recipe', title: 'Shakshuka' },
+    ]);
+    await settle();
+    expect(shopping.missed()).toEqual(['Tue lunch']);
+  });
+
+  it('puts a row on every week, and makes his own item an ingredient every week', async () => {
+    const { db, ingredients, shopping } = setup(STOCK);
+    await settle();
+    const onions = shopping.list()!.rows[0];
+    expect(shopping.everyWeek(onions, true)).toBeUndefined();
+    expect(ingredients.update).toHaveBeenCalledWith('i-onions', { weekly: true });
+    shopping.addOwn('oat milk', 'Dairy');
+    await settle();
+    const own = shopping.list()!.rows.find((r) => r.kind === 'own')!;
+    expect(shopping.everyWeek(own, true)).toBeUndefined();
+    expect(ingredients.add).toHaveBeenCalledWith('oat milk');
+    const made = ingredients.add.mock.results.at(-1)!.value as { id: string };
+    expect(ingredients.update).toHaveBeenCalledWith(made.id, { weekly: true, section: 'Dairy' });
+    await settle();
+    expect(Object.keys(week(db)?.list ?? {}).filter((k) => k.startsWith('o-'))).toEqual([]);
+  });
 });

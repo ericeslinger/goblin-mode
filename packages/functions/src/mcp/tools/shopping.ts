@@ -44,8 +44,9 @@ import {
 import { Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
-import { type Ingredients, ingredientsOf, pantryMoved, writeStock } from './ingredient';
-import { inTrash } from './shared';
+import type { RecordBatchWrite } from '../records';
+import { type Ingredients, ingredientsOf, pantryMoved, stockRecordWrites } from './ingredient';
+import { inTrash, webLabel } from './shared';
 
 /** The tool names, for activity entries. */
 export const GET_SHOPPING_LIST = 'get_shopping_list';
@@ -110,6 +111,17 @@ export interface ComputedWeek {
   ings: Ingredients;
   /** The list again over other entries. */
   over: (entries: Record<string, Entry>) => WeekList;
+  /**
+   * The slots of dishes whose recipe could not be read (not found, will
+   * not open, in Trash), "Mon dinner", never a name (review of #399).
+   */
+  missed: string[];
+  /**
+   * The fromWeb label for rows that hold an imported recipe's words
+   * (review of #399, 2026-12-06): `webLabel` of each such recipe, as
+   * get_note gives it; empty when none does.
+   */
+  fromWeb: (rows: readonly NeedRow[]) => { fromWeb?: string };
 }
 
 /** The week starting `start`'s list, worked out as the app works it out. */
@@ -130,6 +142,8 @@ export async function computeWeek(
   const plan = (await plans(ctx)).find((p) => p.start === start);
   const names = await ctx.names();
   const recipes = new Map<string, { id: string; body: string; pins?: RecipeMetaValue } | null>();
+  /** An imported recipe's label, by its id. */
+  const web = new Map<string, string>();
   for (const s of plan?.slots ?? []) {
     for (const d of s.dishes) {
       const name = normalizeName(d.recipe);
@@ -142,6 +156,8 @@ export async function computeWeek(
         continue;
       }
       const pins = pinsOf(known['meta']);
+      const label = webLabel(known).fromWeb;
+      if (label) web.set(doc!.id, label);
       recipes.set(name, {
         id: doc!.id,
         body: String(known['body'] ?? ''),
@@ -149,10 +165,21 @@ export async function computeWeek(
       });
     }
   }
+  const missed: string[] = [];
   const dishes = weekDishes(
     plan?.slots ?? [],
     (name) => recipes.get(normalizeName(name)) ?? undefined,
+    missed,
   );
+  const dishWeb = new Map(
+    dishes.flatMap((d) => (web.has(d.recipe.id) ? [[d.key, web.get(d.recipe.id)!]] : [])),
+  );
+  const fromWeb = (rows: readonly NeedRow[]) => {
+    const labels = new Set(
+      rows.flatMap((r) => r.dishKeys.flatMap((k) => (dishWeb.has(k) ? [dishWeb.get(k)!] : []))),
+    );
+    return labels.size ? { fromWeb: [...labels].join(' ') } : {};
+  };
   const week = await ctx.records(KitchenWeekDef).get(start);
   const entries = ((week?.value as { list?: Record<string, Entry> } | undefined)?.list ??
     {}) as Record<string, Entry>;
@@ -170,7 +197,7 @@ export async function computeWeek(
       idOf: keyed.idOf,
       pinKey: keyed.pinKey,
     });
-  return { start, list: over(entries), entries, ings: ingredients, over };
+  return { start, list: over(entries), entries, ings: ingredients, over, missed, fromWeb };
 }
 
 /** Refuses unless Kitchen is on and the list has moved; names the list note to use before. */
@@ -199,6 +226,8 @@ function rowView(r: NeedRow) {
     dishes: r.dishes,
     ...(r.lines.length ? { lines: r.lines } : {}),
     ...(r.reopened?.length ? { reopened: r.reopened } : {}),
+    ...(r.more ? { more: true } : {}),
+    ...(r.notWeekly ? { notWeekly: true } : {}),
   };
 }
 
@@ -210,6 +239,9 @@ function weekView(w: ComputedWeek) {
     enough: w.list.enough.map(rowView),
     toBuy: w.list.rows.filter((r) => r.state === 'open').length,
     toSort: w.list.rows.filter((r) => r.section === TO_SORT).length,
+    // Dishes whose recipe could not be read: the list is short of them.
+    ...(w.missed.length ? { unreadDishes: { count: w.missed.length, slots: w.missed } } : {}),
+    ...w.fromWeb([...w.list.rows, ...w.list.enough]),
   };
 }
 
@@ -285,7 +317,7 @@ export async function updateShoppingList(ctx: ToolsContext, args: UpdateShopping
         continue;
       }
       list[row.key] = { ...entry, at: now };
-      for (const f of ['state', 'for', 'done'] as const) {
+      for (const f of ['state', 'for', 'got', 'done'] as const) {
         if (!(f in entry) && w.entries[row.key]?.[f] !== undefined) remove.push(`${path}.${f}`);
       }
     }
@@ -318,33 +350,37 @@ export async function updateShoppingList(ctx: ToolsContext, args: UpdateShopping
   if (!Object.keys(list).length && !remove.length && !bought.length) {
     return { ...weekView(w), changed: false };
   }
+  // The list's acts and what Done shopping puts on hand, in one batch,
+  // all or none (review of #399, 2026-12-06): a failure never leaves
+  // the list cleared and nothing on hand.
+  const writes: RecordBatchWrite[] = [];
   // A removal alone needs a record to take it from.
   const stored = Object.keys(list).length > 0 || !!(await ctx.records(KitchenWeekDef).get(start));
   if (stored && (Object.keys(list).length || remove.length)) {
-    await ctx.records(KitchenWeekDef).update(
-      start,
-      { start, list, updatedAt: now },
-      {
-        tool: UPDATE_SHOPPING_LIST,
-        summary: `Grocery list for the week of ${start}: ${said.join(', ')}`,
-        remove: [...new Set(remove)],
-        create: true,
-      },
-    );
+    writes.push({
+      def: KitchenWeekDef,
+      id: start,
+      set: { start, list, updatedAt: now },
+      remove: [...new Set(remove)],
+      create: true,
+    });
   }
   let onHand: string[] = [];
   if (bought.length && (await pantryMoved(ctx))) {
-    const ings = await ingredientsOf(ctx);
     const keyed = await ctx.codec.keyed(
       'shopping',
       (key) => (name: string) => ingredientId(key, name),
     );
-    const plan = boughtStock(bought, ings.list, keyed);
-    await writeStock(ctx, plan.writes, {
-      tool: UPDATE_SHOPPING_LIST,
-      summary: `Done shopping: ${bought.length} on hand`,
-    });
+    const plan = boughtStock(bought, w.ings.list, keyed);
+    writes.push(...stockRecordWrites(ctx, plan.writes, now));
     onHand = plan.added;
+    said.push(`${bought.length} on hand`);
+  }
+  if (writes.length) {
+    await ctx.recordsBatch(writes, {
+      tool: UPDATE_SHOPPING_LIST,
+      summary: `Grocery list for the week of ${start}: ${said.join(', ')}`,
+    });
   }
   return {
     ...weekView(await computeWeek(ctx, start)),

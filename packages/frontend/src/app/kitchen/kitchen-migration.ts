@@ -54,6 +54,27 @@ export interface ListMoveCounts {
   own: number;
   planned: number;
   left: number;
+  /** ★ lines whose ingredient goes on every week's list (review of #399). */
+  staples?: number;
+  /** ★ lines Kitchen could not tell, kept as his items, not every week. */
+  staplesUnsure?: number;
+}
+
+/** What the staples do, in plain words; empty when there are none. */
+function stapleWords(c: ListMoveCounts, would: boolean): string {
+  const sure = c.staples ?? 0;
+  const unsure = c.staplesUnsure ?? 0;
+  const parts: string[] = [];
+  if (sure) {
+    parts.push(`${plural(sure, 'staple')} (★) ${would ? 'would go' : 'went'} on every week's list`);
+  }
+  if (unsure) {
+    parts.push(
+      `${plural(unsure, 'staple')} Kitchen cannot tell ${would ? 'would stay' : 'stayed'} ` +
+        `on this week's list as ${unsure === 1 ? 'an item' : 'items'} of yours, not every week yet`,
+    );
+  }
+  return parts.length ? ` ${parts.join('; ')}.` : '';
 }
 
 /** The list's part of an answer (the server's ListMoveResult): counts, never a line. */
@@ -222,6 +243,7 @@ export function listDryWords(l: ListMove | undefined): string[] {
     then,
     `From the grocery list note: ${plural(c.bought, 'item')} ticked would stay bought, ` +
       `${plural(c.own, 'item')} of yours would carry over.` +
+      stapleWords(c, true) +
       (c.left ? ` ${plural(c.left, 'line')} would be left in the note.` : ''),
     'The list note stays as it is; its text does not change.',
   ];
@@ -242,7 +264,8 @@ export function listRunWords(l: ListMove | undefined): string[] {
   return [
     'The grocery list is worked out from the plan from now on, on Shopping.' +
       (l.note
-        ? ` Kept ${plural(c.bought, 'item')} bought and ${plural(c.own, 'item')} of yours.`
+        ? ` Kept ${plural(c.bought, 'item')} bought and ${plural(c.own, 'item')} of yours.` +
+          stapleWords(c, false)
         : ''),
   ];
 }

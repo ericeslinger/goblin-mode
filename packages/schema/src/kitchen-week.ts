@@ -19,6 +19,7 @@
 import { z } from 'zod';
 import { normalizeName } from './concepts';
 import {
+  INGREDIENT_NAME_MAX,
   INGREDIENT_SECTION_MAX,
   INGREDIENT_TEXT_STORED_MAX,
   type IngredientValue,
@@ -28,7 +29,7 @@ import {
   resolveItem,
 } from './ingredients';
 import { checklist } from './checklist';
-import { matchItem } from './match';
+import { matchItem, matchKey } from './match';
 import { type Slot, WEEKDAYS, isIsoDate, localDate, planStartFor, type Weekday } from './mealplan';
 import { Author, Timestamp } from './model';
 import {
@@ -101,6 +102,24 @@ export const ListEntry = z.object({
   state: z.enum(['bought', 'skipped', 'wanted']).optional(),
   /** The dishes it was bought for: a dish planned later reopens it. */
   for: z.array(z.string().min(1).max(DISH_KEY_MAX)).max(LIST_FOR_MAX).optional(),
+  /**
+   * What it was ticked at (review of #399, 2026-12-06): how much the
+   * row's words covered, a plain number and a parser unit, never a
+   * name. A need grown past it, or one no longer in that unit, reopens
+   * the row.
+   */
+  got: z
+    .object({
+      n: z.number().nonnegative().max(1_000_000),
+      unit: z.string().max(20).optional(),
+    })
+    .optional(),
+  /**
+   * His own item that was a ★ staple Kitchen could not tell for sure as
+   * one ingredient at the move (review of #399): shown as not every
+   * week yet, so it is never dropped without a word.
+   */
+  staple: z.literal(true).optional(),
   /** His own item's words; sealed. */
   text: sealedText(LIST_TEXT_STORED_MAX).optional(),
   /** His own item's section; sealed. */
@@ -185,17 +204,24 @@ export interface WeekDish {
  * The dishes a week's plan shops for (design 5.4 step 1): each dish of
  * each slot not made whose recipe is found (`recipeOf`, by its name as
  * the slot links it), with its own ratio. A made dinner feeds nothing.
+ * A dish whose recipe is not found, will not open or is in Trash adds
+ * its slot ("Mon dinner", never the dish's name) to `missed`, so the
+ * list can say it is short (review of #399, 2026-12-06).
  */
 export function weekDishes(
   slots: readonly Slot[],
   recipeOf: (name: string) => ListRecipe | undefined,
+  missed?: string[],
 ): WeekDish[] {
   const out: WeekDish[] = [];
   for (const s of slots) {
     if (s.made) continue;
     for (const d of s.dishes) {
       const recipe = recipeOf(d.recipe);
-      if (!recipe) continue;
+      if (!recipe) {
+        missed?.push(`${s.day} ${s.meal}`);
+        continue;
+      }
       const when = s.meal === 'dinner' ? s.day : `${s.day} ${s.meal}`;
       out.push({
         key: dishKeyOf(s.day, s.meal, recipe.id),
@@ -270,6 +296,18 @@ export interface NeedRow {
   reopened?: string[];
   /** The ingredient is on hand (`have`): a row of Check you have enough. */
   have?: boolean;
+  /** How much its words cover, in one unit, when they say: what a tick records (`got`). */
+  cover?: Amount;
+  /** Bought, and the week now wants more than it was ticked at (review of #399). */
+  more?: boolean;
+  /** His own item from a ★ staple Kitchen could not tell for sure: not every week yet. */
+  notWeekly?: boolean;
+}
+
+/** An amount in one unit, plain: a number and a parser unit, none for a count. */
+export interface Amount {
+  n: number;
+  unit?: string;
 }
 
 /** The list for a week, by section in Eric's order, To sort last. */
@@ -367,13 +405,18 @@ export function lineWording(ing: Ingredient, ratio = 1): string {
  * juice" is two amounts, summed only when their units agree, else not
  * read (never a wrong number), and resolved by what follows the "plus".
  */
-function lineWant(ing: Ingredient, ratio: number): { want: Want; text: string } {
+function lineWant(ing: Ingredient, ratio: number): { want: Want; text: string; unread?: boolean } {
   let want: Want = {};
   if (ing.quantity !== undefined) {
     const n = quantityHigh(ing.quantity) ?? ing.amount;
     if (n !== undefined) want = { n: n * ratio, ...(ing.unit ? { unit: ing.unit } : {}) };
   } else if (/^an?\s/i.test(ing.text.trim())) {
     want = { n: ratio, ...(ing.unit ? { unit: ing.unit } : {}) };
+  }
+  const further = furtherAmount(ing);
+  if (further === 'unread') return { want, text: ing.text, unread: true };
+  if (further && want.n !== undefined) {
+    want = { n: want.n + further.n * ratio, ...(want.unit ? { unit: want.unit } : {}) };
   }
   if (COMPOUND.test(ing.item)) {
     const rest = ing.item.replace(COMPOUND, '');
@@ -386,6 +429,30 @@ function lineWant(ing: Ingredient, ratio: number): { want: Want; text: string } 
     return { want, text: rest };
   }
   return { want, text: ing.text };
+}
+
+/**
+ * A further amount after the first comma (review of #399, 2026-12-06):
+ * "1 onion, plus 1 onion for garnish" wants two. Its remainder's first
+ * number counts when "plus", "and" or "+" comes just before it, or a
+ * unit or the line's own item after it ("cut into 8 wedges" does not).
+ * It is added when it is plainly the same item in the same unit; any
+ * other further amount is 'unread', so the row shows its amounts as
+ * written and never a smaller sum. Undefined when there is none.
+ */
+function furtherAmount(ing: Ingredient): Amount | 'unread' | undefined {
+  const rest = ing.note ?? '';
+  const at = rest.search(/[\d¼½¾⅓⅔⅛]/);
+  if (at === -1) return undefined;
+  const joined = /(?:^|\s)(?:plus|and|\+)\s*$/i.test(rest.slice(0, at));
+  const more = parseIngredient(rest.slice(at));
+  const item = more.item.replace(/(?:^|\s+)(?:for|to)\b.*$/i, '').trim();
+  const same = !!item && matchKey(item) === matchKey(ing.item);
+  if (!joined && more.unit === undefined && !same) return undefined;
+  const n = more.quantity !== undefined ? quantityHigh(more.quantity) : undefined;
+  if (n === undefined || (more.unit ?? undefined) !== (ing.unit ?? undefined)) return 'unread';
+  if (!same && item) return 'unread';
+  return { n, ...(more.unit ? { unit: more.unit } : {}) };
 }
 
 /** A gathered row before its words. */
@@ -404,31 +471,126 @@ interface Gathered {
   item?: string;
 }
 
+/** Words that take no plural on a list ("2 dozen eggs", "2 garlic"). */
+const UNCOUNTED = new Set([
+  'dozen',
+  'garlic',
+  'rice',
+  'flour',
+  'salt',
+  'sugar',
+  'butter',
+  'milk',
+  'water',
+  'cilantro',
+  'parsley',
+  'basil',
+  'bread',
+  'cheese',
+  'fish',
+  'yogurt',
+  'oil',
+]);
+/** Plurals no rule below makes. */
+const IRREGULAR: Record<string, string> = {
+  leaf: 'leaves',
+  loaf: 'loaves',
+  half: 'halves',
+  knife: 'knives',
+  tomato: 'tomatoes',
+  potato: 'potatoes',
+  mango: 'mangoes',
+  mouse: 'mice',
+};
+const SINGULAR = Object.fromEntries(Object.entries(IRREGULAR).map(([a, b]) => [b, a]));
+
+/** A word made plural, plainly; left as it is when it may be plural already or unsure. */
+function pluralWord(w: string): string {
+  const low = w.toLowerCase();
+  if (UNCOUNTED.has(low) || SINGULAR[low]) return w;
+  if (IRREGULAR[low]) return IRREGULAR[low];
+  if (/s$/i.test(w) || !/^[a-z]+$/i.test(w)) return w;
+  if (/(x|z|ch|sh)$/i.test(w)) return `${w}es`;
+  if (/[^aeiou]y$/i.test(w)) return `${w.slice(0, -1)}ies`;
+  return `${w}s`;
+}
+
+/** A word made singular, plainly; left as it is when unsure. */
+function singularWord(w: string): string {
+  const low = w.toLowerCase();
+  if (UNCOUNTED.has(low) || IRREGULAR[low]) return w;
+  if (SINGULAR[low]) return SINGULAR[low];
+  if (!/^[a-z]+$/i.test(w)) return w;
+  if (/[^aeiou]ies$/i.test(w)) return `${w.slice(0, -3)}y`;
+  if (/(x|z|ch|sh)es$/i.test(w)) return w.slice(0, -2);
+  if (/(ss|us|is)$/i.test(w)) return w;
+  if (/s$/i.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * A name or word said for a count (review of #399, 2026-12-06): its
+ * last word only, singular for one and plural for more, by a few plain
+ * rules ("1 onion", "2 cans"); a word it is unsure of is left as stored.
+ */
+export function countWords(name: string, n: number): string {
+  const m = /^(.*?)([^\s]+)$/.exec(name);
+  if (!m) return name;
+  return `${m[1]}${n === 1 ? singularWord(m[2]) : pluralWord(m[2])}`;
+}
+
+/** The raw sum of a gathered row in one unit, when every line was read in it. */
+function totalOf(g: Gathered): Amount | undefined {
+  const units = new Set(g.wants.map((w) => w.unit ?? ''));
+  const read = g.wants.length > 0 && !g.unread && g.wants.every((w) => w.n !== undefined);
+  if (!read || units.size !== 1) return undefined;
+  const unit = g.wants[0].unit;
+  return { n: g.wants.reduce((t, w) => t + w.n!, 0), ...(unit ? { unit } : {}) };
+}
+
 /**
  * A row's words (design 11.2 step 5): the sum rounded up to whole packs
  * then the count, the word it is sold by and its first name ("dozen
- * eggs", "2 dozen eggs", "quart buttermilk"); with no `sold` and a
- * count, the count and the name ("2 onions"); with a measure and no
- * `sold`, the name with the measure beside it. Amounts sum only in one
- * unit, every line read; otherwise each amount as written is shown, and
- * no number is made up.
+ * eggs", "2 dozen eggs", "2 quarts buttermilk"); a word with no size is
+ * only how the count is said, the count as is ("3 cans tomatoes"); with
+ * no `sold` and a count, the count and the name ("1 onion", "2
+ * onions"); with a measure and no `sold`, the name with the measure
+ * beside it. Amounts sum only in one unit, every line read; otherwise
+ * each amount as written is shown, and no number is made up. `cover`
+ * is how much the words promise, in the recipe's unit, for a tick to
+ * record (review of #399, 2026-12-06).
  */
-function rowWords(g: Gathered, ing: ListIngredient): { words: string; measure?: string } {
+function rowWords(
+  g: Gathered,
+  ing: ListIngredient,
+): { words: string; measure?: string; cover?: Amount } {
   const name = ing.names[0];
   const sold = ing.sold;
   const word = sold?.word?.trim();
-  const units = new Set(g.wants.map((w) => w.unit ?? ''));
-  const read = g.wants.length > 0 && !g.unread && g.wants.every((w) => w.n !== undefined);
-  if (read && units.size === 1) {
-    const unit = g.wants[0].unit;
-    const total = g.wants.reduce((t, w) => t + w.n!, 0);
-    if (sold && (sold.unit ?? undefined) === unit && (word || sold.size !== undefined)) {
-      const packs = Math.max(1, Math.ceil(total / (sold.size ?? 1) - 1e-9));
-      if (word) return { words: packs === 1 ? `${word} ${name}` : `${packs} ${word} ${name}` };
-      return { words: `${packs} ${name}` };
+  const total = totalOf(g);
+  if (total) {
+    const { n, unit } = total;
+    const u = unit ? { unit } : {};
+    if (sold && (sold.unit ?? undefined) === unit && word && sold.size === undefined) {
+      return { words: `${amountWords(n)} ${countWords(word, n)} ${name}`, cover: { n, ...u } };
     }
-    if (unit === undefined) return { words: `${Math.max(1, Math.ceil(total - 1e-9))} ${name}` };
-    return { words: name, measure: measureWords({ n: total, unit }) };
+    if (sold && (sold.unit ?? undefined) === unit && (word || sold.size !== undefined)) {
+      const size = sold.size ?? 1;
+      const packs = Math.max(1, Math.ceil(n / size - 1e-9));
+      const cover = { n: packs * size, ...u };
+      if (word) {
+        return {
+          words: packs === 1 ? `${word} ${name}` : `${packs} ${countWords(word, packs)} ${name}`,
+          cover,
+        };
+      }
+      return { words: `${packs} ${countWords(name, packs)}`, cover };
+    }
+    if (unit === undefined) {
+      const count = Math.max(1, Math.ceil(n - 1e-9));
+      return { words: `${count} ${countWords(name, count)}`, cover: { n: count } };
+    }
+    return { words: name, measure: measureWords({ n, unit }), cover: { n, unit } };
   }
   const known = g.wants.filter((w) => w.n !== undefined).map(measureWords);
   const words = word ? `${word} ${name}` : name;
@@ -541,7 +703,7 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
     const ratio = dish.ratio ?? 1;
     for (const line of recipeLines(dish.recipe.body)) {
       if (!line.item.trim() && !line.quantity) continue;
-      const { want, text } = lineWant(line, ratio);
+      const { want, text, unread: further } = lineWant(line, ratio);
       const res = resolveItem(text, index, dish.recipe.pins, input.pinKey?.(line.text));
       const sureId =
         res.ingredient !== undefined && res.how !== 'probably'
@@ -549,7 +711,7 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
           : undefined;
       let ing = sureId === undefined ? undefined : byId.get(sureId);
       let amount = want;
-      let unread = false;
+      let unread = !!further;
       if (ing?.from) {
         const source = heldIngredient(index, ing.from.id);
         const to = source === undefined ? undefined : byId.get(source);
@@ -598,19 +760,23 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
     const sorted = !ing || (!ing.section?.trim() && !ing.sold);
     let words: string;
     let measure: string | undefined;
+    let cover: Amount | undefined;
     if (sorted) {
       words = g.wordings.length ? [...new Set(g.wordings)].join('; ') : (ing?.names[0] ?? g.key);
+      cover = totalOf(g);
     } else {
-      ({ words, measure } = rowWords(g, ing!));
+      ({ words, measure, cover } = rowWords(g, ing!));
     }
     const section = sorted ? TO_SORT : ing!.section?.replace(/\s+/g, ' ').trim() || OTHER_SECTION;
     let state: RowState = 'open';
     let reopened: string[] | undefined;
+    let more = false;
     if (entry?.state === 'skipped') state = 'skipped';
     else if (entry?.state === 'bought') {
       const missing = g.dishKeys.filter((k) => !(entry.for ?? []).includes(k));
-      if (!missing.length) state = 'bought';
-      else reopened = missing.map((k) => g.dishes[g.dishKeys.indexOf(k)]);
+      more = short(entry.got, totalOf(g));
+      if (!missing.length && !more) state = 'bought';
+      else if (missing.length) reopened = missing.map((k) => g.dishes[g.dishKeys.indexOf(k)]);
     }
     const have = ing?.stock === 'have';
     const wanted = entry?.state === 'wanted' || (have && entry?.state === 'bought');
@@ -628,7 +794,9 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
       state,
       ...(wanted ? { wanted: true } : {}),
       ...(reopened ? { reopened } : {}),
+      ...(more ? { more: true } : {}),
       ...(have ? { have: true } : {}),
+      ...(cover ? { cover } : {}),
     };
     if (have && !wanted) enough.push(row);
     else rows.push(row);
@@ -645,6 +813,7 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
       dishKeys: [],
       lines: [],
       state: entry.done ? 'bought' : entry.state === 'skipped' ? 'skipped' : 'open',
+      ...(entry.staple ? { notWeekly: true } : {}),
     });
   }
 
@@ -666,17 +835,36 @@ export function weekNeeds(input: WeekNeedsInput): WeekList {
   };
 }
 
+/**
+ * Whether a row ticked at `got` is short of what the week now wants
+ * (review of #399, 2026-12-06): more in the same unit, or a need no
+ * longer in that unit. A tick that recorded nothing is never short.
+ */
+function short(got: Amount | undefined, now: Amount | undefined): boolean {
+  if (!got) return false;
+  if (!now || (now.unit ?? '') !== (got.unit ?? '')) return true;
+  return now.n > got.n + 1e-9;
+}
+
 /** What a list act writes: the entry for `row` as ticked, skipped or wanted, or undefined to take it off. */
 export function rowAct(
-  row: Pick<NeedRow, 'kind' | 'dishKeys' | 'have'>,
+  row: Pick<NeedRow, 'kind' | 'dishKeys' | 'have' | 'cover'>,
   act: 'bought' | 'open' | 'skipped' | 'wanted',
-): { state?: 'bought' | 'skipped' | 'wanted'; for?: string[]; done?: boolean } | undefined {
+):
+  | { state?: 'bought' | 'skipped' | 'wanted'; for?: string[]; got?: Amount; done?: boolean }
+  | undefined {
   if (row.kind === 'own') {
     if (act === 'bought') return { done: true };
     if (act === 'skipped') return { state: 'skipped' };
     return {};
   }
-  if (act === 'bought') return { state: 'bought', for: row.dishKeys.slice(0, LIST_FOR_MAX) };
+  if (act === 'bought') {
+    return {
+      state: 'bought',
+      for: row.dishKeys.slice(0, LIST_FOR_MAX),
+      ...(row.cover ? { got: { ...row.cover } } : {}),
+    };
+  }
   if (act === 'skipped') return { state: 'skipped' };
   if (act === 'wanted' || (act === 'open' && row.have)) return { state: 'wanted' };
   return undefined;
@@ -736,10 +924,45 @@ export interface ListMoveCounts {
    * week's cap.
    */
   left: number;
+  /**
+   * ★ staples made every week: their ingredient marked `weekly`, made
+   * when none has the name (review of #399, 2026-12-06).
+   */
+  staples: number;
+  /**
+   * ★ staples Kitchen could not tell for sure as one ingredient: kept
+   * as his own items this week, said not to be every week yet.
+   */
+  staplesUnsure: number;
 }
 
+/** No lines yet. */
+export const noListCounts = (): ListMoveCounts => ({
+  lines: 0,
+  bought: 0,
+  own: 0,
+  planned: 0,
+  left: 0,
+  staples: 0,
+  staplesUnsure: 0,
+});
+
 /** An entry the list's move writes, before its stamp. */
-export type MovedEntry = { state?: 'bought'; for?: string[]; text?: string; section?: string };
+export type MovedEntry = {
+  state?: 'bought';
+  for?: string[];
+  got?: Amount;
+  text?: string;
+  section?: string;
+  done?: boolean;
+  staple?: true;
+};
+
+/** An ingredient the list's move marks every week, made first when `create` says. */
+export interface WeeklyWrite {
+  id: string;
+  create?: { names: string[] };
+}
 
 /** Headings a list files under that are no section of the store. */
 const CATCH_ALL = /^(from recipes|got it|meal plan)$/i;
@@ -751,7 +974,15 @@ const CATCH_ALL = /^(from recipes|got it|meal plan)$/i;
  *
  * - a ticked line that surely is an ingredient (a name only it has, its
  *   own or another) is bought for the dishes that want it this week
- *   (`forOf`); one no ingredient surely is stays in the note, ticked;
+ *   (`forOf`), at what the week wants of it (`gotOf`); one bought as
+ *   another (`from`) is an act on that one, as its row is (review of
+ *   #399); one no ingredient surely is stays in the note, ticked;
+ * - a ★ staple (review of #399, 2026-12-06) is its ingredient marked
+ *   every week (`weekly`), made, named from the item without the star,
+ *   when no ingredient has a name like it (`idOf`, `nameOf`); one
+ *   Kitchen cannot tell for sure (a "probably", or a name two claim) is
+ *   his own item this week, without the star, marked so the list says
+ *   it is not every week yet; the star never reaches an item's words;
  * - an unticked line Eric wrote (not one the plan wrote, `wrote`) is
  *   his own item, its words as written and the heading it is under as
  *   its section (none under a catch-all heading);
@@ -761,57 +992,130 @@ const CATCH_ALL = /^(from recipes|got it|meal plan)$/i;
  */
 export function planListMove(
   body: string,
-  ingredients: readonly Pick<ListIngredient, 'id' | 'names'>[],
+  ingredients: readonly Pick<ListIngredient, 'id' | 'names' | 'from'>[],
   wrote: Readonly<Record<string, readonly string[]>>,
-  opts: { forOf?: (id: string) => string[]; room?: number; key?: () => string } = {},
-): { entries: Record<string, MovedEntry>; counts: ListMoveCounts } {
+  opts: {
+    forOf?: (id: string) => string[];
+    gotOf?: (id: string) => Amount | undefined;
+    room?: number;
+    key?: () => string;
+    idOf?: (name: string) => string;
+    nameOf?: (item: string) => string;
+  } = {},
+): { entries: Record<string, MovedEntry>; weekly: WeeklyWrite[]; counts: ListMoveCounts } {
   const index = namesIndex(ingredients);
+  const byId = new Map(ingredients.map((i) => [i.id, i]));
   const planned = new Set(
     Object.values(wrote)
       .flat()
       .map((l) => l.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim()),
   );
-  const counts: ListMoveCounts = { lines: 0, bought: 0, own: 0, planned: 0, left: 0 };
+  const counts = noListCounts();
   const entries: Record<string, MovedEntry> = {};
+  const weekly = new Map<string, WeeklyWrite>();
+  /** Ingredients this move makes, by the key of their name. */
+  const made = new Map<string, string>();
   let room = opts.room ?? WEEK_LIST_MAX;
   const key = opts.key ?? (() => ownKey());
+  const nameOf = opts.nameOf ?? ((item: string) => item);
+  /** The ingredient a line surely is, else undefined. */
+  const sureOf = (text: string) => {
+    const res = resolveItem(text, index);
+    const id =
+      res.ingredient !== undefined && res.how !== 'probably'
+        ? heldIngredient(index, res.ingredient)
+        : undefined;
+    return { res, id: id ?? made.get(matchKey(text)) };
+  };
+  /** The ingredient a ★ line is made every week as: found, made, or undefined when unsure. */
+  const stapleOf = (text: string): string | undefined => {
+    const { res, id } = sureOf(text);
+    if (id !== undefined) return id;
+    if (res.ingredient !== undefined || index.clashes.has(res.key) || !opts.idOf) return undefined;
+    const name = nameOf(matchItem(text) || res.item || text)
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!name || name.length > INGREDIENT_NAME_MAX) return undefined;
+    const id2 = opts.idOf(name);
+    if (byId.has(id2)) return undefined;
+    made.set(matchKey(text), id2);
+    made.set(matchKey(name), id2);
+    weekly.set(id2, { id: id2, create: { names: [name] } });
+    return id2;
+  };
+  /** The key an act on `id` goes under: its source's when bought as another. */
+  const actKey = (id: string) => {
+    const from = byId.get(id)?.from;
+    const source = from ? heldIngredient(index, from.id) : undefined;
+    return source !== undefined && source !== id ? source : id;
+  };
+  /** His own item, when the week has room: false when not. */
+  const own = (text: string, heading: string, more: Partial<MovedEntry> = {}) => {
+    if (!text || text.length > LIST_TEXT_MAX || room <= 0) return false;
+    const h = heading.replace(/\s+/g, ' ').trim();
+    const where = h && !CATCH_ALL.test(h) && h.length <= INGREDIENT_SECTION_MAX ? h : '';
+    entries[key()] = { text, ...(where ? { section: where } : {}), ...more };
+    room--;
+    counts.own++;
+    return true;
+  };
   for (const section of checklist(body)) {
     for (const item of section.items) {
       counts.lines++;
-      const text = item.text.trim();
+      const raw = item.text.trim();
+      const text = item.staple
+        ? raw
+            .replace(/\s*★\s*/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : raw;
+      let staple: string | undefined;
+      if (item.staple) {
+        staple = stapleOf(text);
+        if (staple !== undefined) {
+          if (!weekly.has(staple)) weekly.set(staple, { id: staple });
+          counts.staples++;
+        } else {
+          // Unsure: his own item this week, ticked as it was, not weekly yet.
+          counts.staplesUnsure++;
+          const kept = own(text, section.heading, {
+            staple: true,
+            ...(item.done ? { done: true } : {}),
+          });
+          if (!kept) counts.left++;
+          continue;
+        }
+      }
       if (item.done) {
-        const res = resolveItem(text, index);
-        const id =
-          res.ingredient !== undefined && res.how !== 'probably'
-            ? heldIngredient(index, res.ingredient)
-            : undefined;
-        if (id === undefined || (!entries[id] && room <= 0)) {
+        const sure = staple ?? sureOf(text).id;
+        if (sure === undefined) {
+          counts.left++;
+          continue;
+        }
+        const id = actKey(sure);
+        if (!entries[id] && room <= 0) {
           counts.left++;
           continue;
         }
         if (!entries[id]) room--;
         const dishes = (opts.forOf?.(id) ?? []).slice(0, LIST_FOR_MAX);
-        entries[id] = { state: 'bought', ...(dishes.length ? { for: dishes } : {}) };
+        const got = opts.gotOf?.(id);
+        entries[id] = {
+          state: 'bought',
+          ...(dishes.length ? { for: dishes } : {}),
+          ...(got ? { got } : {}),
+        };
         counts.bought++;
         continue;
       }
+      // An unticked staple is its weekly row from now on.
+      if (staple !== undefined) continue;
       if (planned.has(text)) {
         counts.planned++;
         continue;
       }
-      if (!text || text.length > LIST_TEXT_MAX || room <= 0) {
-        counts.left++;
-        continue;
-      }
-      const heading = section.heading.replace(/\s+/g, ' ').trim();
-      const where =
-        heading && !CATCH_ALL.test(heading) && heading.length <= INGREDIENT_SECTION_MAX
-          ? heading
-          : '';
-      entries[key()] = { text, ...(where ? { section: where } : {}) };
-      room--;
-      counts.own++;
+      if (!own(text, section.heading)) counts.left++;
     }
   }
-  return { entries, counts };
+  return { entries, weekly: [...weekly.values()], counts };
 }

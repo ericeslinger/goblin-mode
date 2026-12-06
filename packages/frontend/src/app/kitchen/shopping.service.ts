@@ -6,6 +6,7 @@ import {
   type ListEntryValue,
   type NeedRow,
   type RecordData,
+  OTHER_SECTION,
   SECTION_ORDER_MAX,
   TO_SORT,
   type WeekList,
@@ -119,22 +120,38 @@ export class ShoppingService {
       !!this.weekDoc()?.heard(),
   );
 
-  /** The week's dishes not made, each recipe found with its pins. */
-  readonly dishes = computed(() => {
+  /**
+   * The week's dishes not made, each recipe found with its pins; and
+   * the slots of those whose recipe could not be read (not found, will
+   * not open, in Trash), which the list is short of (review of #399).
+   */
+  private readonly week = computed(() => {
     const start = this.start();
     const plan = this.plans().find((p) => p.start === start);
-    if (!plan) return [];
-    return weekDishes(plan.slots, (name) => {
-      const id = this.notes.names().get(normalizeName(name));
-      const note = id === undefined ? undefined : this.notes.find(id);
-      if (note?.kind !== 'recipe' || note.locked) return undefined;
-      return {
-        id: note.id,
-        body: note.body,
-        ...(note.recipeMeta ? { pins: note.recipeMeta } : {}),
-      };
-    });
+    const missed: string[] = [];
+    if (!plan) return { dishes: [], missed };
+    const dishes = weekDishes(
+      plan.slots,
+      (name) => {
+        const id = this.notes.names().get(normalizeName(name));
+        const note = id === undefined ? undefined : this.notes.find(id);
+        if (note?.kind !== 'recipe' || note.locked) return undefined;
+        return {
+          id: note.id,
+          body: note.body,
+          ...(note.recipeMeta ? { pins: note.recipeMeta } : {}),
+        };
+      },
+      missed,
+    );
+    return { dishes, missed };
   });
+
+  /** The week's dishes not made, each recipe found with its pins. */
+  readonly dishes = computed(() => this.week().dishes);
+
+  /** The slots ("Tue lunch") of dishes whose recipe could not be read. */
+  readonly missed = computed(() => this.week().missed);
 
   /** The week's list, computed; undefined until ready. */
   readonly list = computed<WeekList | undefined>(() => {
@@ -213,7 +230,9 @@ export class ShoppingService {
         {
           ...(e.state ? { state: e.state } : {}),
           ...(e.for ? { for: [...e.for] } : {}),
+          ...(e.got ? { got: { ...e.got } } : {}),
           ...(e.done ? { done: true } : {}),
+          ...(e.staple ? { staple: true as const } : {}),
           ...(isOwnKey(k) && e.text !== undefined ? { text: e.text } : {}),
           ...(isOwnKey(k) && e.section !== undefined ? { section: e.section } : {}),
           at: now,
@@ -248,13 +267,45 @@ export class ShoppingService {
     );
   }
 
+  /** Whether a row's ingredient is on every week's list. */
+  weekly(row: NeedRow): boolean {
+    return !!(row.ingredient && this.ingredients.find(row.ingredient)?.weekly);
+  }
+
+  /**
+   * Every week, or not (review of #399, 2026-12-06): a row's ingredient
+   * marked on every week's list (`weekly`), or taken off it. A line no
+   * ingredient surely is, and one of his own items, becomes an
+   * ingredient of its name first (his item filed under its section) and
+   * his item leaves the list, the ingredient's row in its place.
+   */
+  everyWeek(row: NeedRow, on: boolean): Refusal {
+    if (row.ingredient) return this.ingredients.update(row.ingredient, { weekly: on });
+    if (!on) return undefined;
+    const name = row.kind === 'own' ? row.words : (row.item ?? row.words);
+    const had = this.ingredients.named(name);
+    let id = had?.id;
+    if (!id) {
+      const made = this.ingredients.add(name);
+      if ('refused' in made) return made.refused;
+      id = made.id;
+    }
+    const section = row.kind === 'own' && row.section !== OTHER_SECTION ? row.section : undefined;
+    const refused = this.ingredients.update(id, {
+      weekly: true,
+      ...(section && !had?.section ? { section } : {}),
+    });
+    if (refused) return refused;
+    return row.kind === 'own' ? this.write({}, [`list.${row.key}`]) : undefined;
+  }
+
   /** One act on a row: its entry written, or taken off. */
   private act(row: NeedRow, act: 'bought' | 'open' | 'skipped' | 'wanted'): Refusal {
     const entry = rowAct(row, act);
     const path = `list.${row.key}`;
     if (!entry) return this.write({}, [path]);
     // A merge: what the entry no longer says goes, his words stay.
-    const gone = (['state', 'for', 'done'] as const)
+    const gone = (['state', 'for', 'got', 'done'] as const)
       .filter((f) => !(f in entry))
       .map((f) => `${path}.${f}`);
     return this.write({ [row.key]: { ...entry, at: new Date() } }, gone);

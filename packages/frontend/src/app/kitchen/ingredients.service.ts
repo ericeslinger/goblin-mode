@@ -130,6 +130,13 @@ export class IngredientsService {
     return v?.movedAt?.toMillis?.();
   });
 
+  /** When the list moved, in ms, once its mark is read; undefined before or without one. */
+  readonly listMovedAt = computed(() => {
+    const v = this.listMark()?.read()?.value as
+      { movedAt?: { toMillis?: () => number } } | undefined;
+    return v?.movedAt?.toMillis?.();
+  });
+
   /** Every ingredient read, a held write laid over it. */
   readonly reads = computed(() => this.live()?.reads() ?? []);
   /** The cache or the server has answered. */

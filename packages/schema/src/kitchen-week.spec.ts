@@ -18,6 +18,7 @@ import {
   orderSections,
   planListMove,
   ownItemRefusal,
+  countWords,
   ownKey,
   rowAct,
   shoppingWeek,
@@ -198,7 +199,7 @@ describe("Eric's examples", () => {
   });
 
   it('leaves off what is always on hand', () => {
-    expect(words(needs([dish('Soup', ['1 tsp salt', '1 onion'])]))).toEqual(['1 onions']);
+    expect(words(needs([dish('Soup', ['1 tsp salt', '1 onion'])]))).toEqual(['1 onion']);
   });
 
   it('puts an ingredient with neither section nor how it is sold under To sort, in recipe words', () => {
@@ -261,7 +262,7 @@ describe('the week', () => {
     };
     const dishes = weekDishes(planSlots(body, '2026-12-07'), (n) => recipes[n.toLowerCase()]);
     expect(dishes.map((d) => [d.label, d.ratio])).toEqual([['Dal (Tue)', 0.5]]);
-    expect(words(needs(dishes))).toEqual(['1 onions']);
+    expect(words(needs(dishes))).toEqual(['1 onion']);
   });
 
   it('shops for the newest week planned from this one on', () => {
@@ -317,7 +318,8 @@ describe('the acts', () => {
     const chili = dish('Chili', ['2 onions']);
     const first = needs([chili]);
     const act = rowAct(first.rows[0], 'bought')!;
-    expect(act).toEqual({ state: 'bought', for: [chili.key] });
+    // What it was ticked at, plain: a count, no name (review of #399).
+    expect(act).toEqual({ state: 'bought', for: [chili.key], got: { n: 2 } });
     const list = { 'i-onions': act };
     expect(needs([chili], { list }).rows[0].state).toBe('bought');
     const later = needs([chili, dish('Dal', ['1 onion'], 'Tue')], { list });
@@ -424,7 +426,15 @@ describe('planListMove (#392 stage 4a)', () => {
       'o-0000000000000003': { text: '*coffee' },
     });
     // A name two claim and one no ingredient has stay ticked in the note.
-    expect(counts).toEqual({ lines: 8, bought: 2, own: 3, planned: 1, left: 2 });
+    expect(counts).toEqual({
+      lines: 8,
+      bought: 2,
+      own: 3,
+      planned: 1,
+      left: 2,
+      staples: 0,
+      staplesUnsure: 0,
+    });
   });
 
   it('keeps to the room the week has', () => {
@@ -432,5 +442,163 @@ describe('planListMove (#392 stage 4a)', () => {
     const { counts } = planListMove(BODY, ings, {}, { room: 2, key });
     expect(counts.bought + counts.own).toBe(2);
     expect(counts.left).toBe(6);
+  });
+});
+
+// The review of #399 (2026-12-06): never a smaller amount than needed,
+// a tick that reopens when the week wants more, counts said plainly,
+// the dishes that could not be read, and the ★ staples through the move.
+describe('never short (review of #399)', () => {
+  it('reads a further amount after the comma: the same item adds, another is not summed', () => {
+    expect(words(needs([dish('Soup', ['1 onion, plus 1 onion for garnish'])]))).toEqual([
+      '2 onions',
+    ]);
+    expect(words(needs([dish('Soup', ['1 onion, plus 1 for garnish'])]))).toEqual(['2 onions']);
+    // Another unit: each amount as written, never "1 cup" alone.
+    expect(row(needs([dish('Cake', ['1 cup flour, plus 2 tbsp'])]), 'i-flour')).toMatchObject({
+      words: 'flour',
+      measure: '1 cup + more',
+    });
+    // Not a further amount of it: read as before.
+    expect(words(needs([dish('Fish', ['1 lemon, cut into 8 wedges'])]))).toEqual(['1 lemon']);
+  });
+
+  it('says a count with a word and no size as is, and plurals plainly', () => {
+    const tomatoes = ING('i-tomatoes', ['tomatoes'], { section: 'Cans', sold: { word: 'can' } });
+    const l = (line: string) =>
+      words(needs([dish('Sauce', [line])], { ingredients: [...KITCHEN, tomatoes] }));
+    expect(l('3 tomatoes')).toEqual(['3 cans tomatoes']);
+    expect(l('1 tomatoes')).toEqual(['1 can tomatoes']);
+    expect(words(needs([dish('Cake', ['13 eggs'])]))).toEqual(['2 dozen eggs']);
+    const big = needs([dish('Waffles', ['6 cups buttermilk'])]);
+    expect(words(big)).toEqual(['2 quarts buttermilk']);
+  });
+
+  it('makes a last word singular or plural, leaving one it is unsure of', () => {
+    expect(countWords('onions', 1)).toBe('onion');
+    expect(countWords('onion', 2)).toBe('onions');
+    expect(countWords('green onions', 1)).toBe('green onion');
+    expect(countWords('cherries', 1)).toBe('cherry');
+    expect(countWords('tomatoes', 1)).toBe('tomato');
+    expect(countWords('bunch', 2)).toBe('bunches');
+    expect(countWords('dozen', 2)).toBe('dozen');
+    expect(countWords('garlic', 2)).toBe('garlic');
+    expect(countWords('glass', 1)).toBe('glass');
+    expect(countWords('eggs', 3)).toBe('eggs');
+  });
+
+  it('reopens a tick when the week wants more than it was ticked at', () => {
+    const chili = dish('Chili', ['2 onions']);
+    const act = rowAct(needs([chili]).rows[0], 'bought')!;
+    const list = { 'i-onions': act };
+    // The ratio doubled: four onions where two were bought.
+    const doubled = needs([{ ...chili, ratio: 2 }], { list });
+    expect(doubled.rows[0]).toMatchObject({ state: 'open', more: true });
+    expect(doubled.rows[0].reopened).toBeUndefined();
+    // Fewer is still bought.
+    expect(needs([{ ...chili, ratio: 0.5 }], { list }).rows[0].state).toBe('bought');
+    // A pack covers what it holds: a dozen ticked at 3 eggs covers 10.
+    const cake = dish('Cake', ['3 eggs']);
+    const eggs = { 'i-eggs': rowAct(needs([cake]).rows[0], 'bought')! };
+    expect(eggs['i-eggs'].got).toEqual({ n: 12 });
+    expect(needs([{ ...cake, ratio: 10 / 3 }], { list: eggs }).rows[0].state).toBe('bought');
+    expect(needs([{ ...cake, ratio: 5 }], { list: eggs }).rows[0].more).toBe(true);
+  });
+
+  it('reopens a tick whose need is no longer in the unit it was ticked in', () => {
+    const bread = dish('Bread', ['2 cups flour']);
+    const list = { 'i-flour': rowAct(needs([bread]).rows[0], 'bought')! };
+    expect(list['i-flour'].got).toEqual({ n: 2, unit: 'cup' });
+    const mixed = needs([bread], { list });
+    expect(mixed.rows[0].state).toBe('bought');
+    const more = needs(
+      [
+        {
+          ...bread,
+          recipe: { ...bread.recipe, body: '## Ingredients\n- 2 cups flour\n- 50 g flour\n' },
+        },
+      ],
+      { list },
+    );
+    expect(more.rows[0]).toMatchObject({ state: 'open', more: true });
+  });
+
+  it('marks his own item from an unsure staple as not every week yet', () => {
+    const l = needs([], { list: { 'o-1': { text: 'oat milk', staple: true } } });
+    expect(l.rows[0]).toMatchObject({ kind: 'own', words: 'oat milk', notWeekly: true });
+  });
+
+  it('names the slots of dishes whose recipe could not be read, never the dish', () => {
+    const missed: string[] = [];
+    const dishes = weekDishes(
+      planSlots(
+        '- [ ] Mon dinner: [[Chili]]\n- [ ] Tue lunch: [[Gone]]\n- [ ] Wed dinner: out\n',
+        '2026-12-07',
+      ),
+      (n) => (n === 'Chili' ? { id: 'r1', body: '## Ingredients\n- 2 onions\n' } : undefined),
+      missed,
+    );
+    expect(dishes).toHaveLength(1);
+    expect(missed).toEqual(['Tue lunch']);
+  });
+});
+
+describe('planListMove, the staples (review of #399)', () => {
+  const ings = [
+    { id: 'i-milk', names: ['milk'] },
+    { id: 'i-rice', names: ['rice'] },
+    { id: 'i-a', names: ['green onion'] },
+    { id: 'i-b', names: ['scallions', 'green onion'] },
+    { id: 'i-lemons', names: ['lemons'] },
+    { id: 'i-juice', names: ['lemon juice'], from: { id: 'i-lemons' } },
+  ];
+  let n = 0;
+  const key = () => `o-${String(++n).padStart(16, '0')}`;
+  const idOf = (name: string) => `i-new-${matchKey(name).replace(/[^a-z0-9]+/g, '-')}`;
+
+  it('marks a sure staple every week, makes one no ingredient names, keeps an unsure one', () => {
+    n = 0;
+    const body = [
+      '## Dairy',
+      '- [ ] milk ★',
+      '- [x] rice ★',
+      '- [ ] ★ sourdough',
+      '- [ ] green onion ★',
+      '- [ ] onions',
+      '',
+    ].join('\n');
+    const { entries, weekly, counts } = planListMove(body, ings, {}, { key, idOf });
+    expect(weekly).toEqual([
+      { id: 'i-milk' },
+      { id: 'i-rice' },
+      { id: 'i-new-sourdough', create: { names: ['sourdough'] } },
+    ]);
+    expect(entries).toEqual({
+      'i-rice': { state: 'bought' },
+      // A name two claim: his own item, no star, not every week yet.
+      'o-0000000000000001': { text: 'green onion', section: 'Dairy', staple: true },
+      'o-0000000000000002': { text: 'onions', section: 'Dairy' },
+    });
+    expect(JSON.stringify(entries)).not.toContain('★');
+    expect(counts).toMatchObject({ lines: 5, bought: 1, own: 2, staples: 3, staplesUnsure: 1 });
+  });
+
+  it('counts a staple it cannot make as unsure when no ids can be made (a dry run without keys)', () => {
+    n = 0;
+    const { weekly, counts } = planListMove('- [ ] sourdough ★\n', ings, {}, { key });
+    expect(weekly).toEqual([]);
+    expect(counts).toMatchObject({ staples: 0, staplesUnsure: 1, own: 1 });
+  });
+
+  it('files a ticked line bought as another on that one, with what it was ticked at', () => {
+    const { entries } = planListMove(
+      '- [x] lemon juice\n',
+      ings,
+      {},
+      {
+        gotOf: (id) => (id === 'i-lemons' ? { n: 2 } : undefined),
+      },
+    );
+    expect(entries).toEqual({ 'i-lemons': { state: 'bought', got: { n: 2 } } });
   });
 });

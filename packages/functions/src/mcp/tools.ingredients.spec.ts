@@ -110,6 +110,17 @@ describe('update_ingredient', () => {
     expect(summaries().join(' ')).not.toMatch(/eggs|Dairy/);
   });
 
+  // On every week's list, the old list's ★ staple (review of #399, 2026-12-06).
+  it('puts an ingredient on every week’s list, and takes it off', async () => {
+    const t = tools();
+    const on = await t.updateIngredient({ name: 'milk', weekly: true });
+    expect(on.ingredient).toMatchObject({ name: 'milk', weekly: true });
+    expect(ingredient('milk')).toMatchObject({ weekly: true });
+    const off = await t.updateIngredient({ name: 'milk', weekly: false });
+    expect(off.ingredient).not.toHaveProperty('weekly');
+    expect(ingredient('milk')?.weekly).toBeUndefined();
+  });
+
   it('says names were added, naming none (review of #396)', async () => {
     const t = tools();
     await t.updateIngredient({ name: 'olive oil' });
