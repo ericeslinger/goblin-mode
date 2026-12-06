@@ -8,6 +8,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { madeHistory } from './week.service';
+import { IngredientsService } from './ingredients.service';
 import { Router, RouterLink } from '@angular/router';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService } from '../notes/notes.service';
@@ -195,6 +197,7 @@ export class KitchenRecipes {
   protected readonly notes = inject(NotesService);
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
+  private readonly ingredients = inject(IngredientsService);
 
   protected readonly query = signal('');
   protected readonly sort = signal<RecipeSort>('name');
@@ -205,7 +208,13 @@ export class KitchenRecipes {
   private readonly name = viewChild<ElementRef<HTMLInputElement>>('name');
 
   protected readonly recipes = computed(() =>
-    recipeRows(this.notes.notes(), this.notes.made(), this.query(), this.sort()),
+    recipeRows(
+      this.notes.notes(),
+      // Made lately from the weeks once the plan has moved (#392 stage 4b).
+      madeHistory(this.ingredients, this.injector, this.notes),
+      this.query(),
+      this.sort(),
+    ),
   );
 
   protected startAdding(): void {

@@ -42,7 +42,7 @@ export type Stop = () => void;
 
 /** A query as plain data; the adapter builds the SDK's constraints. */
 export interface Query {
-  where?: readonly (readonly [field: string, op: '==' | 'in' | '<=', value: unknown])[];
+  where?: readonly (readonly [field: string, op: '==' | 'in' | '<=' | '>=', value: unknown])[];
   /** One field, ascending unless 'desc'. */
   orderBy?: readonly [field: string, dir?: 'asc' | 'desc'];
   limit?: number;

@@ -36,6 +36,8 @@ import { SEALED_LEFT_OUT, shownTitle } from '../note-text';
 import { ToolError } from '../tool-error';
 import { cutsOf, joined } from '../verbatim';
 import type { ToolsContext } from './context';
+import { movedListRefusal } from './kitchen';
+import { movedPlanRefusal } from './week';
 import {
   type Data,
   MAX_NAME,
@@ -290,6 +292,19 @@ export async function getBacklinks(ctx: ToolsContext, args: { id: string }) {
  * a sealed one as "Sealed note", for a caller that stores the answer
  * (proposalAccepted's outcome line); the tool's own answer is opened.
  */
+/**
+ * Refuses to change a note Kitchen no longer reads (#392 stage 4b,
+ * 2026-12-06): the old grocery list note once the list is computed and
+ * an old meal plan note once the plan has moved. Split, merge, refile
+ * and link_notes's note change its text or filing, which nothing would
+ * read; archiving it stays open (archive_note).
+ */
+async function refuseMoved(ctx: ToolsContext, id: string, note: Data, tx: Transaction) {
+  const why =
+    (await movedListRefusal(ctx, id, note, tx)) ?? (await movedPlanRefusal(ctx, id, note, tx));
+  if (why) throw new ToolError(why);
+}
+
 export async function linkNotes(
   ctx: ToolsContext,
   args: { from: string; to: string[] },
@@ -305,6 +320,7 @@ export async function linkNotes(
     }
     const [from, ...tos] = snaps;
     const current = from.data()!;
+    await refuseMoved(ctx, from.id, current, tx);
     const body = String(current['body'] ?? '');
     const linked = new Set(resolveLinks(targetsOf(body), index));
     const names: string[] = [];
@@ -365,6 +381,7 @@ export async function splitNote(ctx: ToolsContext, args: { id: string; parts: st
     const current = doc.data()!;
     if (current['archived'] === true) throw new ToolError(`note ${args.id} is archived`);
     if (current['kind'] !== 'text') throw new ToolError('only a text note can be split');
+    await refuseMoved(ctx, args.id, current, tx);
     const cuts = cutsOf(String(current['body'] ?? ''), args.parts);
     if (typeof cuts === 'string') throw new ToolError(cuts);
     const [first, ...rest] = cuts;
@@ -471,6 +488,7 @@ export async function mergeNotes(
       if (inTrash(snap.known())) throw trashError(snap.id);
       if (snap.get('archived') === true) throw new ToolError(`note ${snap.id} is archived`);
       if (snap.get('kind') !== 'text') throw new ToolError('only text notes can be merged');
+      await refuseMoved(ctx, snap.id, snap.data()!, tx);
     }
     const originals = snaps.map((s) => ({ id: s.id, data: s.data()!, forms: s.forms }));
     const first = originals[0].data;
@@ -588,6 +606,7 @@ export async function refile(
     if (!doc.exists) throw new ToolError(`no note ${args.id}`);
     if (inTrash(doc.known())) throw trashError(args.id);
     const current = doc.data()!;
+    await refuseMoved(ctx, args.id, current, tx);
     const concept = current['kind'] === 'concept';
     if (!concept && (args.type || args.addSynonyms?.length))
       throw new ToolError('only a concept has a type and other names');

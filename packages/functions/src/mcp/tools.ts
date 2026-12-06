@@ -99,6 +99,7 @@ import {
   suggestRecipes,
   updatePantry,
 } from './tools/kitchen';
+import { movedPlanRefusal } from './tools/week';
 import {
   archiveNote,
   createConcept,
@@ -357,6 +358,8 @@ export class NotesTools {
 
   /** Notes `ids` in `tx`, in order, their text opened. */
   private async readNotes(ids: readonly string[], tx: Transaction): Promise<NoteSnap[]> {
+    // Firestore's getAll refuses to be asked for no documents.
+    if (!ids.length) return [];
     const snaps = await tx.getAll(...ids.map((id) => this.notes().doc(id)));
     return Promise.all(snaps.map(async (s) => this.seen(await NoteSnap.open(this.codec, s))));
   }
@@ -794,6 +797,13 @@ export class NotesTools {
       if (!doc.exists) throw new ToolError(`no note ${args.id}`);
       if (inTrash(doc.known())) throw trashError(args.id);
       const current = doc.data()!;
+      // An old meal plan note once the plan has moved (#392 stage 4b,
+      // 2026-12-06): only archiving it, as the rules allow the app.
+      const changes = Object.entries(args).filter(([k, v]) => k !== 'id' && v !== undefined);
+      if (changes.some(([k]) => k !== 'archived')) {
+        const shut = await movedPlanRefusal(this.ctx, args.id, current, tx);
+        if (shut) throw new ToolError(shut);
+      }
       const update: Data = {
         updatedAt: Timestamp.fromMillis(this.now()),
         ...this.by(),
@@ -983,8 +993,12 @@ export class NotesTools {
       if (inTrash(doc.known())) throw trashError(id);
       const current = doc.data()!;
       if (current['archived'] === true) throw new ToolError(`note ${id} is archived`);
-      // The old grocery list note once the list is computed (review of #399).
-      const moved = await movedListRefusal(this.ctx, id, current, tx);
+      // The old grocery list note once the list is computed (review of
+      // #399), and an old meal plan note once the plan has moved (#392
+      // stage 4b, 2026-12-06).
+      const moved =
+        (await movedListRefusal(this.ctx, id, current, tx)) ??
+        (await movedPlanRefusal(this.ctx, id, current, tx));
       if (moved) throw new ToolError(moved);
       // The title is the summary's only: a sealed one goes in as "a sealed note".
       const result = edit(String(current['body'] ?? ''), titleIn(current['title'], doc.forms));

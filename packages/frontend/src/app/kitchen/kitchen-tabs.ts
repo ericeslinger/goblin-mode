@@ -20,9 +20,11 @@ export function kitchenTabOf(
   isList: (note: NoteRecord) => boolean,
   /** The pantry has moved to stock (#392 stage 3): its old note is a note like any. */
   pantryMoved = false,
+  /** The plan has moved to the weeks (#392 stage 4b): an old plan note is a note like any. */
+  planMoved = false,
 ): KitchenTab | undefined {
   if (!note || !kitchenOn) return undefined;
-  if (note.kind === 'mealplan') return 'meals';
+  if (note.kind === 'mealplan') return planMoved ? undefined : 'meals';
   if (note.kind === 'pantry') return pantryMoved ? undefined : 'pantry';
   return isList(note) ? 'shopping' : undefined;
 }

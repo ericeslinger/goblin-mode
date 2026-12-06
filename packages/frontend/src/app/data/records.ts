@@ -314,8 +314,17 @@ export class RecordStore<T> {
     else this.seen.set(`${uid}/${id}`, data);
   }
 
-  /** The records `query` finds, live; reopened whenever the key changes. */
-  listen(uid: string, query: Query = {}): RecordQuery<T> {
+  /**
+   * The records `query` finds, live; reopened whenever the key changes.
+   * A record only held shows in a read of the whole collection, or, with
+   * `held`, in a filtered one when its id passes it (review of #400: a
+   * week planned offline before the key, by its first day).
+   */
+  listen(
+    uid: string,
+    query: Query = {},
+    opts: { held?: (id: string) => boolean } = {},
+  ): RecordQuery<T> {
     const raw = signal<readonly { id: string; data: Data }[]>([]);
     const heard = signal(false);
     const whole = !query.where?.length && query.limit === undefined;
@@ -342,14 +351,30 @@ export class RecordStore<T> {
         const docs = raw();
         const reads = docs.map((d) => this.overlaid(d.id, this.read(uid, d.id, d.data), writes)!);
         // A record only held shows in a read of the whole collection.
-        if (query.where?.length) return reads;
+        if (query.where?.length && !opts.held) return reads;
         const ids = new Set(docs.map((d) => d.id));
-        const only = [...new Set(writes.map((w) => w.id))].filter((id) => !ids.has(id));
+        const only = [...new Set(writes.map((w) => w.id))].filter(
+          (id) => !ids.has(id) && (!query.where?.length || opts.held!(id)),
+        );
         return [...reads, ...only.flatMap((id) => this.overlaid(id, undefined, writes) ?? [])];
       }),
       heard: heard.asReadonly(),
       stop,
     };
+  }
+
+  /**
+   * The records `query` finds, read once through the cache (review of
+   * #400, 2026-12-06: the weeks older than the live ones, for made
+   * history), held writes laid over them. Never waited on for input.
+   */
+  async readOnce(uid: string, query: Query = {}): Promise<RecordRead<T>[]> {
+    const docs = await this.db.getDocs(this.pathOf(uid), query);
+    const writes = this.host.heldIn(uid, this.collection);
+    return docs.map((d) => {
+      this.heard(uid, d.id, d.data);
+      return this.overlaid(d.id, this.read(uid, d.id, d.data), writes)!;
+    });
   }
 
   /** Record `id`, live. */

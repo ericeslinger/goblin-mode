@@ -10,6 +10,7 @@ import {
   KitchenMoveDef,
   PANTRY_MOVED,
   LIST_MOVED,
+  PLAN_MOVED,
   type StockWrite,
   cleanNames,
   ingredientId,
@@ -67,6 +68,7 @@ export class IngredientsService {
   private readonly live = signal<RecordQuery<IngredientValue> | undefined>(undefined);
   private readonly mark = signal<RecordDocQuery<unknown> | undefined>(undefined);
   private readonly listMark = signal<RecordDocQuery<unknown> | undefined>(undefined);
+  private readonly planMark = signal<RecordDocQuery<unknown> | undefined>(undefined);
 
   constructor() {
     effect((onCleanup) => {
@@ -80,13 +82,18 @@ export class IngredientsService {
       this.live.set(query);
       this.mark.set(moved);
       this.listMark.set(listed);
+      // The plan's move mark (#392 stage 4b).
+      const planned = untracked(() => this.moves.listenDoc(uid, PLAN_MOVED));
+      this.planMark.set(planned);
       onCleanup(() => {
         query.stop();
         moved.stop();
         listed.stop();
+        planned.stop();
         this.live.set(undefined);
         this.mark.set(undefined);
         this.listMark.set(undefined);
+        this.planMark.set(undefined);
       });
     });
   }
@@ -117,6 +124,21 @@ export class IngredientsService {
    */
   readonly listMoved = computed<boolean | undefined>(() => {
     const mark = this.listMark();
+    if (!mark?.heard()) return undefined;
+    return mark.read() !== undefined;
+  });
+
+  /**
+   * Whether this gardener's plan is on the weeks' records (#392 stage
+   * 4b, 2026-12-06): the mark `kitchenMoves/plan`, which the move writes
+   * in the same commit as the weeks' slots. Undefined until answered:
+   * the week then shows that it is opening and Tonight and made history
+   * wait, rather than read the notes of a moved gardener. True, the week
+   * is its record and the old plan notes open read only; false, exactly
+   * as before.
+   */
+  readonly planMoved = computed<boolean | undefined>(() => {
+    const mark = this.planMark();
     if (!mark?.heard()) return undefined;
     return mark.read() !== undefined;
   });

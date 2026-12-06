@@ -24,6 +24,7 @@ function setup(notes: NoteRecord[], listId?: string) {
   const grocery = {
     listId: signal(listId),
     listWhere: signal('note'),
+    planWhere: signal('note'),
     makeList: vi.fn(() => 'made'),
     remember: vi.fn(),
     bought: vi.fn(() => ({ done: [] as string[] })),

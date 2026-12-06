@@ -39,11 +39,17 @@ import {
   rowAct,
   shoppingWeek,
   weekDishes,
+  type PlanSlot,
+  type WeekDish,
+  recordWeekDishes,
+  weekSlots,
   weekNeeds,
 } from '@mossgoblin/schema';
 import { Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
+import type { NoteSnap } from '../note-text';
 import type { ToolsContext } from './context';
+import { planMoved } from './week';
 import type { RecordBatchWrite } from '../records';
 import { type Ingredients, ingredientsOf, pantryMoved, stockRecordWrites } from './ingredient';
 import { inTrash, webLabel } from './shared';
@@ -72,8 +78,33 @@ function pinsOf(meta: unknown): RecipeMetaValue | undefined {
   return parsed.success ? (parsed.data as RecipeMetaValue) : undefined;
 }
 
-/** Every meal plan not in Trash, by first day, with its slots. */
-async function plans(ctx: ToolsContext): Promise<{ start: string; slots: Slot[] }[]> {
+/** The weeks planned, by first day, with their slots. */
+type Plans =
+  | { moved: false; weeks: { start: string; slots: Slot[] }[] }
+  | { moved: true; weeks: { start: string; slots: PlanSlot[] }[] };
+
+/**
+ * The weeks planned: the weeks' records once the plan has moved (#392
+ * stage 4b, 2026-12-06), every slot each holds; before, every meal plan
+ * note not in Trash.
+ */
+async function plans(ctx: ToolsContext): Promise<Plans> {
+  if (await planMoved(ctx)) {
+    const records = await ctx.records(KitchenWeekDef).query({});
+    return {
+      moved: true,
+      weeks: records.flatMap((r) => {
+        const v = r.value as { start?: string; slots?: Record<string, unknown> } | undefined;
+        if (!v?.start || !isIsoDate(v.start)) return [];
+        return [{ start: v.start, slots: weekSlots(v.start, v.slots, []) }];
+      }),
+    };
+  }
+  return { moved: false, weeks: await planNotes(ctx) };
+}
+
+/** Every meal plan note not in Trash, by first day, with its slots. */
+async function planNotes(ctx: ToolsContext): Promise<{ start: string; slots: Slot[] }[]> {
   const docs = await ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan'));
   return docs.flatMap((d) => {
     const known = d.known();
@@ -91,7 +122,7 @@ async function plans(ctx: ToolsContext): Promise<{ start: string; slots: Slot[] 
  */
 export async function listWeek(ctx: ToolsContext, date?: string): Promise<string> {
   const config = configOf((await ctx.db.doc(paths.modules(ctx.uid)).get()).get('kitchen.config'));
-  const all = await plans(ctx);
+  const all = (await plans(ctx)).weeks;
   if (date !== undefined) {
     if (!isIsoDate(date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
     return planStartFor(
@@ -139,38 +170,19 @@ export async function computeWeek(
     .catch(() => {
       throw new ToolError('your data key is not available here yet; try again in a minute');
     });
-  const plan = (await plans(ctx)).find((p) => p.start === start);
-  const names = await ctx.names();
-  const recipes = new Map<string, { id: string; body: string; pins?: RecipeMetaValue } | null>();
-  /** An imported recipe's label, by its id. */
-  const web = new Map<string, string>();
-  for (const s of plan?.slots ?? []) {
-    for (const d of s.dishes) {
-      const name = normalizeName(d.recipe);
-      if (recipes.has(name)) continue;
-      const id = names.get(name);
-      const doc = id === undefined ? undefined : await ctx.readNote(id);
-      const known = doc?.exists && !doc.locked ? doc.known() : undefined;
-      if (!known || known['kind'] !== 'recipe' || inTrash(known)) {
-        recipes.set(name, null);
-        continue;
-      }
-      const pins = pinsOf(known['meta']);
-      const label = webLabel(known).fromWeb;
-      if (label) web.set(doc!.id, label);
-      recipes.set(name, {
-        id: doc!.id,
-        body: String(known['body'] ?? ''),
-        ...(pins ? { pins } : {}),
-      });
-    }
-  }
+  const all = await plans(ctx);
   const missed: string[] = [];
-  const dishes = weekDishes(
-    plan?.slots ?? [],
-    (name) => recipes.get(normalizeName(name)) ?? undefined,
-    missed,
-  );
+  const { dishes, web } = all.moved
+    ? await recordDishes(
+        ctx,
+        all.weeks.find((p) => p.start === start),
+        missed,
+      )
+    : await noteDishes(
+        ctx,
+        all.weeks.find((p) => p.start === start),
+        missed,
+      );
   const dishWeb = new Map(
     dishes.flatMap((d) => (web.has(d.recipe.id) ? [[d.key, web.get(d.recipe.id)!]] : [])),
   );
@@ -198,6 +210,80 @@ export async function computeWeek(
       pinKey: keyed.pinKey,
     });
   return { start, list: over(entries), entries, ings: ingredients, over, missed, fromWeb };
+}
+
+/** A recipe note as the list reads it, or undefined when it cannot be read. */
+function listRecipeOf(
+  doc: NoteSnap | undefined,
+):
+  | { recipe: { id: string; body: string; pins?: RecipeMetaValue; title: string }; web?: string }
+  | undefined {
+  const known = doc?.exists && !doc.locked ? doc.known() : undefined;
+  if (!known || known['kind'] !== 'recipe' || inTrash(known)) return undefined;
+  const pins = pinsOf(known['meta']);
+  return {
+    recipe: {
+      id: doc!.id,
+      title: String(known['title'] ?? ''),
+      body: String(known['body'] ?? ''),
+      ...(pins ? { pins } : {}),
+    },
+    ...(webLabel(known).fromWeb ? { web: webLabel(known).fromWeb } : {}),
+  };
+}
+
+/** A week's record's dishes (#392 stage 4b), by recipe id: a renamed recipe stays. */
+async function recordDishes(
+  ctx: ToolsContext,
+  plan: { slots: PlanSlot[] } | undefined,
+  missed: string[],
+): Promise<{ dishes: WeekDish[]; web: Map<string, string> }> {
+  const ids = [...new Set((plan?.slots ?? []).flatMap((s) => s.dishes.map((d) => d.recipe)))];
+  const read = new Map<string, ReturnType<typeof listRecipeOf>>();
+  for (const id of ids) read.set(id, listRecipeOf(await ctx.readNote(id)));
+  const web = new Map<string, string>();
+  for (const [id, r] of read) if (r?.web) web.set(id, r.web);
+  const dishes = recordWeekDishes(plan?.slots ?? [], (id) => read.get(id)?.recipe, missed);
+  return { dishes, web };
+}
+
+/** A plan note's dishes, by name, as before the plan moved. */
+async function noteDishes(
+  ctx: ToolsContext,
+  plan: { slots: Slot[] } | undefined,
+  missed: string[],
+): Promise<{ dishes: WeekDish[]; web: Map<string, string> }> {
+  const names = await ctx.names();
+  const recipes = new Map<string, { id: string; body: string; pins?: RecipeMetaValue } | null>();
+  /** An imported recipe's label, by its id. */
+  const web = new Map<string, string>();
+  for (const s of plan?.slots ?? []) {
+    for (const d of s.dishes) {
+      const name = normalizeName(d.recipe);
+      if (recipes.has(name)) continue;
+      const id = names.get(name);
+      const doc = id === undefined ? undefined : await ctx.readNote(id);
+      const known = doc?.exists && !doc.locked ? doc.known() : undefined;
+      if (!known || known['kind'] !== 'recipe' || inTrash(known)) {
+        recipes.set(name, null);
+        continue;
+      }
+      const pins = pinsOf(known['meta']);
+      const label = webLabel(known).fromWeb;
+      if (label) web.set(doc!.id, label);
+      recipes.set(name, {
+        id: doc!.id,
+        body: String(known['body'] ?? ''),
+        ...(pins ? { pins } : {}),
+      });
+    }
+  }
+  const dishes = weekDishes(
+    plan?.slots ?? [],
+    (name) => recipes.get(normalizeName(name)) ?? undefined,
+    missed,
+  );
+  return { dishes, web };
 }
 
 /** Refuses unless Kitchen is on and the list has moved; names the list note to use before. */

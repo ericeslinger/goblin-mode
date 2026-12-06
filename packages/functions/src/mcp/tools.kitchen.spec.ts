@@ -370,8 +370,9 @@ describe('on hand as stock', () => {
     recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda', '2 cups flour']);
     const t = ticking();
     expect((await t.migrateKitchen({ run: true })).pantry.state).toBe('now');
-    // A gardener of stage 3: the pantry moved, the list not yet.
+    // A gardener of stage 3: the pantry moved, the list and plan not yet.
     store.delete(`users/${UID}/kitchenMoves/list`);
+    store.delete(`users/${UID}/kitchenMoves/plan`);
     const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]]' });
     expect(planned.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
     expect(read('g1')['body']).toContain('flour');
@@ -403,6 +404,8 @@ describe('on hand as stock', () => {
     recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda', '2 cups flour']);
     const t = ticking();
     expect((await t.migrateKitchen({ run: true })).list.state).toBe('now');
+    // A gardener of stage 4a: the list moved, the plan not yet.
+    store.delete(`users/${UID}/kitchenMoves/plan`);
     const listBody = read('g1')['body'];
     const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]]' });
     expect(planned.grocery).toMatchObject({
@@ -766,7 +769,7 @@ describe('several recipes in a slot (#389, 2026-12-05)', () => {
     ]) {
       await expect(t.planMeal(args)).rejects.toThrow(
         'give exactly one of slot (the whole slot, replacing it), add (one recipe to add to ' +
-          'it) or remove (one recipe to take out of it)',
+          'it), remove (one recipe to take out of it) or made (the slot made, or not)',
       );
     }
     // Nothing to take out of a week with no plan, and none is made for it.

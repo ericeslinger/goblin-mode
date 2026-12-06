@@ -133,7 +133,11 @@ async function render(setup: Setup = {}) {
       },
       {
         provide: GroceryService,
-        useValue: { listId: signal(setup.listId), listWhere: signal('note') },
+        useValue: {
+          listId: signal(setup.listId),
+          listWhere: signal('note'),
+          planWhere: signal('note'),
+        },
       },
       ...(setup.habits
         ? [{ provide: HabitsService, useValue: { placed: signal(setup.habits) } }]

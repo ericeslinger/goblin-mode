@@ -236,6 +236,8 @@ export class Launch {
       // The old pantry note, once moved, reads as a note (#392 stage 3);
       // while the mark is unknown too, read only (review of #398).
       this.pantryShut() !== undefined,
+      // An old plan note once the plan has moved, or while unknown (#392 stage 4b).
+      this.planShut() !== undefined,
     ),
   );
   /**
@@ -263,6 +265,20 @@ export class Launch {
     if (!this.modules.kitchen()) return undefined;
     const moved = this.ingredients.pantryMoved();
     return moved === true ? 'moved' : moved === undefined ? 'unknown' : undefined;
+  });
+  /**
+   * An old meal plan note once the plan is on the weeks (#392 stage 4b,
+   * 2026-12-06), or while this device does not know yet whether it is:
+   * its text read only, with a pointer to Meals, never the old week,
+   * whose changes would go into a note nothing reads. Every plan note,
+   * of any week, as the rules shut them all. Not a plan note, or not
+   * moved: undefined.
+   */
+  protected readonly planShut = computed<'moved' | 'unknown' | undefined>(() => {
+    const note = this.record();
+    if (note?.kind !== 'mealplan' || !this.modules.kitchen()) return undefined;
+    const where = this.grocery.planWhere();
+    return where === 'record' ? 'moved' : where === 'unknown' ? 'unknown' : undefined;
   });
   /**
    * The old grocery list note once the list is computed (review of

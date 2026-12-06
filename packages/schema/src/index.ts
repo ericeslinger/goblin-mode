@@ -46,3 +46,4 @@ export * from './stamps';
 export * from './records';
 export * from './ingredients';
 export * from './kitchen-week';
+export * from './week-plan';

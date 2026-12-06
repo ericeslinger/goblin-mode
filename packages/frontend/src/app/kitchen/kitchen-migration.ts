@@ -9,12 +9,15 @@ import {
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { stockBody } from '@mossgoblin/schema';
+import { type PlanMoveCounts, planLeftWords, stockBody } from '@mossgoblin/schema';
 import { httpsCallable } from 'firebase/functions';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
 import { IngredientsService } from './ingredients.service';
+
+/** What the plan's move would do or did: the server's counts (#392 stage 4b). */
+export type { PlanMoveCounts };
 
 /** How a run's recipe lines resolved, by how (the server's MigrationItemCounts). */
 export interface MigrationItems {
@@ -85,6 +88,13 @@ export interface ListMove {
   refused?: string;
 }
 
+/** The plan's part of an answer (the server's PlanMoveResult): counts, never a word. */
+export interface PlanMove {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  counts: PlanMoveCounts;
+  refused?: string;
+}
+
 /** What the migrateKitchen callable answers: counts and recipe ids, never a name or a line. */
 export interface KitchenMigrationResult {
   dryRun: boolean;
@@ -100,6 +110,8 @@ export interface KitchenMigrationResult {
   pantry?: PantryMove;
   /** Absent from a server older than stage 4a. */
   list?: ListMove;
+  /** Absent from a server older than stage 4b. */
+  plan?: PlanMove;
 }
 
 /** The dry run and the run (onCall), as a seam for unit specs. */
@@ -270,15 +282,86 @@ export function listRunWords(l: ListMove | undefined): string[] {
   ];
 }
 
+/**
+ * The plan's part of the dry run, in plain words (#392 stage 4b,
+ * 2026-12-06): it follows the list, so it says nothing while the list
+ * waits.
+ */
+export function planDryWords(p: PlanMove | undefined): string[] {
+  if (!p) return [];
+  switch (p.state) {
+    case 'moved':
+      return ['The meal plan is on Kitchen’s weeks already.'];
+    case 'waiting':
+      return [];
+    case 'refused':
+      return ['A meal plan note could not be read here, so the plan would stay as it is.'];
+    default:
+      break;
+  }
+  const c = p.counts;
+  const out = ['Then the meal plan is kept on Kitchen’s weeks, not in a note a week.'];
+  if (c.weeks || c.earlier) {
+    out.push(
+      `${plural(c.weeks, 'week')} from last week on would move whole, ` +
+        `${plural(c.slots, 'meal')} planned; ` +
+        `${plural(c.earlier, 'earlier week')} would keep what was made, ` +
+        `${plural(c.made, 'dish', 'dishes')}, for Made lately.` +
+        (c.words ? ` ${plural(c.words, 'link')} to no recipe would stay as words.` : '') +
+        leftWords(c),
+    );
+    out.push('The plan notes stay as they are, to read; their text does not change.');
+  }
+  return out;
+}
+
+/** What the run did to the plan, in plain words. */
+export function planRunWords(p: PlanMove | undefined): string[] {
+  if (!p) return [];
+  switch (p.state) {
+    case 'now':
+      break;
+    case 'refused':
+      return ['A meal plan note could not be read here, so the plan was left as it was.'];
+    default:
+      return [];
+  }
+  const c = p.counts;
+  return [
+    'The meal plan is kept on Kitchen’s weeks from now on.' +
+      (c.weeks || c.earlier
+        ? ` Moved ${plural(c.weeks, 'week')} whole and what was made in ` +
+          `${plural(c.earlier, 'earlier week')}; the old notes are kept, read only.` +
+          leftWords(c)
+        : ''),
+  ];
+}
+
+/**
+ * What the plan's move keeps only in the old notes, or in another form
+ * (review of #400, 2026-12-06), as a sentence; empty when nothing.
+ */
+function leftWords(c: PlanMoveCounts): string {
+  const said = planLeftWords(c);
+  if (!said.length) return '';
+  const all = said.length > 1 ? `${said.slice(0, -1).join('; ')}; and ${said.at(-1)}` : said[0];
+  return ` Not carried as written: ${all}.`;
+}
+
 /** Whether a dry run found anything to move. */
 export const hasWork = (r: KitchenMigrationResult) =>
-  !!r.todo || r.pantry?.state === 'todo' || r.list?.state === 'todo';
+  !!r.todo || r.pantry?.state === 'todo' || r.list?.state === 'todo' || r.plan?.state === 'todo';
 
 /** The dry run's counts, in plain words. */
 export function dryRunWords(r: KitchenMigrationResult): string[] {
   const out: string[] = [];
   if (!r.recipes) {
-    return ['There are no recipes to move.', ...pantryDryWords(r.pantry), ...listDryWords(r.list)];
+    return [
+      'There are no recipes to move.',
+      ...pantryDryWords(r.pantry),
+      ...listDryWords(r.list),
+      ...planDryWords(r.plan),
+    ];
   }
   if (!r.todo) {
     out.push(
@@ -312,6 +395,7 @@ export function dryRunWords(r: KitchenMigrationResult): string[] {
   out.push('Nothing in a recipe’s text changes.');
   out.push(...pantryDryWords(r.pantry));
   out.push(...listDryWords(r.list));
+  out.push(...planDryWords(r.plan));
   return out;
 }
 
@@ -340,6 +424,7 @@ export function runWords(r: KitchenMigrationResult): string[] {
   }
   out.push(...pantryRunWords(r.pantry));
   out.push(...listRunWords(r.list));
+  out.push(...planRunWords(r.plan));
   return out;
 }
 
@@ -367,7 +452,9 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
  * makes a plain note of what is on hand, by section, the way back.
  * Since #392 stage 4a (2026-12-06) it then makes the grocery list
  * worked out from the plan, keeping what this week's list note had
- * ticked and Eric's own items; the note is left as it is.
+ * ticked and Eric's own items; the note is left as it is. Since #392
+ * stage 4b (2026-12-06) it then moves the meal plan onto Kitchen's
+ * weeks, the plan notes kept as they are, read only.
  */
 @Component({
   selector: 'app-kitchen-migration',

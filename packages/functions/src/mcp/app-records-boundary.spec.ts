@@ -92,11 +92,13 @@ describe('the app’s records seam', () => {
     const lines = code.get(SEAM)!;
     const writes = lines.flatMap((l) => [...l.matchAll(/\bthis\.db\.(\w+)\(/g)].map((m) => m[1]));
     // getDoc reads a document from the cache before stamping its version
-    // (`stampOnceRead`, review of #395, 2026-12-05); it writes nothing.
+    // (`stampOnceRead`, review of #395, 2026-12-05); getDocs reads
+    // records once (`readOnce`, review of #400, 2026-12-06). Neither writes.
     expect([...new Set(writes)].sort()).toEqual([
       'commit',
       'deleteField',
       'getDoc',
+      'getDocs',
       'listenDoc',
       'listenDocs',
       'set',

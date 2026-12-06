@@ -41,6 +41,21 @@
 // fenced: the list notes have no kind of their own to fence by (they
 // are kind text, made from the Shopping list template), so the app and
 // the tools tell by the mark alone.
+//
+// The plan part (#392 stage 4b, 2026-12-06) follows the list, once its
+// mark is there, in one transaction of its own: every meal plan note
+// not archived and not in Trash read, never written, and planned
+// (`planWeekMove`): a week from the one before this on (a week of
+// slack for the server's UTC day, review of #400) becomes its record's
+// slots whole, dishes by recipe id, everything else of a slot's line
+// kept as its words; an earlier week becomes only its made slots'
+// recipes, for made history (decision 6). The weeks, the plan's
+// mark, Kitchen's section order (carried from the learned sections when
+// the settings record has none) and the deletes of the old
+// configuration's `wrote`, `sections` and `groceryList` go in the same
+// commit. The rules then fence new meal plan notes and shut the old
+// ones (KitchenWeekDef's fence), so nothing is written where nothing
+// reads.
 import {
   IngredientDef,
   KitchenMigrationPlanner,
@@ -73,6 +88,21 @@ import {
   planListMove,
   recipeItemKey,
   WEEK_LIST_MAX,
+  KITCHEN_SETTINGS_ID,
+  KitchenSettingsDef,
+  PLAN_MOVED,
+  type PlanMoveCounts,
+  type MovedSlot,
+  addDays,
+  addPlanCounts,
+  defaultSectionOrder,
+  isIsoDate,
+  localDate,
+  noPlanCounts,
+  planStartFor,
+  planLeftWords,
+  planWeekMove,
+  recipeIdOfNames,
 } from '@mossgoblin/schema';
 import { plainText } from '@mossgoblin/editor/grammar';
 import { FieldValue, Timestamp, type Transaction } from 'firebase-admin/firestore';
@@ -81,6 +111,7 @@ import type { ToolsContext } from './context';
 import { ingredientsOf, pantryMoved, stockRecordWrites } from './ingredient';
 import { groceryList } from './kitchen';
 import { computeWeek, listMoved, listWeek } from './shopping';
+import { planMoved } from './week';
 import { type Data, inTrash, newId, plural, withoutDeletes } from './shared';
 
 /** The tool name the run's activity entry carries. */
@@ -132,7 +163,24 @@ export interface MigrateResult {
   pantry: PantryMoveResult;
   /** The list part (#392 stage 4a): what it did or would do. */
   list: ListMoveResult;
+  /** The plan part (#392 stage 4b): what it did or would do. */
+  plan: PlanMoveResult;
 }
+
+/**
+ * The plan's move, as answered, as the list's is: `moved` before,
+ * `todo` (a dry run), `now`, `waiting` (the list has not moved yet, or
+ * the run stopped for time), or `refused`, with why, never a name or a
+ * slot's words. With no plan notes, a move still writes the mark.
+ */
+export interface PlanMoveResult {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  counts: PlanMoveCounts;
+  refused?: string;
+}
+
+/** The most weeks the plan's transaction writes: Firestore takes 500 writes. */
+export const PLAN_WEEKS_MAX = 450;
 
 /**
  * The list's move, as answered, as the pantry's is: `moved` before,
@@ -250,6 +298,7 @@ export async function migrateKitchen(
     left: 0,
     pantry: { state: 'waiting', note: false, counts: noPantry() },
     list: { state: 'waiting', note: false, counts: noList() },
+    plan: { state: 'waiting', counts: noPlanCounts() },
   };
   const refuse = (id: string) => {
     result.refused.count++;
@@ -323,11 +372,28 @@ export async function migrateKitchen(
           ? await moveList(ctx, runId!, keys.ingredientId)
           : await countList(ctx, keys.ingredientId);
       }
+      // The plan, once the list has moved (#392 stage 4b): the list is
+      // then worked out from the weeks' slots. Not when the run is out
+      // of time: a press again goes on.
+      const l = result.list.state;
+      if (l === 'moved' || l === 'now' || (!args.run && l === 'todo')) {
+        result.plan = !args.run
+          ? await countPlan(ctx)
+          : args.stop?.()
+            ? result.plan
+            : await movePlan(ctx, runId!);
+      }
     }
   } finally {
     // One entry for the run, for what it did, even when it failed after
     // some recipes: each of those carries the run id too.
-    if (runId && (result.todo || result.pantry.state === 'now' || result.list.state === 'now')) {
+    if (
+      runId &&
+      (result.todo ||
+        result.pantry.state === 'now' ||
+        result.list.state === 'now' ||
+        result.plan.state === 'now')
+    ) {
       await runEntry(ctx, runId, result);
     }
   }
@@ -650,7 +716,19 @@ async function runEntry(ctx: ToolsContext, runId: string, r: MigrateResult): Pro
           : '') +
         (l.staples ? `, ${plural(l.staples, 'staple')} every week` : '') +
         (l.staplesUnsure ? `, ${plural(l.staplesUnsure, 'staple')} not yet every week` : '');
-  const parts = [recipes, pantry, list].filter(Boolean).join('; ');
+  // The plan's counts, naming no recipe and no words (#392 stage 4b).
+  const c = r.plan.counts;
+  const plan =
+    r.plan.state !== 'now'
+      ? ''
+      : !c.weeks && !c.earlier
+        ? "kept the plan on Kitchen's weeks from now on"
+        : `moved the plan to Kitchen's weeks: ${plural(c.weeks, 'week')} whole, ` +
+          `${plural(c.slots, 'slot')}, made history of ${plural(c.earlier, 'earlier week')}` +
+          planLeftWords(c)
+            .map((w) => `, ${w}`)
+            .join('');
+  const parts = [recipes, pantry, list, plan].filter(Boolean).join('; ');
   const summary = `${parts[0]!.toUpperCase()}${parts.slice(1)}`;
   await ctx.db.runTransaction(async (tx) => {
     tx.set(...ctx.activity(MIGRATE_TOOL, summary, [], [], { migration: runId }));
@@ -746,4 +824,167 @@ async function migrateRecipe(
   if (out === 'done') return out;
   planner.accept(out.plan);
   return { counts: out.counts, created: out.created };
+}
+
+/**
+ * Whether the move reads a plan note: one not archived and not in Trash.
+ * Those are read off the note's plain fields first, which a sealed note
+ * has too (review of #400, 2026-12-06), so an archived or binned note
+ * that will not open never refuses the move; one that is neither and
+ * will not open is read, and refuses it.
+ */
+function movesPlanNote(d: { exists: boolean; locked: boolean; known(): Data | undefined }) {
+  const known = d.exists ? d.known() : undefined;
+  if (!known) return false;
+  if (inTrash(known) || known['archived'] === true || known['kind'] !== 'mealplan') return false;
+  return true;
+}
+
+/** The plan notes the move reads: every meal plan not archived and not in Trash, by id. */
+async function planNotes(ctx: ToolsContext) {
+  const docs = await ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan'));
+  return docs.filter(movesPlanNote).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/**
+ * The weeks the plan notes become (design 7.3): each week from `whole`
+ * on whole, each earlier one its made slots only; a second note for a
+ * week adds only the slots the first left empty. Undefined, and why,
+ * when a note will not open.
+ */
+function planWeeks(
+  notes: readonly { id: string; locked: boolean; known(): Data | undefined }[],
+  whole: string,
+  recipeIdOf: (name: string) => string | undefined,
+): { weeks: Map<string, Record<string, MovedSlot>>; counts: PlanMoveCounts } | { refused: string } {
+  const weeks = new Map<string, Record<string, MovedSlot>>();
+  const counts = noPlanCounts();
+  for (const n of notes) {
+    if (n.locked) return { refused: `${n.id} will not open` };
+    const known = n.known()!;
+    const start = known['periodStart'];
+    if (typeof start !== 'string' || !isIsoDate(start)) continue;
+    const earlier = start < whole;
+    const moved = planWeekMove(String(known['body'] ?? ''), start, recipeIdOf, {
+      madeOnly: earlier,
+    });
+    const had = weeks.get(start) ?? {};
+    const fresh = !weeks.has(start);
+    for (const [key, slot] of Object.entries(moved.slots)) if (!(key in had)) had[key] = slot;
+    if (Object.keys(had).length) weeks.set(start, had);
+    if (fresh) {
+      if (earlier) counts.earlier++;
+      else counts.weeks++;
+    }
+    addPlanCounts(counts, { ...moved.counts, weeks: 0, earlier: 0 });
+  }
+  return { weeks, counts };
+}
+
+/**
+ * The recipes' ids by name, and the first week the move carries whole,
+ * as it reads them. That is the week before this one by the server's
+ * day (review of #400, 2026-12-06): the server's day is UTC, so from
+ * Sunday evening in a Western zone it reads Monday, and the week still
+ * running in Eric's would be an earlier one, carrying only its made
+ * slots. A week of slack carries it whole; last week whole too costs
+ * nothing, its slots being what they were.
+ */
+async function planReading(ctx: ToolsContext) {
+  const settings = await ctx.db.doc(paths.modules(ctx.uid)).get();
+  const config = kitchenConfig(settings.get('kitchen.config'));
+  const recipes = await ctx.queryNotes(ctx.notes().where('kind', '==', 'recipe'));
+  const ids = new Set(
+    recipes.filter((d) => d.exists && !inTrash(d.known()) && !d.locked).map((d) => d.id),
+  );
+  const recipeIdOf = recipeIdOfNames(await ctx.names(), (id) => ids.has(id));
+  const thisWeek = planStartFor(localDate(ctx.now()), config.weekStart, []);
+  return { config, recipeIdOf, whole: addDays(thisWeek, -7) };
+}
+
+/** The dry run's plan: what a move would carry, counted, writing nothing. */
+async function countPlan(ctx: ToolsContext): Promise<PlanMoveResult> {
+  if (await planMoved(ctx)) return { state: 'moved', counts: noPlanCounts() };
+  const { recipeIdOf, whole } = await planReading(ctx);
+  const planned = planWeeks(await planNotes(ctx), whole, recipeIdOf);
+  if ('refused' in planned) {
+    return { state: 'refused', counts: noPlanCounts(), refused: planned.refused };
+  }
+  if (planned.weeks.size > PLAN_WEEKS_MAX) {
+    return { state: 'refused', counts: planned.counts, refused: 'too many weeks for one move' };
+  }
+  return { state: 'todo', counts: planned.counts };
+}
+
+/**
+ * The run's plan (#392 stage 4b), in one transaction, once the list has
+ * moved: the plan notes read again in it, every week's slots merged
+ * into its record (a week's list acts stay), the mark, the section
+ * order carried, and the old configuration's `wrote`, `sections` and
+ * `groceryList` deleted. No note is written. All or none, so the app
+ * and the tools read the notes before it and the weeks after it.
+ */
+async function movePlan(ctx: ToolsContext, runId: string): Promise<PlanMoveResult> {
+  const { config, recipeIdOf, whole } = await planReading(ctx);
+  const found = await planNotes(ctx);
+  const ings = await ingredientsOf(ctx);
+  return ctx.db.runTransaction(async (tx) => {
+    if (await planMoved(ctx, tx)) return { state: 'moved', counts: noPlanCounts() };
+    if (!(await listMoved(ctx, tx))) return { state: 'waiting', counts: noPlanCounts() };
+    const notes = await ctx.readNotes(
+      found.map((d) => d.id),
+      tx,
+    );
+    const live = notes.filter(movesPlanNote);
+    const planned = planWeeks(live, whole, recipeIdOf);
+    if ('refused' in planned) {
+      return { state: 'refused', counts: noPlanCounts(), refused: planned.refused };
+    }
+    if (planned.weeks.size > PLAN_WEEKS_MAX) {
+      return { state: 'refused', counts: planned.counts, refused: 'too many weeks for one move' };
+    }
+    // Read before any write: an update of settings that are not there
+    // would fail the whole move.
+    const modules = ctx.db.doc(paths.modules(ctx.uid));
+    const hasModules = (await tx.get(modules)).exists;
+    const settings = await ctx.records(KitchenSettingsDef).get(KITCHEN_SETTINGS_ID, tx);
+    const hasOrder = !!(settings?.value as { sectionOrder?: unknown[] } | undefined)?.sectionOrder
+      ?.length;
+    const order = hasOrder ? [] : defaultSectionOrder(config.sections, ings.list);
+    const now = Timestamp.fromMillis(ctx.now());
+    const moved = KitchenMove.parse({ v: 1, run: runId, movedAt: now, updatedAt: now });
+    const made = await ctx.recordsIn(
+      tx,
+      [
+        ...[...planned.weeks].map(([start, slots]) => ({
+          def: KitchenWeekDef,
+          id: start,
+          set: { start, slots, updatedAt: now },
+          create: true,
+        })),
+        // The learned sections go below: their order, kept (design 5.5).
+        ...(order.length
+          ? [
+              {
+                def: KitchenSettingsDef,
+                id: KITCHEN_SETTINGS_ID,
+                set: { sectionOrder: order, updatedAt: now },
+                create: true,
+              },
+            ]
+          : []),
+        { def: KitchenMoveDef, id: PLAN_MOVED, set: moved, create: true },
+      ],
+      "Moved the plan to Kitchen's weeks",
+    );
+    // What the plan notes needed and nothing reads now (design 5.5).
+    const gone = {
+      'kitchen.config.wrote': FieldValue.delete(),
+      'kitchen.config.sections': FieldValue.delete(),
+      'kitchen.config.groceryList': FieldValue.delete(),
+    };
+    if (hasModules) tx.update(modules, gone);
+    made.commit();
+    return { state: 'now', counts: planned.counts };
+  });
 }

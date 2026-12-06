@@ -273,6 +273,17 @@
           <app-recipe-header [note]="note" />
         } @else if (note.kind === 'clipping') {
           <app-clipping-header [note]="note" />
+        } @else if (planShut(); as shut) {
+          <!-- An old plan note once the plan is on the weeks (#392 stage
+               4b): his text, read only; the week is its record now. -->
+          <p class="note-status" role="status">
+            @if (shut === 'moved') {
+              The meal plan is now on Kitchen's weeks; this note is kept as it was, to read.
+              <a [routerLink]="['/kitchen', note.periodStart ?? '']">Open the week</a>
+            } @else {
+              Opening the week. This note is read only until this device knows where the plan is.
+            }
+          </p>
         } @else if (note.kind === 'mealplan' && modules.kitchen()) {
           @if (!asText()) {
             <!-- The week is the screen (#288); its text is behind Edit as text. -->
@@ -366,7 +377,7 @@
         [noteId]="capture.open().id"
         [text]="capture.open().text"
         [base]="capture.open().base"
-        [readOnly]="waiting() || locked() || !!pantryShut() || !!listShut()"
+        [readOnly]="waiting() || locked() || !!pantryShut() || !!listShut() || !!planShut()"
         [viewOnly]="viewing()"
         [suggestLinks]="suggest"
         [suggestMoods]="suggestMood"
