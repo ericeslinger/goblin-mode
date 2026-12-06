@@ -278,6 +278,11 @@ function describeRecordRules(def: RecordDef, env: () => RulesTestEnvironment, wh
 
     for (const [field, b] of Object.entries(def.bounds)) {
       if ('by' in b) continue;
+      // A field the id is derived from (a week's start) is held by the
+      // id's own pattern: no other value of it can be stored there.
+      const derive = home.id.derive;
+      const shown = example().data;
+      if (derive && derive.of({ ...shown, [field]: '' }) !== derive.of(shown)) continue;
       it(`holds ${field} to its bound, ${b.min ?? 0} to ${b.max}`, async () => {
         const { id, data } = example();
         const ref = owner().doc(at(id));
