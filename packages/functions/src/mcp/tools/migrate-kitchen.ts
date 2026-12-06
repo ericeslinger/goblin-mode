@@ -17,28 +17,47 @@
 // source are never in a write. A pin is never overwritten, nor a
 // "probably" tied. The run ends with one activity entry, its counts and
 // its id, agent `migration` (review of #397, 2026-12-06).
+//
+// The pantry part (#392 stage 3, 2026-12-06) follows the recipes, once
+// every recipe is done or refused, in one transaction of its own: the
+// pantry note read, its items planned (`planPantryMove`) against the
+// ingredients as read in that transaction, each item's ingredient given
+// its `stock`, `amount` and section (made where none has the item),
+// the mark (`KitchenMoveDef`) written, and the note archived with
+// `meta.pantry.migrated`, its text never in the write. All or none, so
+// the app and the tools read the note before it and stock after it,
+// never both and never neither. A second run finds the mark and skips.
 import {
   IngredientDef,
   KitchenMigrationPlanner,
+  KitchenMove,
+  KitchenMoveDef,
   type MigrationItemCounts,
   Note,
+  PANTRY_ID,
+  PANTRY_MOVED,
+  type PantryMoveCounts,
+  PantryMetaDef,
   RECIPE_ITEMS_MAX,
   RecipeMetaDef,
   type RecipeMetaValue,
   type RecordData,
+  type StockIngredient,
   addCounts,
   ingredientId,
   kitchenConfig,
   noItems,
+  noPantry,
   noteMetaWrite,
   paths,
+  planPantryMove,
   recipeItemKey,
 } from '@mossgoblin/schema';
 import { plainText } from '@mossgoblin/editor/grammar';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
-import { ingredientsOf } from './ingredient';
+import { ingredientsOf, pantryMoved, stockRecordWrites } from './ingredient';
 import { type Data, inTrash, newId, plural, withoutDeletes } from './shared';
 
 /** The tool name the run's activity entry carries. */
@@ -86,7 +105,28 @@ export interface MigrateResult {
   refused: { count: number; ids: string[] };
   /** Recipes still to do when it stopped for time: press again to go on. */
   left: number;
+  /** The pantry part (#392 stage 3): what it did or would do. */
+  pantry: PantryMoveResult;
 }
+
+/**
+ * The pantry's move, as answered: `moved` before (the mark is there),
+ * `todo` (a dry run that would move it), `now` (this run moved it),
+ * `waiting` (recipes are left to do first, or the run stopped for
+ * time), or `refused`, with why, never a name. With no pantry note, a
+ * move still writes the mark, so On hand is stock from then on.
+ */
+export interface PantryMoveResult {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  /** Whether there is a pantry note to move (not in Trash). */
+  note: boolean;
+  counts: PantryMoveCounts;
+  /** Why it was refused: the note or an ingredient, by id; never text. */
+  refused?: string;
+}
+
+/** The most writes the pantry's transaction makes: Firestore takes 500. */
+export const PANTRY_WRITES_MAX = 450;
 
 /** A recipe's meta as stored, if it is a map. */
 function storedMeta(meta: unknown): RecordData | undefined {
@@ -166,6 +206,7 @@ export async function migrateKitchen(
     created: 0,
     refused: { count: 0, ids: [] },
     left: 0,
+    pantry: { state: 'waiting', note: false, counts: noPantry() },
   };
   const refuse = (id: string) => {
     result.refused.count++;
@@ -224,12 +265,169 @@ export async function migrateKitchen(
         refuse(snap.id);
       }
     }
+    // The pantry, once no recipe is left to do (#392 stage 3): so an item
+    // meets the ingredients the recipes made.
+    if (!result.left && !(args.run && args.stop?.())) {
+      result.pantry = args.run
+        ? await movePantry(ctx, runId!, keys.ingredientId)
+        : await countPantry(ctx, planner, ings.list, keys.ingredientId);
+    }
   } finally {
     // One entry for the run, for what it did, even when it failed after
     // some recipes: each of those carries the run id too.
-    if (runId && result.todo) await runEntry(ctx, runId, result);
+    if (runId && (result.todo || result.pantry.state === 'now')) {
+      await runEntry(ctx, runId, result);
+    }
   }
   return result;
+}
+
+/** A pantry item read as an ingredient's name, as the recipes' items are. */
+const nameOf = (item: string) => plainText(item) || item;
+
+/** The pantry note's own meta, if it is a map. */
+function pantryMeta(meta: unknown): RecordData | undefined {
+  const raw =
+    meta && typeof meta === 'object' ? (meta as Record<string, unknown>)['pantry'] : undefined;
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as RecordData) : undefined;
+}
+
+/** Why the pantry note is refused, if it is; whether it is there to move. */
+function pantryRefusal(
+  known: Data | undefined,
+  locked: boolean,
+): { note: boolean; refused?: string } {
+  if (!known || inTrash(known)) return { note: false };
+  if (locked) return { note: true, refused: `${PANTRY_ID} will not open` };
+  if (known['kind'] !== 'pantry' || !Note.safeParse(withoutDeletes(known)).success) {
+    return { note: true, refused: `${PANTRY_ID} is not a whole pantry note` };
+  }
+  const meta = pantryMeta(known['meta']);
+  if (meta !== undefined && !PantryMetaDef.schema.safeParse(meta).success) {
+    return { note: true, refused: `${PANTRY_ID}'s meta does not read` };
+  }
+  return { note: true };
+}
+
+/**
+ * Notes of kind pantry other than the one at id `pantry`, outside Trash
+ * (review of #398, 2026-12-06): only that one is moved, as it is the
+ * only one any reader ever read; these are counted and left as they are.
+ */
+async function otherPantryNotes(ctx: ToolsContext): Promise<number> {
+  const notes = await ctx.queryNotes(ctx.notes().where('kind', '==', 'pantry'));
+  return notes.filter((d) => d.id !== PANTRY_ID && d.get('deletedAt') === undefined).length;
+}
+
+/** The first ingredient that does not read here, which refuses the pantry's move. */
+function unreadIngredient(reads: readonly { id: string; value?: unknown; locked: unknown[] }[]) {
+  const unread = reads.find((r) => !r.value || r.locked.length);
+  return unread ? `ingredient ${unread.id} does not read here` : undefined;
+}
+
+/**
+ * The dry run's pantry: the counts a move would make, writing nothing;
+ * refused as the run would refuse it, an unreadable ingredient too
+ * (2026-12-06, review of #398: before, the dry run left it out and
+ * counted a move the run then refused).
+ */
+async function countPantry(
+  ctx: ToolsContext,
+  planner: KitchenMigrationPlanner,
+  stored: readonly StockIngredient[],
+  idOf: (name: string) => string,
+): Promise<PantryMoveResult> {
+  if (await pantryMoved(ctx)) return { state: 'moved', note: false, counts: noPantry() };
+  const doc = await ctx.readNote(PANTRY_ID);
+  const known = doc.exists ? doc.known() : undefined;
+  const { note, refused } = pantryRefusal(known, doc.locked);
+  if (refused) return { state: 'refused', note, counts: noPantry(), refused };
+  const unread = unreadIngredient(await ctx.records(IngredientDef).query({}));
+  if (unread) return { state: 'refused', note, counts: noPantry(), refused: unread };
+  // The ingredients as they are, and those the recipes' move would make.
+  const facts = new Map(stored.map((i) => [i.id, i]));
+  const list = planner.ingredients().map((i) => ({ ...facts.get(i.id), ...i }));
+  const plan = planPantryMove(note ? String(known!['body'] ?? '') : '', list, idOf, nameOf);
+  plan.counts.otherNotes = await otherPantryNotes(ctx);
+  return { state: 'todo', note, counts: plan.counts };
+}
+
+/**
+ * The run's pantry (#392 stage 3), in one transaction: refused, writing
+ * nothing, when the note will not open or does not read, an ingredient
+ * does not read here (an item might be its name), or the items need more
+ * writes than one transaction takes.
+ */
+async function movePantry(
+  ctx: ToolsContext,
+  runId: string,
+  idOf: (name: string) => string,
+): Promise<PantryMoveResult> {
+  const others = await otherPantryNotes(ctx);
+  return ctx.db.runTransaction(async (tx) => {
+    if (await pantryMoved(ctx, tx)) return { state: 'moved', note: false, counts: noPantry() };
+    const doc = await ctx.readNote(PANTRY_ID, tx);
+    const known = doc.exists ? doc.known() : undefined;
+    const { note, refused } = pantryRefusal(known, doc.locked);
+    if (refused) return { state: 'refused', note, counts: noPantry(), refused };
+    const reads = await ctx.records(IngredientDef).query({}, tx);
+    const unread = unreadIngredient(reads);
+    if (unread) return { state: 'refused', note, counts: noPantry(), refused: unread };
+    const list = reads.map((r) => ({ ...r.value!, id: r.id }));
+    const plan = planPantryMove(note ? String(known!['body'] ?? '') : '', list, idOf, nameOf);
+    plan.counts.otherNotes = others;
+    if (plan.writes.length + 2 > PANTRY_WRITES_MAX) {
+      return {
+        state: 'refused',
+        note,
+        counts: plan.counts,
+        refused: `${PANTRY_ID} has more items than one move takes (${PANTRY_WRITES_MAX - 2})`,
+      };
+    }
+    const now = Timestamp.fromMillis(ctx.now());
+    const moved = KitchenMove.parse({ v: 1, run: runId, movedAt: now, updatedAt: now });
+    const made = await ctx.recordsIn(
+      tx,
+      [
+        ...stockRecordWrites(ctx, plan.writes, now),
+        { def: KitchenMoveDef, id: PANTRY_MOVED, set: moved, create: true },
+      ],
+      'Moved what is on hand to Kitchen’s ingredients',
+    );
+    let update: Data | undefined;
+    if (note) {
+      let write: ReturnType<typeof noteMetaWrite>;
+      try {
+        write = noteMetaWrite(PantryMetaDef, pantryMeta(known!['meta']), { migrated: runId });
+      } catch (err) {
+        return {
+          state: 'refused',
+          note,
+          counts: plan.counts,
+          refused: `${PANTRY_ID}: ${err instanceof Error ? err.message : 'its meta would not be whole'}`,
+        };
+      }
+      // Archived, marked, stamped: never the body, the title or the source.
+      update = { ...dotted(write.set, ''), archived: true, ...ctx.stamp() };
+      const whole = {
+        ...known,
+        ...ctx.stamp(),
+        archived: true,
+        meta: { ...(known!['meta'] as Data | undefined), pantry: write.after },
+      };
+      if (!Note.safeParse(withoutDeletes(whole)).success) {
+        return {
+          state: 'refused',
+          note,
+          counts: plan.counts,
+          refused: `${PANTRY_ID} would not be a whole note`,
+        };
+      }
+    }
+    made.commit();
+    if (update) await ctx.writeNote(tx, 'update', ctx.notes().doc(PANTRY_ID), update);
+    return { state: 'now', note, counts: plan.counts };
+  });
 }
 
 /**
@@ -238,9 +436,25 @@ export async function migrateKitchen(
  * (Put back cannot undo meta, so none is offered).
  */
 async function runEntry(ctx: ToolsContext, runId: string, r: MigrateResult): Promise<void> {
-  const summary =
-    `Moved ${plural(r.todo, 'recipe')} to Kitchen's new data: tied ` +
-    `${plural(tied(r.items), 'ingredient line')}, added ${plural(r.created, 'ingredient')}`;
+  const recipes = r.todo
+    ? `Moved ${plural(r.todo, 'recipe')} to Kitchen's new data: tied ` +
+      `${plural(tied(r.items), 'ingredient line')}, added ${plural(r.created, 'ingredient')}`
+    : '';
+  // The pantry's counts, naming no item (#392 stage 3).
+  const p = r.pantry.counts;
+  const pantry =
+    r.pantry.state !== 'now'
+      ? ''
+      : !r.pantry.note
+        ? 'kept what is on hand on ingredients from now on'
+        : `moved ${plural(p.items - p.left, 'item')} on hand to ingredients` +
+          (p.created ? `, adding ${plural(p.created, 'ingredient')}` : '') +
+          (p.left ? `, leaving ${plural(p.left, 'item')} in the old note` : '');
+  const summary = recipes
+    ? pantry
+      ? `${recipes}; ${pantry}`
+      : recipes
+    : `${pantry[0]!.toUpperCase()}${pantry.slice(1)}`;
   await ctx.db.runTransaction(async (tx) => {
     tx.set(...ctx.activity(MIGRATE_TOOL, summary, [], [], { migration: runId }));
   });
@@ -301,12 +515,14 @@ async function migrateRecipe(
       // `items` named empty when the meta has none: inside this
       // transaction, which read the note, nothing of another device's can
       // be wiped, and a build of #396, which needs `items`, reads it.
+      // Never when it is there (noteMetaWrite refuses that).
+      const ties = Object.keys(plan.ties).length;
       write = noteMetaWrite(
         RecipeMetaDef,
         stored,
-        { ...(Object.keys(plan.ties).length ? { items: plan.ties } : {}), migrated: runId },
+        { ...(ties ? { items: plan.ties } : {}), migrated: runId },
         plan.stale.map((k) => `items.${k}`),
-        ['items'],
+        !ties && stored?.['items'] === undefined ? ['items'] : [],
       );
     } catch (err) {
       throw new ToolError(

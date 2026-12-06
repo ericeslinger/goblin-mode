@@ -72,6 +72,9 @@ function after(): Store {
   const s = before();
   s.set('users/alice/notes/r1', recipe({ v: 1, migrated: 'run1' }));
   s.set('users/alice/notes/r2', recipe({ v: 1, items: { k: 'i-x' }, migrated: 'run1' }));
+  // The pantry moved (#392 stage 3): its mark, and the note archived.
+  s.set('users/alice/kitchenMoves/pantry', { v: 1, run: 'run1' });
+  s.set('users/alice/notes/pantry', { kind: 'pantry', body: BODY, archived: true });
   return s;
 }
 
@@ -92,6 +95,9 @@ describe('the Kitchen census', () => {
       done: 0,
       ingredients: { 1: 1 },
       pantry: 1,
+      pantriesMoved: 0,
+      pantriesNotMoved: 1,
+      pantryLiveAfter: 0,
       plans: 1,
       lists: 2,
       wrote: 1,
@@ -105,16 +111,32 @@ describe('the Kitchen census', () => {
     expect(out).toContain('settings: 1 wrote key, 2 sections keys');
     expect(out).toContain('Not done: 2 recipes without meta at v1 marked by the migration.');
     expect(out).toContain('  users/alice/notes/r1\n  users/alice/notes/r2');
+    expect(out).toContain('  pantries moved: 0, not moved: 1');
+    expect(out).toContain('Not moved: 1 pantry.');
     for (const w of WORDS) expect(out).not.toContain(w);
   });
 
   it('exits 0 once every recipe is done, and names no id without --ids', async () => {
     const report = await run(after());
-    expect(report).toMatchObject({ done: 2, migrated: 2 });
+    expect(report).toMatchObject({ done: 2, migrated: 2, pantriesMoved: 1, pantriesNotMoved: 0 });
     expect(exitStatus(report)).toBe(0);
     const out = text(report);
     expect(out).toContain('Every recipe is done.');
+    expect(out).toContain('Every pantry is moved.');
     expect(out).not.toContain('users/alice/notes/');
+  });
+
+  // #392 stage 3 (2026-12-06): a pantry note live after its move.
+  it('exits 1 on a pantry note neither archived nor in Trash after the move', async () => {
+    const s = after();
+    s.set('users/alice/notes/p2', { kind: 'pantry', body: BODY });
+    s.set('users/alice/notes/p3', { kind: 'pantry', body: BODY, deletedAt: 1 });
+    const report = await run(s);
+    expect(report).toMatchObject({ pantry: 3, pantryLiveAfter: 1 });
+    expect(exitStatus(report)).toBe(1);
+    const out = text(report);
+    expect(out).toContain('Live after the move: 1 pantry note neither archived nor in Trash');
+    for (const w of WORDS) expect(out).not.toContain(w);
   });
 
   it('exits 1 on a version it does not know, or an old ingredient', async () => {

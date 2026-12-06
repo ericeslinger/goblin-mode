@@ -35,7 +35,9 @@ import { NoteList } from '../browse/note-list';
 import { ConceptHeader } from '../links/concept-header';
 import { NoteBack } from '../back/note-back';
 import { GroceryService } from '../kitchen/grocery.service';
+import { IngredientsService } from '../kitchen/ingredients.service';
 import { type KitchenTab, KitchenTabs, kitchenTabOf } from '../kitchen/kitchen-tabs';
+import { OnHandHeld } from '../kitchen/on-hand-held';
 import { HomeLink } from '../home/home-link';
 import { Icon } from '../home/icon';
 import { NewNoteService } from '../home/new-note';
@@ -106,6 +108,7 @@ export const CONTEXT_COLUMN_MIN = 1400;
     ClippingHeader,
     MealPlanHeader,
     PantryView,
+    OnHandHeld,
     KitchenTabs,
     NgTemplateOutlet,
     NoteList,
@@ -124,6 +127,7 @@ export class Launch {
   protected readonly notes = inject(NotesService);
   private readonly router = inject(Router);
   private readonly grocery = inject(GroceryService);
+  private readonly ingredients = inject(IngredientsService);
   private readonly route = inject(ActivatedRoute);
   protected readonly modes = inject(EditorModeService);
   protected readonly online = signal(navigator.onLine);
@@ -223,8 +227,41 @@ export class Launch {
   protected readonly modules = inject(ModulesService);
   /** Kitchen's tabs (#220) over a week's plan, the pantry and the grocery list. */
   protected readonly kitchenTab = computed<KitchenTab | undefined>(() =>
-    kitchenTabOf(this.record(), this.modules.kitchen(), (note) => this.grocery.isList(note)),
+    kitchenTabOf(
+      this.record(),
+      this.modules.kitchen(),
+      (note) => this.grocery.isList(note),
+      // The old pantry note, once moved, reads as a note (#392 stage 3);
+      // while the mark is unknown too, read only (review of #398).
+      this.pantryShut() !== undefined,
+    ),
   );
+  /**
+   * Check you have enough, from the grocery list's page (2026-12-06,
+   * review of #398): how many items the group on Shopping holds, there
+   * to point to it; "Make the grocery list" lands here, not there.
+   */
+  protected readonly enough = computed(() => {
+    const note = this.record();
+    if (!note || note.archived || !this.modules.kitchen() || !this.grocery.isList(note)) return 0;
+    return this.grocery.checkEnough(note, this.capture.current()).length;
+  });
+  /**
+   * The pantry note once On hand has moved, or while this device does
+   * not know yet whether it has (2026-12-06, review of #398): its text
+   * read only, with a pointer to On hand, never the old On hand view,
+   * whose Add would write to a note nothing reads. `moved` from the
+   * note's own `meta.pantry` or the mark; `unknown` with Kitchen on and
+   * the mark not heard. Not the pantry note, or not moved: undefined.
+   */
+  protected readonly pantryShut = computed<'moved' | 'unknown' | undefined>(() => {
+    const note = this.record();
+    if (note?.kind !== 'pantry') return undefined;
+    if (note.pantryMoved) return 'moved';
+    if (!this.modules.kitchen()) return undefined;
+    const moved = this.ingredients.pantryMoved();
+    return moved === true ? 'moved' : moved === undefined ? 'unknown' : undefined;
+  });
   /**
    * Meals or On hand (#288, 2026-11-15): Kitchen's header and tabs in
    * place of the note bar, with its View, Back and More as the header's

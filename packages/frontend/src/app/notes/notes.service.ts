@@ -123,6 +123,8 @@ export const PENDING_INSTRUCTIONS_KEY = 'goblin.pendingInstructions';
  * wrote as.
  */
 export const PENDING_SAVES_KEY = 'goblin.pendingSaves';
+/** When this device saved the pantry note, by uid: times only (review of #398). */
+export const PANTRY_EDITS_KEY = 'goblin.pantryEdits';
 /**
  * A recipe's or a concept's name typed but not yet acknowledged (#205),
  * by note id, kept the same way; a plain note's since 2026-12-05. One
@@ -876,6 +878,7 @@ export class NotesService {
     // Never over a note this device cannot open (step 3a): its record's
     // text is a placeholder. Capture keeps typing for it on the device.
     if (this.locked(id)) return;
+    if (id === PANTRY_ID) this.logPantryEdit(this.uid);
     const path = paths.note(this.uid, id);
     const existing = this.find(id);
     const now = this.api.serverTime();
@@ -1402,6 +1405,27 @@ export class NotesService {
    * fixed, like the context note's. Undefined until the notes are here,
    * and while it is in Trash, as for the plan (2026-12-02, #364).
    */
+  /**
+   * When this device saved the pantry note, by uid, times only (never
+   * text), the last 50 (2026-12-06, review of #398): On hand, once
+   * moved, says how many came after the move, which On hand does not
+   * hold.
+   */
+  pantryEdits(): number[] {
+    const log = this.store.get<Record<string, unknown>>(PANTRY_EDITS_KEY);
+    const mine = this.uid && log && typeof log === 'object' ? log[this.uid] : undefined;
+    return Array.isArray(mine) ? mine.filter((t): t is number => typeof t === 'number') : [];
+  }
+
+  /** Forgets the pantry note's edit times: Eric has read the notice. */
+  forgetPantryEdits(): void {
+    this.store.remove(PANTRY_EDITS_KEY);
+  }
+
+  private logPantryEdit(uid: string): void {
+    this.store.set(PANTRY_EDITS_KEY, { [uid]: [...this.pantryEdits(), this.now()].slice(-50) });
+  }
+
   ensurePantry(): string | undefined {
     if (this.trashed(PANTRY_ID)) return undefined;
     if (this.exists(PANTRY_ID)) return PANTRY_ID;

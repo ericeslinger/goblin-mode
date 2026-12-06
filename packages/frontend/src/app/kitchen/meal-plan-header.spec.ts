@@ -5,7 +5,8 @@ import { Router, provideRouter } from '@angular/router';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
 import { RemindersService } from '../reminders/reminders.service';
-import { FakeNotes, noteRecord } from '../testing/fakes';
+import { FakeIngredients, FakeNotes, noteRecord } from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { GroceryService } from './grocery.service';
 import { MealPlanHeader } from './meal-plan-header';
 
@@ -26,8 +27,13 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
     listId: signal<string | undefined>('g1'),
     replan: vi.fn(() => ({ added: 2, removed: 0 })),
     makeList: vi.fn(() => 'g1'),
-    made: vi.fn(() => ['onions']),
+    made: vi.fn((): { done: string[] } | { held: string } => ({ done: ['onions'] })),
+    onHandStatus: signal(''),
+    onHandRefused: signal<string | undefined>(undefined),
+    onHandHeld: signal<unknown[]>([]),
+    retryOnHand: vi.fn(),
     itemKey: signal(matchKey),
+    notShopped: signal(new Set<string>()),
   };
   TestBed.configureTestingModule({
     imports: [MealPlanHeader],
@@ -36,6 +42,7 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
       { provide: NotesService, useValue: notes },
       { provide: RemindersService, useValue: reminders },
       { provide: GroceryService, useValue: grocery },
+      { provide: IngredientsService, useValue: new FakeIngredients() },
       { provide: NOW, useValue: () => T },
     ],
   });
@@ -435,6 +442,23 @@ describe('MealPlanHeader (#129)', () => {
     expect(again.edits.pop()).toContain('- [x] Tue dinner: delivery\n  - dandan noodles from Ma’s');
   });
 
+  // Review of #398 (2026-12-06): a made dinner held, never dropped, while
+  // this device cannot tell where on hand is; the held line says so.
+  it('says a made dinner is held, and never that nothing was used', async () => {
+    const { el, fixture, grocery } = await render('- [ ] Mon dinner: [[Dal]]\n');
+    grocery.made.mockReturnValueOnce({ held: 'Held.' });
+    grocery.onHandStatus.set('1 change to On hand is held until this device has opened your data.');
+    const box = el.querySelector<HTMLInputElement>('input[aria-label="Made Mon dinner, Oct 19"]')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(grocery.made).toHaveBeenCalled();
+    expect(el.textContent).not.toContain('Used up');
+    expect(el.querySelector('app-on-hand-held [role="status"]')?.textContent?.trim()).toBe(
+      '1 change to On hand is held until this device has opened your data.',
+    );
+  });
+
   it('ticks a dinner made, and notes a recipe’s in its Notes too', async () => {
     const { el, fixture, edits, notes, grocery } = await render('- [ ] Mon dinner: [[Dal]]\n');
     const box = el.querySelector<HTMLInputElement>('input[aria-label="Made Mon dinner, Oct 19"]')!;
@@ -457,8 +481,10 @@ describe('MealPlanHeader (#129)', () => {
       kind: 'recipe',
       title: 'Soup',
     };
-    const pantry: NoteRecord = { ...noteRecord('pantry', '- onions\n'), kind: 'pantry' };
-    const { el, fixture, edits } = await render('- [ ] Mon dinner:\n', [soup, pantry]);
+    const { el, fixture, edits, grocery } = await render('- [ ] Mon dinner:\n', [soup]);
+    // What is on hand comes from GroceryService (the pantry note, or
+    // stock once moved, #392 stage 3).
+    grocery.notShopped.set(new Set(['onions']));
     buttonNamed(el, 'Change Mon dinner, Oct 19: nothing planned').click();
     await fixture.whenStable();
     // Dal has no ingredients written yet, so only Soup is suggested.

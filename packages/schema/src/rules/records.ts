@@ -16,9 +16,12 @@ import {
   type RecordBound,
   type RecordDef,
   type RecordMapDef,
+  fenceKind,
+  fenceOnce,
   fieldOptional,
   isCollectionHome,
   recordDefProblems,
+  recordIdPattern,
 } from '../records/def';
 
 export const RECORDS_BEGIN =
@@ -113,6 +116,15 @@ function matchBlock(def: RecordDef, home: CollectionHome): string {
       `(!('v' in resource.data)\n      || ('v' in ${next} && ${next}.v >= resource.data.v))`,
     );
   }
+  // Server only (2026-12-06, review of #398): read, and nothing else.
+  if (def.serverOnly) {
+    return [
+      `match /${home.collection}/{id} {`,
+      `  allow read: if isOwner(uid);`,
+      `  allow create, update, delete: if false;`,
+      `}`,
+    ].join('\n');
+  }
   const same = create.join('\n  && ') === update.join('\n  && ');
   const allow = (what: string, lines: string[]) =>
     `  allow ${what}: if ${lines.join('\n    && ')};`;
@@ -128,14 +140,27 @@ function matchBlock(def: RecordDef, home: CollectionHome): string {
 
 /** The note rules' part: the fence and the meta kinds. */
 function noteFunctions(records: readonly RecordDef[]): string {
-  const fenced = [...new Set(records.flatMap((d) => d.fences))];
-  const fence = fenced.length
+  const fences = records.flatMap((d) => d.fences);
+  const always = [...new Set(fences.filter((f) => fenceOnce(f) === undefined).map(fenceKind))];
+  const once = fences
+    .filter((f) => fenceOnce(f) !== undefined && !always.includes(fenceKind(f)))
+    .map((f) => ({ kind: fenceKind(f), once: fenceOnce(f)! }));
+  const tests = [
+    ...(always.length ? [`!(kind in ${quote(always)})`] : []),
+    // A gardener's own mark, read only for a note of that kind (2026-12-06).
+    ...once.map(
+      (f) =>
+        `!(kind == '${f.kind}'\n      && exists(/databases/$(database)/documents/users/$(uid)/${f.once}))`,
+    ),
+  ];
+  const fence = tests.length
     ? [
         `// Note kinds now held as records (the cutover fence): no new note`,
         `// of these, nor a note turned into one; old ones read, change and`,
-        `// go to Trash as ever.`,
+        `// go to Trash as ever. A kind fenced once a gardener's move has`,
+        `// run is fenced only while that move's mark exists.`,
         `function isNoteKindOpen(kind) {`,
-        `  return !(kind in ${quote(fenced)});`,
+        `  return ${tests.join('\n    && ')};`,
         `}`,
       ]
     : [
@@ -178,7 +203,34 @@ function noteFunctions(records: readonly RecordDef[]): string {
         `  return !('meta' in next);`,
         `}`,
       ];
-  return [...fence, '', ...meta].join('\n');
+  // A note shut once its move has run (2026-12-06, review of #398): one
+  // `exists()`, read only for a note whose stored meta holds the kind.
+  const shuts = metas.filter((d) => d.shut);
+  const shut = shuts.length
+    ? [
+        `// A note shut once its move has run: no change but archiving, Trash`,
+        `// and restore while the move's mark exists, for a note whose stored`,
+        `// meta holds the kind the move wrote.`,
+        `function isNoteChangeOpen(next, prev) {`,
+        `  return ${shuts
+          .map((d) => {
+            const k = (d.home as { metaOf: string }).metaOf;
+            return (
+              `(!('meta' in prev && prev.meta is map && '${k}' in prev.meta` +
+              `\n      && exists(/databases/$(database)/documents/users/$(uid)/${d.shut!.once}))` +
+              `\n    || next.diff(prev).affectedKeys().hasOnly(${quote(d.shut!.open)}))`
+            );
+          })
+          .join('\n    && ')};`,
+        `}`,
+      ]
+    : [
+        `// A note shut once its move has run: none is.`,
+        `function isNoteChangeOpen(next, prev) {`,
+        `  return true;`,
+        `}`,
+      ];
+  return [...fence, '', ...meta, '', ...shut].join('\n');
 }
 
 /** The records region, indented for `match /users/{uid}`, plus problems found. */
@@ -191,6 +243,30 @@ export function recordsBlock(
   for (const n of names) if (names.indexOf(n) !== names.lastIndexOf(n)) problems.push(`${n} twice`);
   if (records.some((d) => !isCollectionHome(d.home)) && !noteFields.includes('meta')) {
     problems.push('note meta is registered, but Note has no meta field');
+  }
+  // A fence's mark is a registered record's document (2026-12-06).
+  for (const d of records) {
+    for (const f of d.fences) {
+      const once = fenceOnce(f);
+      if (once === undefined) continue;
+      const [collection, id] = once.split('/');
+      const home = records.find(
+        (r) => isCollectionHome(r.home) && r.home.collection === collection,
+      );
+      if (!home || !recordIdPattern(home)!.test(id ?? '')) {
+        problems.push(`${d.name}: fence ${fenceKind(f)} waits for ${once}, no registered record`);
+      }
+    }
+  }
+  for (const d of records) {
+    if (!d.shut) continue;
+    const [collection, id] = d.shut.once.split('/');
+    const home = records.find((r) => isCollectionHome(r.home) && r.home.collection === collection);
+    if (!home || !recordIdPattern(home)!.test(id ?? '')) {
+      problems.push(`${d.name}: shut waits for ${d.shut.once}, no registered record`);
+    }
+    const unknown = d.shut.open.filter((f) => !noteFields.includes(f));
+    if (unknown.length) problems.push(`${d.name}: shut opens ${unknown.join(', ')}, not on Note`);
   }
   // A definition at odds with itself shapes no rules.
   if (problems.length) return { block: '', problems };

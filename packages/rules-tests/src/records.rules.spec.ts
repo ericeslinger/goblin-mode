@@ -16,6 +16,8 @@ import {
   SEALED_STAND_IN,
   Timestamp,
   defineRecord,
+  fenceKind,
+  fenceOnce,
   isCollectionHome,
   sealedText,
 } from '@mossgoblin/schema';
@@ -93,7 +95,10 @@ const shelf = defineRecord({
   }),
 });
 
-/** A test-only note meta at version 2, on pantry notes: a map, a list, a string. */
+/**
+ * A test-only note meta at version 2, on context notes (on pantry notes
+ * until #392 stage 3 registered the pantry's own): a map, a list, a string.
+ */
 const Pouch = z.object({
   v: z.literal(2),
   bins: z.record(RecordMapKey, z.string()),
@@ -104,7 +109,7 @@ const Pouch = z.object({
 const pouch = defineRecord({
   name: 'Pouch',
   module: 'kitchen',
-  home: { metaOf: 'pantry' },
+  home: { metaOf: 'context' },
   schema: Pouch,
   version: 2,
   upgrade: { 0: (old) => old, 1: (old) => old },
@@ -173,6 +178,35 @@ function describeRecordRules(def: RecordDef, env: () => RulesTestEnvironment, wh
   const { owner, intruder, anonymous, seed } = within(env);
   const at = (id: string) => `users/owner/${home.collection}/${id}`;
   const example = () => def.example(now);
+
+  // Server only (2026-12-06, review of #398): the owner reads it, and
+  // no client, the owner included, makes, changes or deletes it.
+  if (def.serverOnly) {
+    describe(`${def.name} (${home.collection}), server only, ${where}`, () => {
+      it('the owner reads one, and never creates, merges into or deletes it', async () => {
+        const { id, data } = example();
+        const ref = owner().doc(at(id));
+        await assertFails(ref.set(data));
+        await seed(at(id), data);
+        await assertSucceeds(ref.get());
+        await assertFails(ref.set(data));
+        await assertFails(ref.set(data, { merge: true }));
+        await assertFails(ref.update({ [otherField(data)]: data[otherField(data)] }));
+        await assertFails(ref.delete());
+      });
+
+      it('another user and a signed-out client can do nothing', async () => {
+        const { id, data } = example();
+        await seed(at(id), data);
+        for (const db of [intruder(), anonymous()]) {
+          await assertFails(db.doc(at(id)).get());
+          await assertFails(db.doc(at(id)).set(data));
+          await assertFails(db.doc(at(id)).delete());
+        }
+      });
+    });
+    return;
+  }
 
   describe(`${def.name} (${home.collection}), ${where}`, () => {
     it('the owner creates, reads, merges into and deletes one', async () => {
@@ -327,7 +361,12 @@ function describeNoteRules(
   where: string,
 ) {
   const { owner, seed } = within(env);
-  const fenced = [...new Set(records.flatMap((d) => d.fences))];
+  // Fenced always; a fence that waits for a gardener's mark has its own cases.
+  const fenced = [
+    ...new Set(
+      records.flatMap((d) => d.fences.filter((f) => fenceOnce(f) === undefined).map(fenceKind)),
+    ),
+  ];
 
   describe(`the cutover fence and note meta, ${where}`, () => {
     it.runIf(fenced.length > 0)(
@@ -350,6 +389,7 @@ function describeNoteRules(
     it('lets every other kind be made', async () => {
       for (const kind of ['text', 'recipe', 'mealplan', 'pantry'].filter(
         (k) => !fenced.includes(k as never),
+        // A kind fenced once moved is open to a gardener not moved.
       )) {
         await assertSucceeds(owner().doc(`users/owner/notes/${kind}`).set(note(kind)));
       }
@@ -462,6 +502,117 @@ function describeNoteRules(
 }
 
 describeNoteRules(RECORDS, () => registry, 'from the registry');
+
+// The pantry's fence (#392 stage 3, 2026-12-06): a pantry note may be
+// made only while the gardener's own mark, kitchenMoves/pantry, which
+// the move writes with the stock in one transaction, is not there. Old
+// pantry notes read, change and go to Trash as ever.
+describe('the pantry fence, once the pantry has moved', () => {
+  const { owner, seed } = within(() => registry);
+  const MARK = 'users/owner/kitchenMoves/pantry';
+  const mark = () => ({ v: 1, run: 'run-1', movedAt: now(), updatedAt: now() });
+
+  it('lets a gardener not moved make a pantry note, as today', async () => {
+    await assertSucceeds(owner().doc('users/owner/notes/pantry').set(note('pantry')));
+    // Another gardener's mark fences only that gardener.
+    await seed('users/someone/kitchenMoves/pantry', mark());
+    await assertSucceeds(owner().doc('users/owner/notes/p2').set(note('pantry')));
+  });
+
+  it('refuses a new pantry note, or a note made one, once moved', async () => {
+    await seed(MARK, mark());
+    await assertFails(owner().doc('users/owner/notes/pantry').set(note('pantry')));
+    await seed('users/owner/notes/n2', note('text'));
+    await assertFails(owner().doc('users/owner/notes/n2').set(note('pantry')));
+    await assertFails(owner().doc('users/owner/notes/n2').set({ kind: 'pantry' }, { merge: true }));
+    // Every other kind is made as ever.
+    await assertSucceeds(owner().doc('users/owner/notes/n3').set(note('text')));
+  });
+
+  it('reads, edits, archives and deletes the old pantry note once moved', async () => {
+    await seed('users/owner/notes/pantry', note('pantry'));
+    await seed(MARK, mark());
+    const ref = owner().doc('users/owner/notes/pantry');
+    await assertSucceeds(ref.get());
+    await assertSucceeds(ref.set({ body: 'y', updatedAt: now() }, { merge: true }));
+    await assertSucceeds(
+      ref.set({ archived: true, meta: { pantry: { v: 1, migrated: 'run-1' } } }, { merge: true }),
+    );
+    await assertSucceeds(ref.set({ deletedAt: now() }, { merge: true }));
+    await assertSucceeds(ref.delete());
+  });
+});
+
+// The moved pantry note, shut (2026-12-06, review of #398): once the
+// mark exists, a note whose stored meta holds `pantry` takes only what
+// the app does to an archived note (archive, Trash, restore, unshare,
+// garden hold); an edit from a stale or offline device is refused.
+describe('the moved pantry note, shut once the mark exists', () => {
+  const { owner, seed } = within(() => registry);
+  const MARK = 'users/owner/kitchenMoves/pantry';
+  const AT = 'users/owner/notes/pantry';
+  const mark = () => ({ v: 1, run: 'run-1', movedAt: now(), updatedAt: now() });
+  const moved = () => ({
+    ...note('pantry'),
+    archived: true,
+    meta: { pantry: { v: 1, migrated: 'run-1' } },
+  });
+  const stamp = () => ({ updatedAt: now(), updatedBy: 'user', deviceId: 'd2' });
+
+  it('refuses an edit of its text, title or kind once moved', async () => {
+    await seed(AT, moved());
+    await seed(MARK, mark());
+    const ref = owner().doc(AT);
+    await assertFails(ref.set({ body: '- limes\n', ...stamp() }, { merge: true }));
+    await assertFails(ref.set({ title: 'Pantry', ...stamp() }, { merge: true }));
+    await assertFails(ref.set({ ...moved(), body: '- limes\n', ...stamp() }));
+    await assertFails(ref.set({ kind: 'text', ...stamp() }, { merge: true }));
+  });
+
+  it('archives, unarchives, holds, goes to Trash, is restored and deleted', async () => {
+    await seed(AT, { ...moved(), shareId: 'S'.repeat(22) });
+    await seed(MARK, mark());
+    const ref = owner().doc(AT);
+    await assertSucceeds(ref.get());
+    await assertSucceeds(ref.set({ archived: false, ...stamp() }, { merge: true }));
+    await assertSucceeds(ref.set({ archived: true, ...stamp() }, { merge: true }));
+    await assertSucceeds(ref.set({ gardenHold: true, ...stamp() }, { merge: true }));
+    await assertSucceeds(
+      ref.set(
+        { deletedAt: now(), shareId: firebase.firestore.FieldValue.delete(), ...stamp() },
+        { merge: true },
+      ),
+    );
+    await assertSucceeds(
+      ref.set({ deletedAt: firebase.firestore.FieldValue.delete(), ...stamp() }, { merge: true }),
+    );
+    await assertSucceeds(ref.delete());
+  });
+
+  it('is edited as ever before the mark, and other notes after it', async () => {
+    // Meta without the mark: the move did not commit (it writes both).
+    await seed(AT, moved());
+    await assertSucceeds(
+      owner()
+        .doc(AT)
+        .set({ body: '- limes\n', ...stamp() }, { merge: true }),
+    );
+    await seed(MARK, mark());
+    // A pantry note without the move's meta, and any other note.
+    await seed('users/owner/notes/p2', note('pantry'));
+    await assertSucceeds(
+      owner()
+        .doc('users/owner/notes/p2')
+        .set({ body: 'x', ...stamp() }, { merge: true }),
+    );
+    await seed('users/owner/notes/n1', note('text'));
+    await assertSucceeds(
+      owner()
+        .doc('users/owner/notes/n1')
+        .set({ body: 'x', ...stamp() }, { merge: true }),
+    );
+  });
+});
 describeNoteRules([...RECORDS, shelf, pouch], () => fixture, 'with test-only records');
 
 // A recipe's meta as #392 stage 2c (2026-12-05) writes it: a recipe the

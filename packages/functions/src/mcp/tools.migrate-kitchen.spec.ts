@@ -1,9 +1,11 @@
 import {
   IngredientDef,
+  PANTRY_ID,
   type IngredientValue,
   aadFor,
   ingredientId,
   isSealed,
+  INGREDIENT_NAME_MAX,
   newDataKey,
   readRecord,
   recipeItemKey,
@@ -85,6 +87,18 @@ function putIngredient(id: string, names: string[], over: Data = {}) {
   );
 }
 
+const MARK = `users/${UID}/kitchenMoves/pantry`;
+const NO_PANTRY = {
+  items: 0,
+  matched: 0,
+  created: 0,
+  near: 0,
+  left: 0,
+  long: 0,
+  otherNotes: 0,
+  notItems: { headings: 0, checkboxes: 0, other: 0 },
+};
+
 const body = (...lines: string[]) =>
   `## Ingredients\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n## Method\n\n1. Cook.\n`;
 
@@ -134,6 +148,8 @@ describe('the dry run', () => {
       created: 3,
       refused: { count: 0, ids: [] },
       left: 0,
+      // No pantry note: the move would only mark On hand as stock.
+      pantry: { state: 'todo', note: false, counts: NO_PANTRY },
     });
     expect(store).toEqual(before);
     expect(JSON.stringify(result)).not.toMatch(WORDS);
@@ -207,7 +223,8 @@ describe('the run', () => {
       migration: runId,
       notes: [],
       summary:
-        "Moved 2 recipes to Kitchen's new data: tied 5 ingredient lines, added 3 ingredients",
+        "Moved 2 recipes to Kitchen's new data: tied 5 ingredient lines, added 3 ingredients; " +
+        'kept what is on hand on ingredients from now on',
     });
     expect(String(entries[0]['summary'])).not.toMatch(WORDS);
     // The recipe says who wrote its meta.
@@ -376,7 +393,8 @@ describe('the run', () => {
     expect(result).toMatchObject({ todo: 1, created: 0 });
     expect(meta('r1')).toEqual({ v: 1, items: {}, migrated: result.runId });
     expect(activity().map((a) => a['summary'])).toEqual([
-      "Moved 1 recipe to Kitchen's new data: tied 0 ingredient lines, added 0 ingredients",
+      "Moved 1 recipe to Kitchen's new data: tied 0 ingredient lines, added 0 ingredients; " +
+        'kept what is on hand on ingredients from now on',
     ]);
   });
 
@@ -384,6 +402,236 @@ describe('the run', () => {
     put('r1', body('1 lemon'), { deletedAt: Timestamp.fromMillis(T) });
     const before = new Map(store);
     expect(await tools().migrateKitchen({ run: true })).toMatchObject({ recipes: 0, todo: 0 });
+    // Only the pantry's mark and the run's entry are new (#392 stage 3).
+    expect(store.get(notePath('r1'))).toEqual(before.get(notePath('r1')));
+    expect([...store.keys()].filter((k) => !before.has(k)).sort()).toEqual([
+      expect.stringMatching(new RegExp(`^users/${UID}/activity/`)),
+      MARK,
+    ]);
+  });
+});
+
+// The pantry part (#392 stage 3, 2026-12-06): after every recipe, in
+// one transaction, each item of the pantry note becomes its
+// ingredient's stock, the mark is written, and the note is archived
+// with meta.pantry, its text as it was.
+describe('the pantry', () => {
+  const PANTRY = [
+    '## Produce',
+    '',
+    '- onions: 3',
+    '- basil',
+    '',
+    '## Dry goods',
+    '',
+    '- EVOO: always',
+    '- [ ] buy a new jar',
+    '',
+    'Some words of his.',
+    '',
+  ].join('\n');
+
+  function putPantry(text = PANTRY, over: Data = {}) {
+    store.set(notePath(PANTRY_ID), {
+      kind: 'pantry',
+      body: text,
+      title: 'On hand',
+      titleSource: 'user',
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T - 60_000),
+      updatedAt: Timestamp.fromMillis(T - 60_000),
+      updatedBy: 'user',
+      deviceId: 'phone',
+      ...over,
+    });
+  }
+  const pantryNote = () => openedNote(UID, PANTRY_ID, store.get(notePath(PANTRY_ID)))!;
+
+  it('counts the move in the dry run, writing nothing, naming nothing', async () => {
+    await garden();
+    putPantry();
+    const before = new Map(store);
+    const dry = await tools().migrateKitchen({});
+    expect(dry.pantry).toEqual({
+      state: 'todo',
+      note: true,
+      // onions is one the recipes' move makes: matched by its name too.
+      counts: {
+        items: 3,
+        matched: 3,
+        created: 0,
+        near: 0,
+        left: 0,
+        long: 0,
+        otherNotes: 0,
+        notItems: { headings: 0, checkboxes: 1, other: 1 },
+      },
+    });
     expect(store).toEqual(before);
+    expect(JSON.stringify(dry)).not.toMatch(WORDS);
+  });
+
+  it('moves each item to its ingredient’s stock, archives the note, and keeps its text', async () => {
+    await garden();
+    putPantry();
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry).toMatchObject({
+      state: 'now',
+      note: true,
+      counts: { items: 3, left: 0 },
+    });
+    expect(ingredient('onions')).toMatchObject({ stock: 'have', amount: '3', section: 'Produce' });
+    expect(ingredient('basil')).toMatchObject({ stock: 'have', section: 'Produce' });
+    expect(ingredient('olive oil')).toMatchObject({ stock: 'always', section: 'Dry goods' });
+    expect(ingredient('olive oil')).not.toHaveProperty('amount');
+    // The text is untouched; the note is archived and says so.
+    const note = pantryNote();
+    expect(note['body']).toBe(PANTRY);
+    expect(note['title']).toBe('On hand');
+    expect(note['archived']).toBe(true);
+    expect((note['meta'] as Data)['pantry']).toEqual({ v: 1, migrated: result.runId });
+    expect(store.get(MARK)).toMatchObject({ v: 1, run: result.runId });
+    const entries = activity().filter((a) => a['tool'] === 'migrate_kitchen');
+    expect(entries).toHaveLength(1);
+    expect(String(entries[0]['summary'])).toContain('moved 3 items on hand to ingredients');
+    expect(String(entries[0]['summary'])).not.toMatch(WORDS);
+  });
+
+  it('changes nothing when run again', async () => {
+    await garden();
+    putPantry();
+    await tools().migrateKitchen({ run: true });
+    const before = new Map(store);
+    const again = await tools().migrateKitchen({ run: true });
+    expect(again.pantry).toEqual({ state: 'moved', note: false, counts: NO_PANTRY });
+    expect(store).toEqual(before);
+    expect((await tools().migrateKitchen({})).pantry.state).toBe('moved');
+  });
+
+  it('never merges an item into a clashing or probable ingredient', async () => {
+    putIngredient('i-' + 'a'.repeat(22), ['limes']);
+    putIngredient('i-' + 'b'.repeat(22), ['limes']);
+    putIngredient(idOf('onion'), ['onion'], { stock: 'out' });
+    putPantry('## Fruit\n\n- limes\n- onions\n');
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry.counts).toMatchObject({ items: 2, left: 1, created: 1, near: 1 });
+    const read = (id: string) =>
+      readRecord<IngredientValue>(IngredientDef, store.get(ingPath(id))!, {
+        key: TEST_KEY,
+        uid: UID,
+        id,
+      }).value;
+    expect(read('i-' + 'a'.repeat(22))).not.toHaveProperty('stock');
+    expect(read('i-' + 'b'.repeat(22))).not.toHaveProperty('stock');
+    expect(ingredient('onion')).toMatchObject({ stock: 'out' });
+    expect(ingredient('onions')).toMatchObject({ names: ['onions'], stock: 'have' });
+  });
+
+  it('waits for the recipes when a run stops for time', async () => {
+    await garden();
+    putPantry();
+    let calls = 0;
+    const first = await tools().migrateKitchen({ run: true, stop: () => calls++ > 0 });
+    expect(first.left).toBe(1);
+    expect(first.pantry.state).toBe('waiting');
+    expect(store.has(MARK)).toBe(false);
+    expect(pantryNote()['archived']).toBe(false);
+  });
+
+  it('refuses a pantry note that will not open, writing nothing of it', async () => {
+    putPantry(sealText(newDataKey(), aadFor(UID, PANTRY_ID, 'body'), PANTRY));
+    const before = store.get(notePath(PANTRY_ID));
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry).toMatchObject({ state: 'refused', note: true });
+    expect(JSON.stringify(result)).not.toMatch(WORDS);
+    expect(store.has(MARK)).toBe(false);
+    expect(store.get(notePath(PANTRY_ID))).toEqual(before);
+  });
+
+  // Review of #398 (2026-12-06): the dry run says what the run would do.
+  it('refuses in the dry run as the run does, for an ingredient that does not read', async () => {
+    putPantry('## Fruit\n\n- limes\n');
+    const id = 'i-' + 'c'.repeat(22);
+    store.set(
+      ingPath(id),
+      sealRecord(IngredientDef, newDataKey(), UID, id, {
+        v: 1,
+        names: ['quince'],
+        createdAt: Timestamp.fromMillis(T),
+        updatedAt: Timestamp.fromMillis(T),
+        updatedBy: 'user',
+      }),
+    );
+    const refused = {
+      state: 'refused',
+      note: true,
+      counts: NO_PANTRY,
+      refused: `ingredient ${id} does not read here`,
+    };
+    expect((await tools().migrateKitchen({})).pantry).toEqual(refused);
+    expect((await tools().migrateKitchen({ run: true })).pantry).toEqual(refused);
+    expect(store.has(MARK)).toBe(false);
+  });
+
+  it('leaves a line too long for an ingredient in the note, counted, and moves the rest', async () => {
+    const long = 'l'.repeat(INGREDIENT_NAME_MAX + 1);
+    putPantry(`## Fruit\n\n- ${long}\n- limes: ${'2'.repeat(300)}\n- quinces\n`);
+    const dry = await tools().migrateKitchen({});
+    expect(dry.pantry.counts).toMatchObject({ items: 3, left: 2, long: 2, created: 1 });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry).toMatchObject({ state: 'now', counts: { left: 2, long: 2 } });
+    expect(ingredient('quinces')).toMatchObject({ stock: 'have' });
+    expect(pantryNote()['body']).toContain(long);
+  });
+
+  it('moves only the note at id pantry, and counts another pantry note as left', async () => {
+    putPantry('## Fruit\n\n- limes\n');
+    store.set(notePath('p2'), { ...store.get(notePath(PANTRY_ID))!, body: '- figs\n' });
+    const dry = await tools().migrateKitchen({});
+    expect(dry.pantry.counts).toMatchObject({ items: 1, otherNotes: 1 });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.pantry.counts).toMatchObject({ items: 1, otherNotes: 1 });
+    expect(store.get(notePath('p2'))!['archived']).toBe(false);
+    expect(store.get(notePath('p2'))!['body']).toBe('- figs\n');
+  });
+
+  it('leaves out of get_pantry what is never bought, as On hand does', async () => {
+    putPantry('## Fruit\n\n- limes\n');
+    const t = tools();
+    await t.migrateKitchen({ run: true });
+    putIngredient(idOf('water'), ['water'], { never: true, stock: 'have' });
+    const got = await t.getPantry();
+    expect(got.items.map((i) => i.item)).toEqual(['limes']);
+  });
+
+  it('reads and writes stock once moved, with get_pantry and update_pantry', async () => {
+    await garden();
+    putPantry();
+    const t = tools();
+    await t.migrateKitchen({ run: true });
+    const before = pantryNote();
+    const got = await t.getPantry();
+    expect(got).toMatchObject({ id: PANTRY_ID, exists: true, moved: true, out: [] });
+    expect(got.items).toEqual(
+      [
+        { item: 'basil', always: false, section: 'Produce', stock: 'have' },
+        { item: 'onions', amount: '3', always: false, section: 'Produce', stock: 'have' },
+        { item: 'olive oil', always: true, section: 'Dry goods', stock: 'always', also: ['EVOO'] },
+      ].sort((a, b) => a.section.localeCompare(b.section) || a.item.localeCompare(b.item)),
+    );
+    const changed = await t.updatePantry({
+      add: [{ item: 'limes', amount: '2', section: 'Fruit' }],
+      remove: ['onions'],
+    });
+    expect(changed).toMatchObject({ changed: true, out: ['onions'] });
+    expect(ingredient('limes')).toMatchObject({ stock: 'have', amount: '2', section: 'Fruit' });
+    expect(ingredient('onions')).toMatchObject({ stock: 'out' });
+    expect(ingredient('onions')).not.toHaveProperty('amount');
+    // The archived note is never written again.
+    expect(pantryNote()).toEqual(before);
+    const entry = activity().find((a) => a['tool'] === 'update_pantry')!;
+    expect(String(entry['summary'])).toBe('On hand: added 1 item; took off 1 item');
   });
 });

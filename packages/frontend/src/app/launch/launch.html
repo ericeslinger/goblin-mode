@@ -272,6 +272,18 @@
               (editText)="setAsText(true)"
             />
           }
+        } @else if (pantryShut(); as shut) {
+          <!-- The archived pantry note (review of #398): his text, read
+               only; On hand is the ingredients' stock now. -->
+          <p class="note-status" role="status">
+            @if (shut === 'moved') {
+              On hand has moved: Kitchen keeps it on your ingredients now. This note is archived as
+              it was, to read.
+              <a routerLink="/kitchen/pantry">Open On hand</a>
+            } @else {
+              Opening On hand. This note is read only until this device knows where On hand is.
+            }
+          </p>
         } @else if (note.kind === 'pantry' && modules.kitchen()) {
           @if (!asText()) {
             <app-pantry-view
@@ -323,6 +335,13 @@
       }
       @if (listable() && listMode() && !flipped()) {
         <app-list-view class="list-view" [body]="capture.current()" (edited)="listChange($event)" />
+        <app-on-hand-held class="note-status" />
+      }
+      @if (enough(); as n) {
+        <p class="note-status">
+          {{ n === 1 ? '1 item' : n + ' items' }} on hand that this week's dinners want.
+          <a routerLink="/kitchen/shopping">Check you have enough</a>
+        </p>
       }
       <app-note-editor
         class="editor"
@@ -333,7 +352,7 @@
         [noteId]="capture.open().id"
         [text]="capture.open().text"
         [base]="capture.open().base"
-        [readOnly]="waiting() || locked()"
+        [readOnly]="waiting() || locked() || !!pantryShut()"
         [viewOnly]="viewing()"
         [suggestLinks]="suggest"
         [suggestMoods]="suggestMood"

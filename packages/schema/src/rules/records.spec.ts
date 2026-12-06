@@ -118,6 +118,39 @@ describe('recordsBlock', () => {
     );
   });
 
+  // #392 stage 3 (2026-12-06): a kind fenced only once the gardener's
+  // move has run, by its mark, a registered record's document.
+  it('fences a kind once a mark exists, and refuses a mark no record holds', () => {
+    const mark = defineRecord({
+      ...week,
+      name: 'Move',
+      home: { collection: 'moves', id: { pattern: 'pantry' } },
+      example: (now) => ({ ...week.example(now), id: 'pantry' }),
+    });
+    const once = defineRecord({
+      ...week,
+      name: 'Plan',
+      fences: ['mealplan', { kind: 'pantry', once: 'moves/pantry' }],
+    });
+    const { block: out, problems } = block([mark, once]);
+    expect(problems).toEqual([]);
+    expect(out.replace(/\s+/g, ' ')).toContain(
+      "return !(kind in ['mealplan']) && !(kind == 'pantry' && " +
+        'exists(/databases/$(database)/documents/users/$(uid)/moves/pantry));',
+    );
+    expect(block([once]).problems).toContain(
+      'Plan: fence pantry waits for moves/pantry, no registered record',
+    );
+    const wrongId = defineRecord({ ...once, fences: [{ kind: 'pantry', once: 'moves/other' }] });
+    expect(block([mark, wrongId]).problems).toContain(
+      'Plan: fence pantry waits for moves/other, no registered record',
+    );
+    // The committed rules fence the pantry so.
+    expect(rules).toContain(
+      '&& exists(/databases/$(database)/documents/users/$(uid)/kitchenMoves/pantry)',
+    );
+  });
+
   it('holds a note’s meta to the registered kinds, each with a v that never decreases', () => {
     const { block: out, problems } = block([meta]);
     expect(problems).toEqual([]);
@@ -134,6 +167,51 @@ describe('recordsBlock', () => {
     );
     // None registered: a note has none, which isValidNote already says.
     expect(block([]).block).toContain("return !('meta' in next);");
+  });
+
+  // Review of #398 (2026-12-06): a mark only the server writes, and a
+  // note shut once its move has run.
+  it('makes a server-only record readable and never written by a client', () => {
+    const mark = defineRecord({ ...week, name: 'Move', serverOnly: true });
+    const { block: out, problems } = block([mark]);
+    expect(problems).toEqual([]);
+    expect(out.replace(/\s+/g, ' ')).toContain(
+      'match /weeks/{id} { allow read: if isOwner(uid); allow create, update, delete: if false; }',
+    );
+    const onMeta = defineRecord({ ...meta, serverOnly: true });
+    expect(block([onMeta]).problems).toContain('DishMeta: only a collection record is server only');
+    expect(rules.replace(/\s+/g, ' ')).toContain(
+      'match /kitchenMoves/{id} { allow read: if isOwner(uid); allow create, update, delete: if false; }',
+    );
+  });
+
+  it('shuts a note carrying a meta once a mark exists, but for the fields it opens', () => {
+    const mark = defineRecord({
+      ...week,
+      name: 'Move',
+      home: { collection: 'moves', id: { pattern: 'pantry' } },
+      example: (now) => ({ ...week.example(now), id: 'pantry' }),
+    });
+    const shut = defineRecord({ ...meta, shut: { once: 'moves/pantry', open: ['archived'] } });
+    const { block: out, problems } = block([mark, shut], ['kind', 'meta', 'archived']);
+    expect(problems).toEqual([]);
+    expect(out.replace(/\s+/g, ' ')).toContain(
+      "return (!('meta' in prev && prev.meta is map && 'recipe' in prev.meta && " +
+        'exists(/databases/$(database)/documents/users/$(uid)/moves/pantry)) || ' +
+        "next.diff(prev).affectedKeys().hasOnly(['archived']));",
+    );
+    expect(block([shut], ['kind', 'meta', 'archived']).problems).toContain(
+      'DishMeta: shut waits for moves/pantry, no registered record',
+    );
+    expect(block([mark, shut], ['kind', 'meta']).problems).toContain(
+      'DishMeta: shut opens archived, not on Note',
+    );
+    expect(block([meta]).block.replace(/\s+/g, ' ')).toContain(
+      'function isNoteChangeOpen(next, prev) { return true; }',
+    );
+    // The committed rules shut the moved pantry note, and the note rule calls it.
+    expect(rules).toContain("&& 'pantry' in prev.meta");
+    expect(rules).toContain('&& isNoteChangeOpen(request.resource.data, resource.data);');
   });
 
   it('refuses a definition at odds with its schema', () => {

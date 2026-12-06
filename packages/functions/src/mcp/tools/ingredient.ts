@@ -13,6 +13,9 @@ import {
   INGREDIENT_NAMES_MAX,
   INGREDIENT_NAME_MAX,
   IngredientDef,
+  KitchenMoveDef,
+  PANTRY_MOVED,
+  type StockWrite,
   type IngredientChange,
   type IngredientValue,
   type ItemKey,
@@ -32,8 +35,9 @@ import {
   recipeItemKey,
   resolveItem,
 } from '@mossgoblin/schema';
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
+import type { RecordBatchWrite } from '../records';
 import type { ToolsContext } from './context';
 import type { Data } from './shared';
 
@@ -51,9 +55,9 @@ export interface Ingredients {
   unread: number;
 }
 
-/** Every ingredient, read as the app reads them, and the names index. */
-export async function ingredientsOf(ctx: ToolsContext): Promise<Ingredients> {
-  const reads = await ctx.records(IngredientDef).query();
+/** Every ingredient, read as the app reads them (in `tx`, if given), and the names index. */
+export async function ingredientsOf(ctx: ToolsContext, tx?: Transaction): Promise<Ingredients> {
+  const reads = await ctx.records(IngredientDef).query({}, tx);
   const list = reads
     .flatMap((r) => (r.value && !r.locked.length ? [{ ...r.value, id: r.id }] : []))
     .sort((a, b) => a.names[0].localeCompare(b.names[0]));
@@ -333,4 +337,56 @@ export async function addAlso(
     [...byId].map(([id, w]) => ({ def: IngredientDef, id, set: w.set, create: w.create })),
     { tool: 'update_pantry', summary: 'Gave ingredients other names' },
   );
+}
+
+/**
+ * Whether this gardener's pantry has moved to stock (in `tx`, if given):
+ * the mark the pantry's move writes (`KitchenMoveDef`, #392 stage 3,
+ * 2026-12-06). With it, what is on hand is Kitchen's ingredients'
+ * stock; without it, the pantry note, as before.
+ */
+export async function pantryMoved(ctx: ToolsContext, tx?: Transaction): Promise<boolean> {
+  return (await ctx.records(KitchenMoveDef).get(PANTRY_MOVED, tx)) !== undefined;
+}
+
+/** Stock changes (`StockWrite`s, schema pantry.ts) as the records seam's writes. */
+export function stockRecordWrites(
+  ctx: ToolsContext,
+  writes: readonly StockWrite[],
+  now: Timestamp,
+): RecordBatchWrite[] {
+  const stamp = { updatedAt: now, updatedBy: 'claude', agent: ctx.agent };
+  return writes.map((w) => ({
+    def: IngredientDef,
+    id: w.id,
+    set: {
+      ...(w.create
+        ? {
+            names: w.create.names,
+            ...(w.create.section ? { section: w.create.section } : {}),
+            createdAt: now,
+          }
+        : {}),
+      ...(w.stock ? { stock: w.stock } : {}),
+      ...(typeof w.amount === 'string' ? { amount: w.amount } : {}),
+      ...(w.section ? { section: w.section } : {}),
+      ...stamp,
+    },
+    ...(w.amount === null ? { remove: ['amount'] } : {}),
+    ...(w.create ? { create: true } : {}),
+  }));
+}
+
+/**
+ * Stock changes written through the records seam, all or none, with one
+ * activity entry whose summary names no ingredient (their names are
+ * sealed).
+ */
+export async function writeStock(
+  ctx: ToolsContext,
+  writes: readonly StockWrite[],
+  how: { tool: string; summary: string },
+): Promise<void> {
+  if (!writes.length) return;
+  await ctx.recordsBatch(stockRecordWrites(ctx, writes, Timestamp.fromMillis(ctx.now())), how);
 }

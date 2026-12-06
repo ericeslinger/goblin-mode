@@ -29,8 +29,11 @@ function memoryStorage(): Storage {
   };
 }
 
-function setup(opts: { key?: DataKey; kitchen?: boolean } = {}) {
+function setup(
+  opts: { key?: DataKey; kitchen?: boolean; seed?: Record<string, Record<string, unknown>> } = {},
+) {
   const db = new FakeDb();
+  for (const [path, data] of Object.entries(opts.seed ?? {})) db.server.set(path, data);
   const key = signal<DataKey | undefined>(opts.key);
   const modules = new FakeModules();
   modules.set('kitchen', opts.kitchen ?? true);
@@ -199,5 +202,43 @@ describe('ingredientWrite', () => {
     expect(ingredients.merge(a.id, a.id)).toBe(
       'One moment: this device is still opening your data.',
     );
+  });
+});
+
+// Whether the pantry has moved (#392 stage 3, 2026-12-06): the mark the
+// move writes, heard before anything reads on hand.
+describe('IngredientsService, the pantry moved', () => {
+  it('says not moved when the mark is not there, and moved when it is', async () => {
+    const { ingredients } = setup({ key: TEST_NOTE_KEY });
+    await settle();
+    expect(ingredients.pantryMoved()).toBe(false);
+    TestBed.resetTestingModule();
+    const mark = { v: 1, run: 'run1', movedAt: new Date(), updatedAt: new Date() };
+    const again = setup({ key: TEST_NOTE_KEY, seed: { 'users/u1/kitchenMoves/pantry': mark } });
+    await settle();
+    expect(again.ingredients.pantryMoved()).toBe(true);
+  });
+
+  it('writes stock as one batch, making an ingredient whole', async () => {
+    const { db, ingredients } = setup({ key: TEST_NOTE_KEY });
+    await settle();
+    const id = ingredients.idOf()!('limes');
+    expect(id).toBe(ingredientId(TEST_NOTE_KEY, 'limes'));
+    expect(
+      ingredients.applyStock([
+        { id, create: { names: ['limes'], section: 'Produce' }, stock: 'have' },
+      ]),
+    ).toBeUndefined();
+    await settle();
+    expect(ingredients.find(id)).toMatchObject({
+      names: ['limes'],
+      section: 'Produce',
+      stock: 'have',
+    });
+    expect(JSON.stringify(db.server.get(`users/u1/ingredients/${id}`))).not.toContain('limes');
+    expect(ingredients.onHand()).toEqual(new Set(['limes']));
+    ingredients.applyStock([{ id, stock: 'out' }]);
+    await settle();
+    expect(ingredients.onHand()).toEqual(new Set());
   });
 });

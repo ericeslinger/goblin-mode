@@ -17,9 +17,7 @@ import {
   addDish,
   addSlotNote,
   localDate,
-  PANTRY_ID,
   type Suggestion,
-  onHand,
   suggestRecipes,
   mealLabel,
   normalizeName,
@@ -34,6 +32,8 @@ import { Icon } from '../home/icon';
 import { NOW } from '../platform/platform';
 import { readPlan, weekLabel, wordlessLine } from './kitchen-lines';
 import { GroceryService } from './grocery.service';
+import { OnHandHeld } from './on-hand-held';
+import { IngredientsService } from './ingredients.service';
 import { RemindersService } from '../reminders/reminders.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 
@@ -62,7 +62,7 @@ const LATER_MS = 60 * 60 * 1000;
  */
 @Component({
   selector: 'app-meal-plan-header',
-  imports: [Icon, RouterLink],
+  imports: [Icon, OnHandHeld, RouterLink],
   template: `
     <section class="plan" aria-label="Meal plan">
       <!-- A plan with no first day has no week to draw: all it holds
@@ -263,6 +263,7 @@ const LATER_MS = 60 * 60 * 1000;
       @if (refused()) {
         <p class="muted" role="status">{{ refused() }}</p>
       }
+      <app-on-hand-held />
       @if (extras().length || wordless()) {
         <!-- What the week cannot draw stays in sight (#288): plain words,
              and a count of the lines with none (2026-11-16). -->
@@ -534,6 +535,7 @@ export class MealPlanHeader {
 
   private readonly notes = inject(NotesService);
   protected readonly grocery = inject(GroceryService);
+  private readonly ingredients = inject(IngredientsService);
   private readonly router = inject(Router);
   private readonly reminders = inject(RemindersService);
   private readonly now = inject(NOW);
@@ -583,10 +585,12 @@ export class MealPlanHeader {
       .sort((a, b) => a.title.localeCompare(b.title)),
   );
 
-  /** The pantry's items, for suggestions (#132). */
-  private readonly have = computed(() =>
-    onHand(this.notes.find(PANTRY_ID)?.body ?? '', this.grocery.itemKey()),
-  );
+  /**
+   * What is on hand, for suggestions (#132): the pantry's items, or the
+   * ingredients' stock once the pantry has moved (#392 stage 3), and
+   * what is never bought.
+   */
+  private readonly have = computed(() => this.grocery.notShopped());
 
   /** The top three recipes to cook on a slot's day (#132), keyed as the list keys. */
   protected suggestionsFor(s: Slot): Suggestion[] {
@@ -631,8 +635,12 @@ export class MealPlanHeader {
     this.edited.emit(setMade(this.body(), this.start(), s.day, s.meal, made));
     // Made: what it used is no longer on hand (#131). Unticking puts nothing back.
     if (made && !s.made) {
+      // Held, never dropped, while this device cannot yet tell where on
+      // hand is (review of #398); the held line below says so.
       const used = this.grocery.made(s);
-      this.refused.set(used.length ? `Used up: ${used.join(', ')}.` : '');
+      this.refused.set(
+        'done' in used && used.done.length ? `Used up: ${used.done.join(', ')}.` : '',
+      );
     }
   }
 
@@ -706,6 +714,11 @@ export class MealPlanHeader {
    * on its opening line.
    */
   protected openPantry(): void {
+    // Moved (#392 stage 3), or not heard yet: the tab, never the old note.
+    if (this.ingredients.pantryMoved() !== false) {
+      void this.router.navigate(['/kitchen/pantry']);
+      return;
+    }
     const id = this.notes.ensurePantry();
     void this.router.navigate(id ? ['/n', id] : ['/kitchen/pantry']);
   }

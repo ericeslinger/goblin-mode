@@ -14,10 +14,17 @@
 // the settings, the key counts. With --ids it prints the ids of recipes
 // not done, which a recipe's id may spell: for your eyes only.
 //
+// Since #392 stage 3 (2026-12-06) it counts the pantries too: a user's
+// pantry is moved when the move's mark (users/{uid}/kitchenMoves/pantry)
+// is there, of which it reads only that it exists; and of a pantry note
+// it reads `archived` as well, to count one live after the move (made
+// by a device offline since before it), which wants a look.
+//
 // Exit 0 when every recipe is done (its meta at the current version and
-// marked by the migration) and every ingredient is at its current
-// version; 1 when a recipe is not, or a version is not understood; 2
-// when nothing was read, or on an error. The project comes from
+// marked by the migration), every ingredient is at its current version
+// and every pantry is moved with no pantry note live after it; 1 when a
+// recipe or a pantry is not, or a version is not understood; 2 when
+// nothing was read, or on an error. The project comes from
 // --project and nothing else (CLAUDE.md, No deployment in the code).
 // README, Checks, says how to run it.
 import { resolve } from 'node:path';
@@ -26,7 +33,7 @@ import { PAGE, UsageError, pages, readOnly } from './count-plain.mjs';
 
 export const USAGE = `Usage: node scripts/count-kitchen.mjs --project <id> [--uid <uid>] [--ids] [--emulator]
 
-Counts Kitchen's recipes, ingredients, pantry, plans and lists, read only.
+Counts Kitchen's recipes, ingredients, pantries, plans and lists, read only.
 
   --project <id>  the Firebase project to read (required)
   --uid <uid>     only this user (default: every user under users/)
@@ -37,9 +44,9 @@ Counts Kitchen's recipes, ingredients, pantry, plans and lists, read only.
                   FIRESTORE_EMULATOR_HOST must not be set
   --help          this
 
-Exit status: 0 every recipe done and every ingredient current; 1 a
-recipe not done, or a version not understood; 2 nothing was read, or an
-error.`;
+Exit status: 0 every recipe done, every ingredient current and every
+pantry moved; 1 a recipe or a pantry not, or a version not understood;
+2 nothing was read, or an error.`;
 
 /** The Firestore emulator's port in firebase.json, when FIRESTORE_EMULATOR_HOST is not set. */
 const EMULATOR_HOST = '127.0.0.1:8080';
@@ -110,6 +117,9 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
     notDone: [],
     ingredients: {},
     pantry: 0,
+    pantriesMoved: 0,
+    pantriesNotMoved: 0,
+    pantryLiveAfter: 0,
     plans: 0,
     lists: 0,
     wrote: 0,
@@ -135,12 +145,22 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
       if (sections !== 'other') report.sections += sections;
       if (typeof config?.groceryList === 'string') groceryList = config.groceryList;
     }
+    // The pantry's move (#392 stage 3): only that its mark exists.
+    const mark = await db.doc(`users/${u}/kitchenMoves/pantry`).get();
+    if (mark.exists) {
+      report.read++;
+      report.pantriesMoved++;
+    } else report.pantriesNotMoved++;
     for await (const d of pages(db, notesPath, byId, size)) {
       report.read++;
       const data = d.data() ?? {};
       const kind = data.kind;
-      if (kind === 'pantry') report.pantry++;
-      else if (kind === 'mealplan') report.plans++;
+      if (kind === 'pantry') {
+        report.pantry++;
+        if (mark.exists && data.deletedAt === undefined && data.archived !== true) {
+          report.pantryLiveAfter++;
+        }
+      } else if (kind === 'mealplan') report.plans++;
       else if (SHOPPING.test(d.id) || d.id === groceryList) report.lists++;
       if (kind !== 'recipe') continue;
       if (data.deletedAt !== undefined) {
@@ -184,14 +204,21 @@ function metaOdd(report) {
 
 /**
  * The exit status a report gives: 2 when nothing was read, 1 when a
- * recipe is not done, an ingredient is not current, or anything was
- * not understood; else 0.
+ * recipe is not done, an ingredient is not current, a pantry is not
+ * moved or has a pantry note live after its move, or anything was not
+ * understood; else 0.
  */
 export function exitStatus(report) {
   if (report.users === 0 || report.read === 0) return 2;
   const ing = ingredientTotals(report);
   const notDone = report.recipes - report.done;
-  return notDone > 0 || ing.old > 0 || ing.odd > 0 || metaOdd(report) > 0 || report.settingsOdd
+  return notDone > 0 ||
+    ing.old > 0 ||
+    ing.odd > 0 ||
+    metaOdd(report) > 0 ||
+    report.settingsOdd ||
+    report.pantriesNotMoved > 0 ||
+    report.pantryLiveAfter > 0
     ? 1
     : 0;
 }
@@ -234,6 +261,7 @@ export function format(report, { where, at, ids = false }) {
         ? `, ${byVersion(report.ingredients, report.versions.ingredient)}`
         : ''),
     `pantry notes: ${report.pantry}`,
+    `  pantries moved: ${report.pantriesMoved}, not moved: ${report.pantriesNotMoved}`,
     `meal plan notes: ${report.plans}`,
     `shopping list notes: ${report.lists}`,
     `settings: ${n(report.wrote, 'wrote key')}, ${n(report.sections, 'sections key')}`,
@@ -257,6 +285,18 @@ export function format(report, { where, at, ids = false }) {
         'Settings, Modules, Kitchen, Move Kitchen to its new data.',
     );
   } else lines.push('Every recipe is done.');
+  if (report.pantriesNotMoved) {
+    lines.push(
+      `Not moved: ${n(report.pantriesNotMoved, 'pantry', 'pantries')}. ` +
+        'Settings, Modules, Kitchen, Move Kitchen to its new data.',
+    );
+  } else lines.push('Every pantry is moved.');
+  if (report.pantryLiveAfter) {
+    lines.push(
+      `Live after the move: ${n(report.pantryLiveAfter, 'pantry note')} neither archived nor in Trash; ` +
+        'on hand is the ingredients now, so look at it.',
+    );
+  }
   if (ing.old) lines.push(`Old: ${n(ing.old, 'ingredient')} at an older version.`);
   if (ing.odd || odd) {
     lines.push(
