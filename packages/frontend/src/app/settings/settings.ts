@@ -1,6 +1,5 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { SwUpdate } from '@angular/service-worker';
 import {
   MEALS,
   MODULES,
@@ -35,6 +34,7 @@ import { TemplatesService } from '../templates/templates.service';
 import { SharedLinks } from '../public-copy/shared-links';
 import { ThemePicker } from '../theme/theme-picker';
 import { reloadPage } from '../unknown-route';
+import { AppUpdate } from './app-update';
 import { FIRST_PAGE, START_CHOICES, type SettingsPageId } from './settings-pages';
 
 /** The weekly reminder to plan the meals (#129). */
@@ -728,7 +728,7 @@ export class Settings {
     error: 'Could not change notifications.',
   };
   protected readonly build = buildInfo;
-  private readonly updates = inject(SwUpdate, { optional: true });
+  private readonly appUpdate = inject(AppUpdate);
   protected readonly checking = signal(false);
   protected readonly updateStatus = signal('');
 
@@ -739,20 +739,34 @@ export class Settings {
    * refreshing and hoping.
    */
   protected async checkForUpdate(): Promise<void> {
-    if (!this.updates?.isEnabled) {
-      this.updateStatus.set('Updates are not managed here (a dev server): reload the page.');
-      return;
-    }
     this.checking.set(true);
     this.updateStatus.set('Looking for a newer version…');
     try {
-      if (await this.updates.checkForUpdate()) {
-        this.updateStatus.set('A newer version is ready; reloading into it.');
-        await this.updates.activateUpdate();
-        reloadPage.run();
-        return;
+      const found = await this.appUpdate.check();
+      switch (found.state) {
+        case 'unmanaged':
+          this.updateStatus.set('Updates are not managed here (a dev server): reload the page.');
+          return;
+        case 'ready':
+          this.updateStatus.set('A newer version is ready; reloading into it.');
+          await this.appUpdate.activate();
+          reloadPage.run();
+          return;
+        case 'stuck':
+          // Never "latest" here (2026-12-06): the server has a newer
+          // build and this device did not take it.
+          this.updateStatus.set(
+            `A newer version is out, but this device could not fetch it` +
+              `${found.why ? ` (${found.why})` : ''}; it is still on ${this.build.sha}. ` +
+              'Close the app completely, open it again and check once more.',
+          );
+          return;
+        case 'offline':
+          this.updateStatus.set('Could not check for updates. Are you online?');
+          return;
+        default:
+          this.updateStatus.set(`You have the latest version (${this.build.sha}).`);
       }
-      this.updateStatus.set(`You have the latest version (${this.build.sha}).`);
     } catch (err) {
       console.error('update check', err);
       this.updateStatus.set('Could not check for updates. Are you online?');
