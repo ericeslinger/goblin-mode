@@ -13,7 +13,7 @@
 // (#324), without changing a stored byte: their ids, their fields, the
 // sealed answer under each day and the per-day checks are what they
 // were. Kitchen's ingredients and recipe meta followed (stage 2b of
-// #392, 2026-12-05); its weeks come at stage 4.
+// #392, 2026-12-05); its weeks at stage 4 (2026-12-06).
 import {
   HABIT_ANSWER_STORED_MAX,
   HABIT_CHOICES_MAX,
@@ -49,8 +49,13 @@ import {
   LIST_TEXT_STORED_MAX,
   SECTION_ORDER_MAX,
   SLOT_KEYS,
+  WEEK_DISHES_MAX,
   WEEK_LIST_MAX,
+  WEEK_NOTES_MAX,
+  WEEK_RECIPE_ID_MAX,
+  WEEK_TEXT_STORED_MAX,
 } from '../kitchen-week';
+import { PLAN_MOVED } from '../week-plan';
 import { type RecordDef, SEALED_STAND_IN, defineRecord, isCollectionHome } from './def';
 
 /** HABIT_ID without its anchors, as an id pattern is written. */
@@ -312,12 +317,19 @@ export const RecipeMetaDef = defineRecord({
  * with it and the note without it. Only the move writes it. Since stage
  * 4a (2026-12-06) also `kitchenMoves/list`, once the shopping list is
  * computed (kitchen-week.ts): with it the Shopping screen and the tools
- * read the computed list, and nothing writes a list note's lines.
+ * read the computed list, and nothing writes a list note's lines. Since
+ * stage 4b (2026-12-06) also `kitchenMoves/plan`, once the plan's slots
+ * are on the weeks' records (week-plan.ts): with it the week, Tonight,
+ * made history and the tools read the records, and the old plan notes
+ * are shut.
  */
 export const KitchenMoveDef = defineRecord({
   name: 'KitchenMove',
   module: 'kitchen',
-  home: { collection: 'kitchenMoves', id: { pattern: `(${PANTRY_MOVED}|${LIST_MOVED})` } },
+  home: {
+    collection: 'kitchenMoves',
+    id: { pattern: `(${PANTRY_MOVED}|${LIST_MOVED}|${PLAN_MOVED})` },
+  },
   schema: KitchenMove,
   // No client makes, changes or deletes it (2026-12-06, review of #398):
   // deleting it would reopen the pantry note the move closed.
@@ -371,29 +383,51 @@ export const PantryMetaDef = defineRecord({
   }),
 });
 
-/** A week's slots at their bound, for the worst case: none written yet (stage 4a). */
+/** A week's slots at their bound, for the worst case (#392 stage 4b): every slot full. */
 const fullSlots = () =>
   Object.fromEntries(
     SLOT_KEYS.map((k) => [
       k,
       {
-        dishes: Array.from({ length: 8 }, () => ({ recipe: 'r'.repeat(200), ratio: 0.5 })),
-        words: sealedAt(INGREDIENT_TEXT_STORED_MAX),
+        dishes: Array.from({ length: WEEK_DISHES_MAX }, () => ({
+          recipe: 'r'.repeat(WEEK_RECIPE_ID_MAX),
+          ratio: 0.5,
+        })),
+        words: sealedAt(WEEK_TEXT_STORED_MAX),
         kind: 'recipe',
         made: true,
-        notes: Array.from({ length: 2 }, () => sealedAt(INGREDIENT_TEXT_STORED_MAX)),
+        notes: Array.from({ length: WEEK_NOTES_MAX }, () => sealedAt(WEEK_TEXT_STORED_MAX)),
       },
     ]),
   );
 
 /**
+ * What a moved meal plan note still takes from a client (#392 stage 4b,
+ * 2026-12-06): archiving, Trash, restore and unsharing, as the moved
+ * pantry note (review of #398).
+ */
+const MOVED_NOTE_OPEN = [
+  'archived',
+  'deletedAt',
+  'gardenHold',
+  'shareId',
+  'updatedAt',
+  'updatedBy',
+  'agent',
+  'deviceId',
+] as const;
+
+/**
  * A week of Kitchen (#392 stage 4a, 2026-12-06; kitchen-week.ts), at
  * its first day: the shopping list's acts (bought, not needed, wanted)
  * and Eric's own items, one merged key per item, so two devices tick
- * offline and merge item by item. The plan's slots are declared and not
- * used yet. Checked shallowly by the rules (a map of at most
- * WEEK_LIST_MAX entries), deeply by zod in every writer, so a whole Done
- * shopping costs the rules what one tick does.
+ * offline and merge item by item; and since stage 4b (2026-12-06) the
+ * plan's slots, one merged key per slot (week-plan.ts). Checked
+ * shallowly by the rules (a map of at most WEEK_LIST_MAX entries, the
+ * 28 slot keys), deeply by zod in every writer, so a whole Done
+ * shopping costs the rules what one tick does. Once a gardener's plan
+ * has moved, no meal plan note is made again and the old ones are
+ * shut (the fence).
  */
 export const KitchenWeekDef = defineRecord({
   name: 'KitchenWeek',
@@ -412,6 +446,10 @@ export const KitchenWeekDef = defineRecord({
   sealedLists: ['slots.*.notes'],
   maps: { list: { maxKeys: WEEK_LIST_MAX }, slots: { keys: SLOT_KEYS } },
   bounds: { start: { min: 10, max: 10 } },
+  // The plan moves to the weeks (#392 stage 4b, 2026-12-06): a gardener
+  // whose plan has moved makes no meal plan note again, and changes an
+  // old one only to archive it, bin it or restore it; nothing reads one.
+  fences: [{ kind: 'mealplan', once: `kitchenMoves/${PLAN_MOVED}`, shut: MOVED_NOTE_OPEN }],
   example: (now) => ({
     id: '2026-12-07',
     data: {

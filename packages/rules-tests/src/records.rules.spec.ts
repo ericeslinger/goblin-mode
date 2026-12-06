@@ -732,3 +732,126 @@ describe('KitchenWeek, its own cases', () => {
     await assertFails(owner().doc(mark).delete());
   });
 });
+
+// The plan's move (#392 stage 4b, 2026-12-06): once the gardener's own
+// mark kitchenMoves/plan exists, no meal plan note is made, nor a note
+// made one, and every old one takes only what the app does to an
+// archived note: archive, Trash, restore, unshare, garden hold. Nothing
+// reads a plan note after the move, so a stale device's edit is refused
+// rather than lost. Before the mark, plans are made and edited as ever.
+describe('the meal plan fence and shut, once the plan has moved', () => {
+  const { owner, seed } = within(() => registry);
+  const MARK = 'users/owner/kitchenMoves/plan';
+  const AT = 'users/owner/notes/meals-2026-12-07';
+  const mark = () => ({ v: 1, run: 'run-1', movedAt: now(), updatedAt: now() });
+  const stamp = () => ({ updatedAt: now(), updatedBy: 'user', deviceId: 'd2' });
+
+  it('makes and edits plans as ever before the mark, and fences only that gardener', async () => {
+    await assertSucceeds(owner().doc(AT).set(note('mealplan')));
+    await assertSucceeds(
+      owner()
+        .doc(AT)
+        .set({ body: '- [ ] Mon dinner: [[Dal]]\n', ...stamp() }, { merge: true }),
+    );
+    await seed('users/someone/kitchenMoves/plan', mark());
+    await assertSucceeds(owner().doc('users/owner/notes/meals-2').set(note('mealplan')));
+  });
+
+  it('refuses a new plan note, or a note made one, once moved', async () => {
+    await seed(MARK, mark());
+    await assertFails(owner().doc(AT).set(note('mealplan')));
+    await seed('users/owner/notes/n2', note('text'));
+    await assertFails(
+      owner().doc('users/owner/notes/n2').set({ kind: 'mealplan' }, { merge: true }),
+    );
+    // A written-out week is a plain note, made as ever.
+    await assertSucceeds(owner().doc('users/owner/notes/n3').set(note('text')));
+  });
+
+  it('refuses an edit of an old plan’s text, title or kind once moved', async () => {
+    await seed(AT, note('mealplan'));
+    await seed(MARK, mark());
+    const ref = owner().doc(AT);
+    await assertFails(
+      ref.set({ body: '- [x] Mon dinner: [[Dal]]\n', ...stamp() }, { merge: true }),
+    );
+    await assertFails(ref.set({ title: 'Meals', ...stamp() }, { merge: true }));
+    await assertFails(ref.set({ kind: 'text', ...stamp() }, { merge: true }));
+    await assertFails(ref.set({ ...note('mealplan'), body: 'x', ...stamp() }));
+  });
+
+  it('archives, holds, goes to Trash, is restored and deleted once moved', async () => {
+    await seed(AT, { ...note('mealplan'), shareId: 'S'.repeat(22) });
+    await seed(MARK, mark());
+    const ref = owner().doc(AT);
+    await assertSucceeds(ref.get());
+    await assertSucceeds(ref.set({ archived: true, ...stamp() }, { merge: true }));
+    await assertSucceeds(ref.set({ gardenHold: true, ...stamp() }, { merge: true }));
+    await assertSucceeds(
+      ref.set(
+        { deletedAt: now(), shareId: firebase.firestore.FieldValue.delete(), ...stamp() },
+        { merge: true },
+      ),
+    );
+    await assertSucceeds(
+      ref.set({ deletedAt: firebase.firestore.FieldValue.delete(), ...stamp() }, { merge: true }),
+    );
+    await assertSucceeds(ref.delete());
+  });
+
+  it('leaves every other note open once moved', async () => {
+    await seed(MARK, mark());
+    await seed('users/owner/notes/n1', note('text'));
+    await assertSucceeds(
+      owner()
+        .doc('users/owner/notes/n1')
+        .set({ body: 'x', ...stamp() }, { merge: true }),
+    );
+  });
+
+  it('keeps the plan’s mark server only', async () => {
+    await assertFails(owner().doc(MARK).set(mark()));
+    await seed(MARK, mark());
+    await assertFails(owner().doc(MARK).delete());
+  });
+});
+
+// The week's slots (#392 stage 4b): a slot merged as its own key, so two
+// devices plan offline and merge slot by slot; a week of slots alone,
+// before anything is ticked; and every slot full with sealed notes.
+describe('KitchenWeek, its slots', () => {
+  const { owner } = within(() => registry);
+  const W = '2026-12-07';
+  const at = `users/owner/kitchenWeeks/${W}`;
+  const slot = (over: object = {}) => ({ dishes: [{ recipe: 'r1' }], ...over });
+
+  it('takes a week of slots alone, and a slot merged as its own key', async () => {
+    const ref = owner().doc(at);
+    await assertSucceeds(
+      ref.set({ v: 1, start: W, slots: { 'Mon-dinner': slot() }, updatedAt: new Date() }),
+    );
+    await assertSucceeds(
+      ref.set(
+        {
+          slots: { 'Tue-breakfast': slot({ notes: [SEALED_STAND_IN], made: true }) },
+          updatedAt: new Date(),
+        },
+        { merge: true },
+      ),
+    );
+    await assertSucceeds(
+      ref.set({ slots: { 'Sun-prep': slot({ words: SEALED_STAND_IN }) } }, { merge: true }),
+    );
+    await assertSucceeds(
+      ref.update({ 'slots.Mon-dinner.made': firebase.firestore.FieldValue.delete(), v: 1 }),
+    );
+  });
+
+  it('refuses a slot key outside the week’s 28', async () => {
+    await assertFails(
+      owner()
+        .doc(at)
+        .set({ v: 1, start: W, slots: { 'Mon-supper': slot() }, updatedAt: new Date() }),
+    );
+  });
+});

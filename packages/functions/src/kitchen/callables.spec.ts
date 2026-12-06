@@ -35,6 +35,20 @@ const answer: MigrateResult = {
     note: false,
     counts: { lines: 0, bought: 0, own: 0, planned: 0, left: 0, staples: 0, staplesUnsure: 0 },
   },
+  plan: {
+    state: 'waiting',
+    counts: {
+      weeks: 0,
+      slots: 0,
+      dishes: 0,
+      words: 0,
+      notes: 0,
+      left: 0,
+      earlier: 0,
+      made: 0,
+      madeDropped: 0,
+    },
+  },
 };
 
 describe('migrateKitchenFor', () => {

@@ -124,6 +124,7 @@ function configure(setup: Setup = {}) {
         useValue: {
           listId: signal(setup.listId),
           listWhere: signal('note'),
+          planWhere: signal('note'),
           isList: (n: NoteRecord) => n.id === setup.listId,
         },
       },

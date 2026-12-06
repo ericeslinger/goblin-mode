@@ -13,9 +13,9 @@
 // The week's acts on the list (bought, not needed, wanted although on
 // hand) and Eric's own items live on a record, `KitchenWeek` at
 // `users/{uid}/kitchenWeeks/{start}`, one merged key per item, so two
-// devices tick offline and merge item by item. In this change it holds
-// only `list`; `slots` is declared, optional and unused, for the change
-// that moves the plan's slots out of the meal plan note.
+// devices tick offline and merge item by item. Since stage 4b
+// (2026-12-06) it holds the plan's slots too, once a gardener's plan has
+// moved (`kitchenMoves/plan`; week-plan.ts): one merged key per slot.
 import { z } from 'zod';
 import { normalizeName } from './concepts';
 import {
@@ -64,32 +64,54 @@ export const TO_SORT = 'To sort';
 /** The section of his own item given none, and of an ingredient sold so but filed nowhere. */
 export const OTHER_SECTION = 'Other';
 
-/** The meals a slot of the week may be: the plan's, and made ahead. */
-const SLOT_MEALS = ['breakfast', 'lunch', 'dinner', 'prep'] as const;
+/**
+ * The meals a slot of the week may be, in the order a day draws them:
+ * the plan's, and made ahead (`prep`, #389 step 5).
+ */
+export const SLOT_MEALS = ['breakfast', 'lunch', 'dinner', 'prep'] as const;
+export type SlotMeal = (typeof SLOT_MEALS)[number];
 /** Every slot key a week may hold (design 5.3): 7 days, 4 meals. */
 export const SLOT_KEYS: readonly string[] = WEEKDAYS.flatMap((d) =>
   SLOT_MEALS.map((m) => `${d}-${m}`),
 );
 
-/** One recipe in a slot, by its note's id (design 5.3; not written yet). */
+/** The longest a slot's words or one of its notes may be, in characters (2026-12-06). */
+export const WEEK_TEXT_MAX = 200;
+/**
+ * The longest a sealed slot's words or note may be as stored: 200
+ * characters of any script, sealed, stay under it.
+ */
+export const WEEK_TEXT_STORED_MAX = 1400;
+/** At most this many dishes a slot holds. */
+export const WEEK_DISHES_MAX = 8;
+/**
+ * At most this many notes a slot holds (how it went): with every slot
+ * full and the list at its cap, the week stays under a document's 1 MiB.
+ */
+export const WEEK_NOTES_MAX = 3;
+/** The longest recipe note id a dish holds. */
+export const WEEK_RECIPE_ID_MAX = 128;
+
+/** One recipe in a slot, by its note's id (design 5.3). */
 export const WeekDishSchema = z.object({
-  recipe: z.string().min(1).max(200),
+  recipe: z.string().min(1).max(WEEK_RECIPE_ID_MAX),
   ratio: z.number().positive().max(100).optional(),
 });
 
 /**
- * A slot of the week (design 5.3), declared so the change that moves the
- * plan's slots here adds to version 1 rather than bumping it. Nothing
- * writes or reads one yet (2026-12-06, #392 stage 4a).
+ * A slot of the week (design 5.3), written since #392 stage 4b
+ * (2026-12-06) once the plan has moved (week-plan.ts): its dishes by
+ * recipe id, each with its own ratio; words that are no recipe
+ * (leftovers, delivery, Thai); how it began; made; how it went.
  */
 export const WeekSlot = z.object({
-  dishes: z.array(WeekDishSchema).max(8),
+  dishes: z.array(WeekDishSchema).max(WEEK_DISHES_MAX),
   /** Words: leftovers, delivery, Thai; sealed. */
-  words: sealedText(INGREDIENT_TEXT_STORED_MAX).optional(),
+  words: sealedText(WEEK_TEXT_STORED_MAX).optional(),
   kind: z.enum(['recipe', 'delivery', 'out', 'other']).optional(),
   made: z.boolean().optional(),
   /** How it went, his lines in order; sealed element by element. */
-  notes: z.array(sealedText(INGREDIENT_TEXT_STORED_MAX)).max(20).optional(),
+  notes: z.array(sealedText(WEEK_TEXT_STORED_MAX)).max(WEEK_NOTES_MAX).optional(),
 });
 
 /**
@@ -135,9 +157,17 @@ export const KitchenWeek = z.object({
   v: z.literal(1),
   /** The week's first day, YYYY-MM-DD: its id. */
   start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  /** Not used yet (2026-12-06): the plan's slots stay in the meal plan note. */
+  /**
+   * The plan's slots, by `Mon-dinner` (SLOT_KEYS), once the plan has
+   * moved (#392 stage 4b, 2026-12-06).
+   */
   slots: z.record(z.string(), WeekSlot).optional(),
-  list: z.record(RecordMapKey, ListEntry),
+  /**
+   * The list's acts and his own items. Optional since stage 4b
+   * (2026-12-06): a week planned before anything is ticked holds slots
+   * alone, and a merge never sends an empty map.
+   */
+  list: z.record(RecordMapKey, ListEntry).optional(),
   createdAt: Timestamp.optional(),
   updatedAt: Timestamp,
 });
@@ -242,7 +272,10 @@ export function weekDishes(
 export function shoppingWeek(
   today: number,
   weekStart: Weekday,
-  plans: readonly { start: string; slots: readonly Slot[] }[],
+  plans: readonly {
+    start: string;
+    slots: readonly { made: boolean; dishes: readonly unknown[] }[];
+  }[],
 ): string {
   const starts = plans.map((p) => p.start).filter(isIsoDate);
   const now = planStartFor(localDate(today), weekStart, starts);

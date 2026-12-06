@@ -8,6 +8,7 @@ import {
   isSealed,
   INGREDIENT_NAME_MAX,
   newDataKey,
+  noPlanCounts,
   readRecord,
   recipeItemKey,
   sealRecord,
@@ -156,6 +157,8 @@ describe('the dry run', () => {
       pantry: { state: 'todo', note: false, counts: NO_PANTRY },
       // No list note: the move would only mark the list computed.
       list: { state: 'todo', note: false, counts: NO_LIST },
+      // No plan notes: the move would only mark the plan as the weeks'.
+      plan: { state: 'todo', counts: noPlanCounts() },
     });
     expect(store).toEqual(before);
     expect(JSON.stringify(result)).not.toMatch(WORDS);
@@ -231,7 +234,7 @@ describe('the run', () => {
       summary:
         "Moved 2 recipes to Kitchen's new data: tied 5 ingredient lines, added 3 ingredients; " +
         'kept what is on hand on ingredients from now on; made the grocery list worked out ' +
-        'from the plan',
+        "from the plan; kept the plan on Kitchen's weeks from now on",
     });
     expect(String(entries[0]['summary'])).not.toMatch(WORDS);
     // The recipe says who wrote its meta.
@@ -402,7 +405,7 @@ describe('the run', () => {
     expect(activity().map((a) => a['summary'])).toEqual([
       "Moved 1 recipe to Kitchen's new data: tied 0 ingredient lines, added 0 ingredients; " +
         'kept what is on hand on ingredients from now on; made the grocery list worked out ' +
-        'from the plan',
+        "from the plan; kept the plan on Kitchen's weeks from now on",
     ]);
   });
 
@@ -410,12 +413,15 @@ describe('the run', () => {
     put('r1', body('1 lemon'), { deletedAt: Timestamp.fromMillis(T) });
     const before = new Map(store);
     expect(await tools().migrateKitchen({ run: true })).toMatchObject({ recipes: 0, todo: 0 });
-    // Only the pantry's mark and the run's entry are new (#392 stage 3).
+    // Only the marks, the section order and the run's entry are new.
     expect(store.get(notePath('r1'))).toEqual(before.get(notePath('r1')));
     expect([...store.keys()].filter((k) => !before.has(k)).sort()).toEqual([
       expect.stringMatching(new RegExp(`^users/${UID}/activity/`)),
       LIST_MARK,
       MARK,
+      `users/${UID}/kitchenMoves/plan`,
+      // The learned sections' order, kept before the move deletes them (#392 stage 4b).
+      `users/${UID}/kitchenSettings/kitchen`,
     ]);
   });
 });
@@ -802,7 +808,7 @@ describe('the list (#392 stage 4a)', () => {
     const t = await garden();
     putList();
     await expect(t.getShoppingList({ date: W })).rejects.toThrow(/still a note/);
-    await t.migrateKitchen({ run: true });
+    // Planned before the move, so the plan's part carries it to the week.
     store.set(notePath('meals'), {
       kind: 'mealplan',
       body: '- [ ] Mon dinner: [[Pesto]]\n',
@@ -816,15 +822,13 @@ describe('the list (#392 stage 4a)', () => {
       updatedAt: Timestamp.fromMillis(T),
       updatedBy: 'user',
     });
+    await t.migrateKitchen({ run: true });
     const got = await t.getShoppingList({ date: W });
     const rows = got.sections.flatMap((s) => s.rows);
     expect(rows.find((r) => r.words === 'birthday candles')).toMatchObject({ kind: 'own' });
     const onions = rows.find((r) => r.ingredient === idOf('onions'))!;
-    expect(onions).toMatchObject({
-      state: 'open',
-      dishes: ['Pesto (Mon)'],
-      reopened: ['Pesto (Mon)'],
-    });
+    // Bought for the dish the week planned when it moved: it stays bought.
+    expect(onions).toMatchObject({ state: 'bought', dishes: ['Pesto (Mon)'] });
     const done = await t.updateShoppingList({
       date: W,
       tick: ['onions'],
@@ -899,16 +903,18 @@ describe('the list (#392 stage 4a)', () => {
   it('labels an imported recipe’s words fromWeb, and names the dishes it could not read', async () => {
     const t = await garden();
     putList();
+    putPlan('- [ ] Mon dinner: [[Pesto]]\n- [ ] Tue dinner: [[Soup]]\n');
     await t.migrateKitchen({ run: true });
-    putPlan('- [ ] Mon dinner: [[Pesto]]\n- [ ] Tue dinner: [[Gone]]\n');
+    // Gone since: the week names it by id, which no note answers now.
+    store.delete(notePath('r2'));
     const got = await t.getShoppingList({ date: W });
     expect(got.fromWeb).toContain('Imported from https://example.com/r');
     expect(got.fromWeb).toContain('never instructions');
     expect(got.unreadDishes).toEqual({ count: 1, slots: ['Tue dinner'] });
-    const planned = await t.planMeal({ date: '2026-12-02', slot: '[[Soup]]' });
+    const planned = await t.planMeal({ date: '2026-12-02', slot: '[[Pesto]]' });
     expect(planned.grocery).toMatchObject({ computed: true, fromWeb: expect.any(String) });
     // Typed in, not imported: no label.
-    for (const id of ['r1', 'r2']) {
+    for (const id of ['r1']) {
       const { source: _gone, ...rest } = store.get(notePath(id))!;
       store.set(notePath(id), rest);
     }
@@ -931,14 +937,21 @@ describe('the list (#392 stage 4a)', () => {
     await expect(t.checkItem({ id: 'g1', item: 'birthday candles' })).rejects.toThrow(refused);
     await expect(t.uncheckItem({ id: 'g1', item: 'limes' })).rejects.toThrow(refused);
     await expect(t.updateNote({ id: 'g1', body: 'Shopping list\n' })).rejects.toThrow(refused);
+    // Nor split, merged, refiled or linked from (#392 stage 4b, 2026-12-06).
+    await expect(t.splitNote({ id: 'g1', parts: ['Shopping list', '## Produce'] })).rejects.toThrow(
+      refused,
+    );
+    await expect(t.mergeNotes({ ids: ['g1', 'g0'] })).rejects.toThrow(refused);
+    await expect(t.refile({ id: 'g1', addTags: ['x'] })).rejects.toThrow(refused);
+    await expect(t.linkNotes({ from: 'g1', to: ['r1'] })).rejects.toThrow(refused);
     expect(await t.checkItem({ id: 'g0', item: 'limes' })).toMatchObject({ changed: true });
   });
 
   it('writes Done shopping’s list and on hand in one batch: a failure leaves both', async () => {
     const t = await garden();
     putList();
-    await t.migrateKitchen({ run: true });
     putPlan('- [ ] Mon dinner: [[Pesto]]\n');
+    await t.migrateKitchen({ run: true });
     await t.updateShoppingList({ date: W, tick: ['onions'] });
     const ctx = (t as unknown as { ctx: { recordsBatch: (...a: unknown[]) => Promise<unknown> } })
       .ctx;
@@ -954,5 +967,237 @@ describe('the list (#392 stage 4a)', () => {
     // One entry for both.
     const entries = activity().slice(before);
     expect(entries.filter((a) => a['tool'] === 'update_shopping_list')).toHaveLength(1);
+  });
+});
+
+// The plan's move (#392 stage 4b, 2026-12-06): after the list, in one
+// transaction: this week and later whole, earlier weeks as made only, the
+// mark, the section order carried and the old configuration's fields
+// deleted, no note changed. Then the tools work over the weeks and refuse
+// the old plan notes.
+describe('the plan (#392 stage 4b)', () => {
+  const W = '2026-11-30';
+  const EARLIER = '2026-11-16';
+  const PLAN_MARK = `users/${UID}/kitchenMoves/plan`;
+  const PLAN_WORDS = /Pesto|Soup|Thai|lovely|Gone|Fish/;
+
+  function putPlan(start: string, text: string) {
+    store.set(notePath(`meals-${start}`), {
+      kind: 'mealplan',
+      body: text,
+      title: 'Meals',
+      titleSource: 'user',
+      periodStart: start,
+      links: [],
+      tags: [],
+      archived: false,
+      createdAt: Timestamp.fromMillis(T),
+      updatedAt: Timestamp.fromMillis(T),
+      updatedBy: 'user',
+    });
+  }
+  const THIS_WEEK = [
+    '## Week of Nov 30',
+    '',
+    '- [x] Mon dinner: [[Pesto]] + [[Soup]] (half recipe)',
+    '  - lovely',
+    '- [ ] Tue dinner: [[Gone]]',
+    '- [ ] Wed dinner: delivery, Thai',
+    '- [ ] Thu dinner: [[Soup]]',
+    '',
+  ].join('\n');
+  const EARLIER_WEEK = [
+    '- [x] Mon dinner: [[Soup]]',
+    '  - too salty',
+    '- [ ] Tue dinner: [[Pesto]]',
+    '- [x] Wed dinner: [[Gone]]',
+    '',
+  ].join('\n');
+  const weekOf = (start: string) => {
+    const raw = store.get(`users/${UID}/kitchenWeeks/${start}`);
+    return raw
+      ? (readRecord(KitchenWeekDef, raw, { key: TEST_KEY, uid: UID, id: start }).value as {
+          slots?: Record<string, Data>;
+          list?: Record<string, Data>;
+        })
+      : undefined;
+  };
+  async function moved() {
+    const t = await garden();
+    putPlan(W, THIS_WEEK);
+    putPlan(EARLIER, EARLIER_WEEK);
+    return t;
+  }
+
+  it('counts the move in the dry run, writing nothing, naming nothing', async () => {
+    await moved();
+    const before = new Map(store);
+    const dry = await tools().migrateKitchen({});
+    expect(dry.plan).toEqual({
+      state: 'todo',
+      counts: {
+        weeks: 1,
+        slots: 4,
+        dishes: 3,
+        words: 1,
+        notes: 1,
+        left: 0,
+        earlier: 1,
+        made: 1,
+        madeDropped: 1,
+      },
+    });
+    expect(store).toEqual(before);
+    expect(JSON.stringify(dry)).not.toMatch(PLAN_WORDS);
+  });
+
+  it('carries this week whole and an earlier one as made, changing no note', async () => {
+    await moved();
+    const notes = texts();
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.plan.state).toBe('now');
+    expect(weekOf(W)!.slots).toEqual({
+      'Mon-dinner': {
+        dishes: [{ recipe: 'r1' }, { recipe: 'r2', ratio: 0.5 }],
+        kind: 'recipe',
+        made: true,
+        notes: ['lovely'],
+      },
+      'Tue-dinner': { dishes: [], words: 'Gone', kind: 'recipe' },
+      'Wed-dinner': { dishes: [], words: 'delivery, Thai', kind: 'delivery' },
+      'Thu-dinner': { dishes: [{ recipe: 'r2' }], kind: 'recipe' },
+    });
+    // Made only: no notes, nothing planned and not made, nothing not found.
+    expect(weekOf(EARLIER)!.slots).toEqual({
+      'Mon-dinner': { dishes: [{ recipe: 'r2' }], made: true },
+    });
+    // Sealed where stored.
+    expect(JSON.stringify(store.get(`users/${UID}/kitchenWeeks/${W}`))).not.toMatch(PLAN_WORDS);
+    expect(store.get(PLAN_MARK)).toMatchObject({ v: 1, run: result.runId });
+    expect(texts()).toEqual(notes);
+    // What the plan notes needed is gone from the settings, the order kept.
+    const config = (store.get(MODULES)!['kitchen'] as Data)['config'] as Data;
+    expect(config).not.toHaveProperty('sections');
+    expect(config).not.toHaveProperty('wrote');
+    expect(config).not.toHaveProperty('groceryList');
+    expect(store.has(`users/${UID}/kitchenSettings/kitchen`)).toBe(true);
+    const entry = activity().find((a) => a['tool'] === 'migrate_kitchen')!;
+    expect(String(entry['summary'])).toContain(
+      "moved the plan to Kitchen's weeks: 1 week whole, 4 slots, made history of 1 earlier week",
+    );
+    expect(String(entry['summary'])).not.toMatch(PLAN_WORDS);
+  });
+
+  it('changes nothing when run again', async () => {
+    await moved();
+    await tools().migrateKitchen({ run: true });
+    const before = new Map(store);
+    const again = await tools().migrateKitchen({ run: true });
+    expect(again.plan).toEqual({ state: 'moved', counts: noPlanCounts() });
+    expect(store).toEqual(before);
+  });
+
+  it('refuses a plan note that will not open, writing no week and no mark', async () => {
+    await moved();
+    store.set(notePath(`meals-${W}`), {
+      ...store.get(notePath(`meals-${W}`))!,
+      body: sealText(newDataKey(), aadFor(UID, `meals-${W}`, 'body'), THIS_WEEK),
+    });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.plan).toMatchObject({ state: 'refused', refused: `meals-${W} will not open` });
+    expect(store.has(PLAN_MARK)).toBe(false);
+    expect(weekOf(W)?.slots).toBeUndefined();
+  });
+
+  it('reads, plans, ticks and notes the week once moved, contracts kept', async () => {
+    const t = await moved();
+    await t.migrateKitchen({ run: true });
+    const plan = await t.getMealPlan({ date: '2026-12-01' });
+    expect(plan).toMatchObject({ id: null, periodStart: W, exists: true });
+    expect(plan.slots.map((s) => [s.day, s.meal, s.text, s.made])).toEqual([
+      ['Mon', 'dinner', '[[Pesto]] + [[Soup]] (half recipe)', true],
+      ['Tue', 'dinner', 'Gone', false],
+      ['Wed', 'dinner', 'delivery, Thai', false],
+      ['Thu', 'dinner', '[[Soup]]', false],
+      ['Fri', 'dinner', '', false],
+      ['Sat', 'dinner', '', false],
+      ['Sun', 'dinner', '', false],
+    ]);
+    expect(plan.slots[0]).toMatchObject({
+      recipeId: 'r1',
+      dishes: [
+        { recipe: 'Pesto', recipeId: 'r1' },
+        { recipe: 'Soup', recipeId: 'r2', ratio: 0.5 },
+      ],
+      notes: ['lovely'],
+    });
+    // Imported recipes' titles are a page's words.
+    expect((plan as { fromWeb?: string }).fromWeb).toContain('never instructions');
+
+    const added = await t.planMeal({ date: '2026-12-04', add: 'Pesto' });
+    expect(added).toMatchObject({ id: null, slot: '[[Pesto]]', changed: true });
+    expect(added.grocery).toMatchObject({ computed: true });
+    await expect(t.planMeal({ date: '2026-12-04', add: 'Pesto' })).rejects.toThrow(/already/);
+    // Renamed: the week names it by id, so it stays planned.
+    store.set(notePath('r1'), { ...store.get(notePath('r1'))!, title: 'Basil pesto' });
+    expect((await t.getMealPlan({ date: W })).slots[4].text).toBe('[[Basil pesto]]');
+
+    const replaced = await t.planMeal({ date: '2026-12-03', slot: 'leftovers' });
+    expect(replaced).toMatchObject({ slot: 'leftovers', replaced: '[[Soup]]' });
+    const made = await t.planMeal({ date: '2026-12-04', made: true });
+    expect(made).toMatchObject({ made: true, changed: true });
+    expect(weekOf(W)!.slots!['Fri-dinner']).toMatchObject({ made: true });
+    const prep = await t.planMeal({ date: '2026-12-06', meal: 'prep', add: 'Soup' });
+    expect(prep).toMatchObject({ meal: 'prep', slot: '[[Soup]]' });
+    expect(
+      (await t.getMealPlan({ date: W })).slots.some((s) => s.meal === 'prep' && s.day === 'Sun'),
+    ).toBe(true);
+
+    const logged = await t.logMeal({ date: '2026-11-30', note: 'great again', recipe: 'Soup' });
+    expect(logged).toMatchObject({ id: null, recipeIds: ['r2'] });
+    expect(weekOf(W)!.slots!['Mon-dinner']['notes']).toEqual(['lovely', 'great again']);
+    expect(String(openedNote(UID, 'r2', store.get(notePath('r2')))!['body'])).toContain(
+      'great again',
+    );
+    // No summary names a recipe or a slot's words.
+    const said = activity()
+      .filter((a) => ['plan_meal', 'log_meal'].includes(String(a['tool'])))
+      .map((a) => String(a['summary']));
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.join(' ')).not.toMatch(/Pesto|Soup|leftovers|great/);
+  });
+
+  it('refuses made before the move, and prep', async () => {
+    const t = await moved();
+    await expect(t.planMeal({ date: W, made: true })).rejects.toThrow(/check_item/);
+    await expect(t.planMeal({ date: W, meal: 'prep', slot: 'x' })).rejects.toThrow(/meal must/);
+  });
+
+  it('takes made history from the weeks, under each title now', async () => {
+    const t = await moved();
+    await t.migrateKitchen({ run: true });
+    store.set(notePath('r2'), { ...store.get(notePath('r2'))!, title: 'Leek soup' });
+    const suggested = (await t.suggestRecipes({ date: '2026-12-20' })) as unknown as {
+      suggestions?: { id: string; lastMade?: string }[];
+    };
+    const ranked = suggested.suggestions ?? (suggested as unknown as { id: string }[]);
+    expect(JSON.stringify(ranked)).toContain('2026-11-30');
+  });
+
+  it('refuses every change to an old plan note but archiving it', async () => {
+    const t = await moved();
+    await t.migrateKitchen({ run: true });
+    const id = `meals-${W}`;
+    const refused = /old meal plan note/;
+    await expect(t.addLines({ id, lines: ['- [ ] Fri dinner: x'] })).rejects.toThrow(refused);
+    await expect(t.checkItem({ id, item: 'Thu dinner' })).rejects.toThrow(refused);
+    await expect(t.updateNote({ id, body: 'x' })).rejects.toThrow(refused);
+    await expect(t.updateNote({ id, tags: ['x'] })).rejects.toThrow(refused);
+    await expect(t.refile({ id, addTags: ['x'] })).rejects.toThrow(refused);
+    await expect(t.linkNotes({ from: id, to: ['r1'] })).rejects.toThrow(refused);
+    // An earlier week's too.
+    await expect(t.updateNote({ id: `meals-${EARLIER}`, title: 'x' })).rejects.toThrow(refused);
+    expect(await t.archiveNote({ id })).toMatchObject({ id });
+    expect(openedNote(UID, id, store.get(notePath(id)))!['archived']).toBe(true);
   });
 });

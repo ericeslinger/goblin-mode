@@ -107,6 +107,11 @@ export async function migrateKitchenFor(
       listLeft: result.list.counts.left,
       listStaples: result.list.counts.staples,
       listStaplesUnsure: result.list.counts.staplesUnsure,
+      // The plan part (#392 stage 4b): its state and counts, never a word.
+      plan: result.plan.state,
+      planWeeks: result.plan.counts.weeks,
+      planEarlier: result.plan.counts.earlier,
+      planLeft: result.plan.counts.left,
     });
     return result;
   } catch (err) {

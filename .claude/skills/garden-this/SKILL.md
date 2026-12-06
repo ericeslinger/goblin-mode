@@ -59,7 +59,12 @@ Follow them; they are not repeated here.
   ` + `, each with its own ratio; `slot` replaces the whole slot, so
   a side goes on with `add` and comes off with `remove`, the rest
   kept), how one went with `log_meal` (`recipe` for one dish of the
-  slot), and what Eric
+  slot). Once his plan has moved to Kitchen's weeks (#392 stage 4b,
+  2026-12-06) the same tools work over each week's record (their id
+  is null), `plan_meal` `made` ticks a slot made, and meal `prep` is
+  a made-ahead slot; the old plan notes are kept as they were and
+  every tool but `archive_note` refuses them, so never write a plan
+  as a note. And what Eric
   has on hand with `update_pantry`, not `capture` (once his pantry
   has moved to Kitchen's ingredients, #392 stage 3, 2026-12-06, it
   writes their stock; never make a note of kind pantry). For what to
@@ -77,8 +82,9 @@ Follow them; they are not repeated here.
   either: another name for one ("EVOO is olive oil") is
   `update_pantry` `also` or `update_ingredient` `also`; how one is
   sold, its section, what it is bought as, never bought, always on
-  hand or on every week's list is `update_ingredient`; which ingredient a recipe's line is,
-  `update_note` `ingredients`, which pins it and leaves the recipe's
+  hand or on every week's list is `update_ingredient`; which
+  ingredient a recipe's line is, `update_note` `ingredients`, which
+  pins it and leaves the recipe's
   text as written. Never give an ingredient a name broader than
   itself ("pepper" on bell pepper): every line naming just that word
   would count as it, so a recipe's "pepper", meaning black pepper,

@@ -10,6 +10,8 @@ import {
   type KitchenMigrationResult,
   type PantryMove,
   dryRunWords,
+  planDryWords,
+  planRunWords,
   runWords,
 } from './kitchen-migration';
 
@@ -336,5 +338,45 @@ describe('KitchenMigration, the list', () => {
     expect(runWords(result({ list: { state: 'now', note: false, counts: none } }))).toContain(
       'The grocery list is worked out from the plan from now on, on Shopping.',
     );
+  });
+});
+
+// The plan's part (#392 stage 4b, 2026-12-06): counts in words, never a
+// recipe or a slot's words.
+describe('KitchenMigration, the plan', () => {
+  const counts = {
+    weeks: 1,
+    slots: 4,
+    dishes: 3,
+    words: 1,
+    notes: 1,
+    left: 1,
+    earlier: 2,
+    made: 5,
+    madeDropped: 0,
+  };
+
+  it('says what the move would carry, and that the notes stay', () => {
+    expect(planDryWords({ state: 'todo', counts })).toEqual([
+      'Then the meal plan is kept on Kitchen’s weeks, not in a note a week.',
+      '1 week from this one on would move whole, 4 meals planned; 2 earlier weeks would ' +
+        'keep what was made, 5 dishes, for Made lately. 1 link to no recipe would stay as ' +
+        'words. 1 note too long would stay only in the old note.',
+      'The plan notes stay as they are, to read; their text does not change.',
+    ]);
+    expect(planDryWords({ state: 'waiting', counts })).toEqual([]);
+    expect(planDryWords({ state: 'moved', counts })).toEqual([
+      'The meal plan is on Kitchen’s weeks already.',
+    ]);
+  });
+
+  it('says what the run did, and a refusal plainly', () => {
+    expect(planRunWords({ state: 'now', counts })).toEqual([
+      'The meal plan is kept on Kitchen’s weeks from now on. Moved 1 week whole and what ' +
+        'was made in 2 earlier weeks; the old notes are kept, read only.',
+    ]);
+    expect(planRunWords({ state: 'refused', counts, refused: 'meals-x will not open' })).toEqual([
+      'A meal plan note could not be read here, so the plan was left as it was.',
+    ]);
   });
 });

@@ -106,7 +106,19 @@ export type RecordHome = CollectionHome | MetaHome;
  * writes when it has moved that gardener's notes (2026-12-06, #392
  * stage 3: the pantry, once `kitchenMoves/pantry` is there).
  */
-export type NoteFence = NoteKind | { readonly kind: NoteKind; readonly once: string };
+export type NoteFence =
+  | NoteKind
+  | {
+      readonly kind: NoteKind;
+      readonly once: string;
+      /**
+       * Every note of the kind shut too once the mark exists (2026-12-06,
+       * #392 stage 4b: the old meal plans, which carry no meta to shut by):
+       * no client change but to the note fields named here (archiving,
+       * Trash, restore), as `RecordDef.shut` does for a note's meta.
+       */
+      readonly shut?: readonly string[];
+    };
 
 /** The kind a fence names. */
 export const fenceKind = (f: NoteFence): NoteKind => (typeof f === 'string' ? f : f.kind);
@@ -114,6 +126,10 @@ export const fenceKind = (f: NoteFence): NoteKind => (typeof f === 'string' ? f 
 /** The document a fence waits for, if it waits for one. */
 export const fenceOnce = (f: NoteFence): string | undefined =>
   typeof f === 'string' ? undefined : f.once;
+
+/** The note fields a fence leaves open on the kind's notes it shuts, if it shuts them. */
+export const fenceShut = (f: NoteFence): readonly string[] | undefined =>
+  typeof f === 'string' ? undefined : f.shut;
 
 /**
  * The bound of a top-level string or list field (2026-12-05, review of
@@ -448,6 +464,9 @@ export function recordDefProblems(def: RecordDef): string[] {
     const once = fenceOnce(f);
     if (once !== undefined && !/^[a-z][A-Za-z0-9]*\/[A-Za-z0-9_-]+$/.test(once)) {
       say(`fence ${fenceKind(f)} waits for ${once}, which is not <collection>/<id>`);
+    }
+    if (fenceShut(f)?.some((field) => !/^[A-Za-z]+$/.test(field))) {
+      say(`fence ${fenceKind(f)} shuts opening note fields by name only`);
     }
   }
   if (out.length) return out;

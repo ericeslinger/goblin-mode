@@ -3748,9 +3748,10 @@ record, the computed list and deleting any note are later stages.
 grocery list is no longer a note Kitchen writes lines into: it is
 worked out each time from the week's dishes not made, their recipes
 and the ingredients (`weekNeeds`, schema `kitchen-week.ts`, design
-11.2), and only Eric's acts on it are stored. The plan's slots stay in
-the meal plan note for now (moving them, breakfast, lunch and prep
-slots, deleting `wrote` and binning old lists are later stages).
+11.2), and only Eric's acts on it are stored. The plan's slots stayed
+in the meal plan note at this stage; since stage 4b (2026-12-06) they
+are on the week's record (The week as a record, below), and `wrote` is
+deleted at that move. Binning old lists is a later stage.
 
 - *What it says.* Each dish's lines, scaled by its ratio, each to an
   ingredient by `resolveItem`; a "probably" or a name two claim stays
@@ -3771,8 +3772,9 @@ slots, deleting `wrote` and binning old lists are later stages).
   dishes it was bought for, so a dish planned later opens it again;
   skipped; wanted although on hand), by the id a line no ingredient
   surely is would make, or by `o-` and a random id for his own items,
-  their words and section sealed; at most 250 entries. `slots` is
-  declared, optional and unused. Eric's order of sections is
+  their words and section sealed; at most 250 entries. `slots` was
+  declared and unused until the plan moved there (The week as a
+  record, 2026-12-06). Eric's order of sections is
   `kitchenSettings/kitchen` (`sectionOrder`, sealed); with none, the
   sections Kitchen learned from his lists, then the ingredients' A to
   Z; unknown sections after known ones, To sort last. The week shown is
@@ -3813,6 +3815,11 @@ slots, deleting `wrote` and binning old lists are later stages).
   writes only under a project, never a list. The app opens the same
   notes read only, their ticks too, pointing to Shopping, as it does
   the moved pantry note; while the mark is unknown, read only too.
+  Since #392 stage 4b (2026-12-06) `split_note`, `merge_notes`,
+  `refile` and `link_notes` (its from-note) refuse that note too, as
+  they refuse an old plan note (below): each changes its text or its
+  filing, which nothing reads. The list notes stay unfenced by kind;
+  the plan notes, which have a kind of their own, are fenced.
 - *The move* is the list part of Moving Kitchen, after the pantry's
   mark is there (`waiting` before), in one transaction: the grocery
   list note is read, never written (`planListMove`). A ticked line that
@@ -3892,6 +3899,84 @@ slots, deleting `wrote` and binning old lists are later stages).
     amount needed after a tick is compared only in one unit, so a
     change from cups to grams reopens a row even when what was bought
     covers it.
+
+**The week as a record (#392 stage 4b, 2026-12-06).** Once moved, the
+meal plan is no longer a note a week: each week's slots are on its
+record, `users/{uid}/kitchenWeeks/{start}` (`KitchenWeekDef`), beside
+the list's acts, and the plan notes are kept as they were, read only.
+
+- *A slot.* `slots`, keyed `Mon-dinner` (`SLOT_KEYS`: every day with
+  breakfast, lunch, dinner and `prep`, made ahead): `dishes`, each a
+  recipe's note id and its own ratio, at most 8; `words`, sealed, at
+  most 200 characters (what is no recipe: leftovers, delivery and
+  where from, a link that named no recipe); `kind` (`recipe`,
+  `delivery`, `out`, `other`), what the slot began as; `made`, one box
+  for every dish; `notes`, sealed, at most 3 of 200 characters each.
+  The caps keep the worst week under a megabyte (measured: about 950
+  KB with 3 notes; 4 notes came within 60 KB of the limit, so 3).
+  `list` became optional, as a week planned before anything is ticked
+  holds slots alone. The additions are in version 1, no bump: nothing
+  wrote `slots` before.
+- *By id.* A dish names its recipe by id, so renaming a recipe keeps
+  it planned and its made history; the readers that key by name
+  (`madeLine`, Made lately, `suggestRecipes`) get the weeks' history
+  under each title now (`madeByTitle`). The design 2.2 regressions
+  (a slot edited, a list written after planning, a recipe renamed, a
+  ratio typed, two dishes, a made slot not shopped, a missed slot) are
+  schema specs (`week-plan.spec.ts`). The list reads the dishes from
+  the record (`recordWeekDishes`), with the same dish keys as before,
+  so a bought act's `for` holds across the move.
+- *Edits are merges.* Plan it, Add, Remove, Delivery, Out, Clear,
+  Write as words, made and How did it go are each one slot's merge
+  (`replaceSlot`, `addDishTo`, `removeDishFrom`, `markMade`,
+  `addNoteTo`, `slotMerge`), through the record store and the cache,
+  never awaited: two devices changing two slots, or two fields of one,
+  both stay. A replace unticks made, as `setSlot` did; Add and Remove
+  keep it. `WeekService` (app) and `tools/week.ts` (server) share them.
+- *The screen.* The Meals tab draws the week from the record
+  (`WeekPlan`): Kitchen's meals every day, and any slot stored, in day
+  then meal order. Change opens a recipe field (a combobox of his
+  recipes), Plan it, How much and Add to, Write as words, Delivery,
+  Out, Clear and Remove for each dish; suggestions as before. A made
+  slot asks How did it go, saved under the slot and in each dish's
+  Notes. Add a meal puts breakfast, lunch or made ahead on one day: no
+  setting (decision 7, its default). Write the week out as a plan note
+  makes a plain note of the week, the way back. Home's Tonight, the
+  recipe back's Made and Recipes' Made lately read the weeks. While the
+  mark is unknown the tab says the week is opening and nothing is made
+  or written.
+- *The old notes.* A plan note opens read only, pointing to its week,
+  never the old week view; the tools refuse it, all but archiving
+  (`movedPlanRefusal`). The rules fence new plan notes once the mark is
+  there (`isNoteKindOpen`) and shut the old ones
+  (`isNoteChangeOpen`): a change to an old plan note may touch only
+  archived, Trash, hold, share and the stamps. Every plan note, of any
+  week, is shut: an earlier week's made boxes are carried as history,
+  so a box ticked there later would count nowhere, and the rules
+  cannot cheaply tell a note's week from the mark's. The registry
+  says so (`NoteFence.shut`, generated).
+- *The move* is the plan part of Moving Kitchen, after the list's mark
+  (`waiting` before), in one transaction: every plan note not archived
+  and not in Trash is read, never written (`planWeekMove`). A week from
+  this one on moves whole; an earlier week keeps only its made slots'
+  recipes, for made history (decision 6, its default), and a made dish
+  whose recipe is not found is counted and dropped. A link that names
+  no recipe stays as the slot's words. Words or a note too long, and
+  notes past three, stay only in the old note, counted as left. In the
+  same commit: the mark `kitchenMoves/plan`, Kitchen's section order
+  carried from the learned sections when `kitchenSettings/kitchen` has
+  none, and the deletes of `kitchen.config.wrote`, `sections` and
+  `groceryList`, which nothing reads after it. A note that will not
+  open refuses the part, by id; so do more than 450 weeks (one
+  transaction takes 500 writes). The dry run gives counts only; a
+  second run finds the mark and does nothing. A new week gets no "Fish
+  of the week" placeholder once moved (a choice for Eric).
+- *The tools.* `get_meal_plan`, `plan_meal` and `log_meal` keep their
+  contracts over the record, with `id` null: `plan_meal` takes `made`
+  as a fourth way (true uses up what its recipes used, as the app's
+  tick does; refused before the move, which ticks with `check_item`)
+  and meal `prep`; results with an imported recipe's title carry
+  `fromWeb`. No activity summary names a recipe or a slot's words.
 
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat
@@ -7958,30 +8043,30 @@ it, one backticked tool name per row.
 | `create_concept` | A new person, project or other concept; refused if a name is taken; a project's stages, item tags and stage; a deleted concept's name brings it back from Trash (#217) | Organize tools (#34), Projects (#41), Stages and items |
 | `create_recipe` | A recipe from its name, ingredient lines, steps, notes, servings and source; Kitchen only | Recipes (#127) |
 | `import_recipe` | Asks the server to import a link's recipe, as the app does (Claude never reads the page); returns the new recipe's id; Kitchen only | Importing a recipe (#128) |
-| `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
-| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); once the list has moved, writes no list line and returns `grocery.computed` with the rows that came `on`, went `off` or `changed` (#392 stage 4a, 2026-12-06), with `fromWeb` when they hold an imported recipe's words (review of #399); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389), The computed list |
-| `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
+| `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); once the plan has moved, from the week's record, `id` null, every stored slot (prep too) and `fromWeb` for an imported recipe's title (#392 stage 4b, 2026-12-06); Kitchen only | Meal plan (#129), Several recipes in a slot (#389), The week as a record |
+| `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); once the list has moved, writes no list line and returns `grocery.computed` with the rows that came `on`, went `off` or `changed` (#392 stage 4a, 2026-12-06), with `fromWeb` when they hold an imported recipe's words (review of #399); once the plan has moved, one merge of the week's record, `id` null, meal `prep` too, and `made` (true or false) a fourth way, true using up what its recipes used (`usedUp`); `made` is refused before the move (#392 stage 4b, 2026-12-06); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389), The computed list, The week as a record |
+| `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); once the plan has moved, a note on the week's slot (at most 3 of 200 characters), `id` null (#392 stage 4b, 2026-12-06); Kitchen only | Meal plan (#129), Several recipes in a slot (#389), The week as a record |
 | `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); once the pantry has moved, from the ingredients' stock, with `moved`, each item's `stock` and `out` (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
 | `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); once the pantry has moved, writes the ingredients' stock instead (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
 | `get_shopping_list` | The week's computed grocery list (the week holding `date`, else the latest planned from this week on): rows by section in Eric's order, To sort last, each with its words, measure, state, dishes and key (`more` when bought and the week now wants more, `notWeekly` on an unsure staple), and `enough` (Check you have enough); `unreadDishes`, the slots whose recipe could not be read, and `fromWeb` when a row holds an imported recipe's words (review of #399, 2026-12-06); refused before the list has moved (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
 | `update_shopping_list` | Acts on the computed list as the Shopping screen does: `add` his own items (text, optional section), `tick`, `untick`, `skip`, `need`, `want`, and `done` (Done shopping: bought rows go on hand and leave the list with his done items); rows by key, words or an ingredient's name; never changes a recipe, the plan or a note; refused before the move (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
 | `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05), `weekly`, on every week's grocery list (the old list's ★ staple; review of #399, 2026-12-06); Kitchen only | Ingredients, The computed list |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |
-| `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |
+| `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05); on an old meal plan note once the plan has moved, refuses all but `archived` (#392 stage 4b, 2026-12-06) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |
 | `list_concepts` | Concepts with type, other names and link counts | Organize tools (#34) |
 | `get_backlinks` | Notes linking to a note, each with its sentence | Organize tools (#34) |
 | `get_context` | Eric's Context for Claude, the context note's text, with his put backs and reroutes under Corrections; with Habits on, today's habits, each due, done or skipped (2026-11-21) | Context for Claude (#113), Learn from the correction (#239), Habits (#324) |
-| `link_notes` | Adds a `See also [[...]]` line at the end of a note | Organize tools (#34) |
-| `split_note` | Cuts a note into pieces, refusing any rewording | Organize tools (#34) |
-| `merge_notes` | Joins notes into a new one, archiving the originals; a merged text that starts with a `# ` heading is named by it, over a title given, and the result says so (2026-12-05) | Organize tools (#34), Titles |
-| `refile` | Concept type and other names; tags on any note; a project's parent, kind, status, stages, item tags and stage | Organize tools (#34), Stages and items |
+| `link_notes` | Adds a `See also [[...]]` line at the end of a note; refused on an old meal plan note once the plan has moved and on the old grocery list note once the list is computed (#392 stage 4b, 2026-12-06) | Organize tools (#34), The week as a record |
+| `split_note` | Cuts a note into pieces, refusing any rewording; refused on an old meal plan note once the plan has moved and on the old grocery list note once the list is computed (#392 stage 4b, 2026-12-06) | Organize tools (#34), The week as a record |
+| `merge_notes` | Joins notes into a new one, archiving the originals; a merged text that starts with a `# ` heading is named by it, over a title given, and the result says so (2026-12-05); refused on an old meal plan note once the plan has moved and on the old grocery list note once the list is computed (#392 stage 4b, 2026-12-06) | Organize tools (#34), Titles, The week as a record |
+| `refile` | Concept type and other names; tags on any note; a project's parent, kind, status, stages, item tags and stage; refused on an old meal plan note once the plan has moved and on the old grocery list note once the list is computed (#392 stage 4b, 2026-12-06) | Organize tools (#34), Stages and items, The week as a record |
 | `archive_note` | Archives or restores a note | Organize tools (#34) |
 | `list_queue` | The notes Eric sent to his assistant, oldest first, with his ask | Send to an assistant (#143) |
 | `finish_queued` | Marks a sent note done, with one line saying what was done, if not sent again since | Send to an assistant (#143) |
 | `suggest_changes` | Stores link, merge and refile suggestions for Eric to accept | Nightly suggestions (#35) |
 | `list_templates` | Templates with their Instructions for Claude (field, or old section) and skeleton; `takes` when one sets a mode | Using templates (#38), #111, Document modes (#231) |
 | `use_template` | Opens a template's note to work in; a living note it makes takes new material as the template does | Using templates (#38), Document modes (#231) |
-| `add_lines` | Adds lines under a heading, without rewriting the body; on a Log, under today's date heading (`timeZone`); refused on the old grocery list note once the list is computed (review of #399, 2026-12-06) | Safe co-editing (#37), Document modes (#231), The computed list |
+| `add_lines` | Adds lines under a heading, without rewriting the body; on a Log, under today's date heading (`timeZone`); refused on the old grocery list note once the list is computed (review of #399, 2026-12-06), and on an old meal plan note once the plan has moved (#392 stage 4b, 2026-12-06) | Safe co-editing (#37), Document modes (#231), The computed list |
 | `check_item` | Ticks a checklist item, by its text; refused on the old grocery list note once the list is computed, as `uncheck_item` and a new body through `update_note` are (review of #399, 2026-12-06) | Safe co-editing (#37), The computed list |
 | `uncheck_item` | Unticks a checklist item, by its text | Safe co-editing (#37) |
 | `capture` | Files chat words under a project, verbatim ("garden this"): an idea or question as its own note, named as the project links it and kept so (`user`, 2026-12-05), a decision as a dated line | Garden this (#42, #119) |

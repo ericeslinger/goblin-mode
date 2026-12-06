@@ -421,6 +421,8 @@ export class FakeIngredients {
   /** Whether the list is computed (#392 stage 4a): not, unless a spec says so. */
   readonly listMovedAt = signal<number | undefined>(undefined);
   readonly listMoved = signal<boolean | undefined>(false);
+  /** The plan's move (#392 stage 4b): not moved unless a spec says. */
+  readonly planMoved = signal<boolean | undefined>(false);
   readonly onHand = computed(() => stockOnHand(this.all(), this.index()));
   readonly never = computed(() => neverBought(this.all(), this.index()));
   readonly idOf = signal<((name: string) => string) | undefined>(

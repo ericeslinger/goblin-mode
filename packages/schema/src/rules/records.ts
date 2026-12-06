@@ -18,6 +18,7 @@ import {
   type RecordMapDef,
   fenceKind,
   fenceOnce,
+  fenceShut,
   fieldOptional,
   isCollectionHome,
   recordDefProblems,
@@ -204,24 +205,38 @@ function noteFunctions(records: readonly RecordDef[]): string {
         `}`,
       ];
   // A note shut once its move has run (2026-12-06, review of #398): one
-  // `exists()`, read only for a note whose stored meta holds the kind.
+  // `exists()`, read only for a note whose stored meta holds the kind;
+  // and since #392 stage 4b (2026-12-06) every note of a fenced kind
+  // whose fence shuts it, read only for a note of that kind.
   const shuts = metas.filter((d) => d.shut);
-  const shut = shuts.length
+  const kindShuts = fences.flatMap((f) => {
+    const open = fenceShut(f);
+    const once = fenceOnce(f);
+    return open && once !== undefined ? [{ kind: fenceKind(f), once, open }] : [];
+  });
+  const shutTests = [
+    ...shuts.map((d) => {
+      const k = (d.home as { metaOf: string }).metaOf;
+      return (
+        `(!('meta' in prev && prev.meta is map && '${k}' in prev.meta` +
+        `\n      && exists(/databases/$(database)/documents/users/$(uid)/${d.shut!.once}))` +
+        `\n    || next.diff(prev).affectedKeys().hasOnly(${quote(d.shut!.open)}))`
+      );
+    }),
+    ...kindShuts.map(
+      (f) =>
+        `(!(prev.kind == '${f.kind}'` +
+        `\n      && exists(/databases/$(database)/documents/users/$(uid)/${f.once}))` +
+        `\n    || next.diff(prev).affectedKeys().hasOnly(${quote(f.open)}))`,
+    ),
+  ];
+  const shut = shutTests.length
     ? [
         `// A note shut once its move has run: no change but archiving, Trash`,
         `// and restore while the move's mark exists, for a note whose stored`,
-        `// meta holds the kind the move wrote.`,
+        `// meta holds the kind the move wrote, or of a kind its fence shuts.`,
         `function isNoteChangeOpen(next, prev) {`,
-        `  return ${shuts
-          .map((d) => {
-            const k = (d.home as { metaOf: string }).metaOf;
-            return (
-              `(!('meta' in prev && prev.meta is map && '${k}' in prev.meta` +
-              `\n      && exists(/databases/$(database)/documents/users/$(uid)/${d.shut!.once}))` +
-              `\n    || next.diff(prev).affectedKeys().hasOnly(${quote(d.shut!.open)}))`
-            );
-          })
-          .join('\n    && ')};`,
+        `  return ${shutTests.join('\n    && ')};`,
         `}`,
       ]
     : [
@@ -259,6 +274,15 @@ export function recordsBlock(
     }
   }
   for (const d of records) {
+    for (const f of d.fences) {
+      const unknown = (fenceShut(f) ?? []).filter((field) => !noteFields.includes(field));
+      if (unknown.length) {
+        problems.push(`${d.name}: fence ${fenceKind(f)} opens ${unknown.join(', ')}, not on Note`);
+      }
+      if (fenceShut(f) && fenceOnce(f) === undefined) {
+        problems.push(`${d.name}: fence ${fenceKind(f)} shuts its notes only once a mark exists`);
+      }
+    }
     if (!d.shut) continue;
     const [collection, id] = d.shut.once.split('/');
     const home = records.find((r) => isCollectionHome(r.home) && r.home.collection === collection);

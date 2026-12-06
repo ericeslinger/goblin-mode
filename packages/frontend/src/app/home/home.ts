@@ -24,6 +24,7 @@ import { ACTIVITY_QUERY } from '../claude/activity';
 import { DB } from '../data/db';
 import { HabitsService } from '../habits/habits.service';
 import { GroceryService } from '../kitchen/grocery.service';
+import { WeekService } from '../kitchen/week.service';
 import { ShoppingService } from '../kitchen/shopping.service';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService } from '../notes/notes.service';
@@ -850,8 +851,26 @@ export class Home {
    * Tonight's dinner from this week's plan, and what the grocery list has
    * open; empty (#288) with nothing planned and nothing to buy.
    */
-  private kitchenLine(): { status: string; empty: boolean } {
-    const date = localDate(this.now());
+  /**
+   * Tonight's dinner in words: from the week's record once the plan has
+   * moved (#392 stage 4b, 2026-12-06), by each dish's title now; from
+   * this week's plan note before; an ellipsis until the plan's place is
+   * known, so a moved gardener's old note is never read.
+   */
+  private tonight(date: string): string {
+    const where = this.grocery.planWhere();
+    if (where === 'unknown') return '…';
+    if (where === 'record') {
+      const weeks = this.injector.get(WeekService);
+      if (!weeks.heard()) return '…';
+      const s = weeks
+        .slotsOf(weeks.startFor(date))
+        .find((x) => x.date === date && x.meal === 'dinner');
+      if (!s) return 'nothing planned';
+      const titles = s.dishes.flatMap((d) => weeks.titleOf(d.recipe) ?? []);
+      if (titles.length && !s.words) return titles.join(' + ');
+      return weeks.text(s).replace(/\[\[|\]\]/g, '') || 'nothing planned';
+    }
     const plans = this.notes
       .notes()
       .filter((n) => n.kind === 'mealplan' && !n.archived && n.periodStart);
@@ -865,11 +884,16 @@ export class Home {
       ? planSlots(plan.body, start).find((s) => s.date === date && s.meal === 'dinner')
       : undefined;
     // A recipe dinner by its dishes' names (#389): "Chili + Cornbread".
-    const dinner = !slot?.text
+    return !slot?.text
       ? 'nothing planned'
       : slot.kind === 'recipe' && slot.dishes.length
         ? slot.dishes.map((d) => d.recipe).join(' + ')
         : slot.text;
+  }
+
+  private kitchenLine(): { status: string; empty: boolean } {
+    const date = localDate(this.now());
+    const dinner = this.tonight(date);
     const parts = [`Tonight: ${dinner}`];
     const listId = this.grocery.listId();
     const list = listId ? this.notes.find(listId) : undefined;
@@ -888,7 +912,7 @@ export class Home {
       );
       parts.push(`${open} to buy`);
     }
-    return { status: parts.join(' · '), empty: !slot?.text && open === 0 };
+    return { status: parts.join(' · '), empty: dinner === 'nothing planned' && open === 0 };
   }
 
   private startOfToday(): number {

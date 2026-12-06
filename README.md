@@ -438,19 +438,23 @@ Kitchen's recipes are tied to its ingredients once, from the app
 (2026-12-05, #392 stage 2c; DESIGN.md, Kitchen, Moving Kitchen to its
 new data), and since stage 3 (2026-12-06) the same press then moves On
 hand from its note to the ingredients' stock (DESIGN.md, On hand as
-stock), and since stage 4a (2026-12-06) makes the grocery list worked
-out from the plan (DESIGN.md, The computed list). A second census,
+stock), since stage 4a (2026-12-06) makes the grocery list worked out
+from the plan (DESIGN.md, The computed list), and since stage 4b
+(2026-12-06) moves the meal plan onto Kitchen's weeks (DESIGN.md, The
+week as a record). A second census,
 `npm run count:kitchen`, counts what is to move and what moved, with the
 same tripwire, the same login (the read-only one above works) and the
 same `--uid`, `--ids` and `--emulator` as `count:plain`. It prints
 counts only: recipes (those in Trash apart) by their meta's version and
 how many the move marked done, ingredients by version, the pantry, meal
 plan and shopping list notes, pantries moved and not, grocery lists
-moved and not, a pantry note left live after its move, and how many keys
+and meal plans moved and not, a pantry note left live after its move,
+and how many keys
 Kitchen's settings hold in `wrote` and `sections`. With `--ids` it names
 the recipes not done, by id (for your eyes only, as above). It exits 0
-when every recipe is done, every ingredient current, every pantry and
-grocery list moved, and no pantry note live after its move, 1 when one
+when every recipe is done, every ingredient current, every pantry,
+grocery list and meal plan moved, and no pantry note live after its
+move, 1 when one
 is not or a version is not understood, and 2 when it read nothing or
 failed.
 
@@ -468,7 +472,10 @@ The steps:
    the note, and lines that are not items, by kind; and for the
    grocery list note, items ticked that stay bought, items of yours
    that carry over, staples made every week and those it cannot tell
-   for sure, and lines left in the note) and writes nothing.
+   for sure, and lines left in the note; and for the meal plan, weeks
+   moved whole, earlier weeks kept as what was made, links to no
+   recipe kept as words, and notes too long left in the old notes)
+   and writes nothing.
 3. Run: press Move it. Each recipe is moved in a write of its own, so
    a move cut short loses nothing; if it says it stopped for time,
    press again and it goes on from the recipes not done. It names, by
@@ -483,16 +490,24 @@ The steps:
    carry over, and each staple (★) becomes an ingredient on every
    week's list; a staple Kitchen cannot tell for sure stays as your
    own item this week, said not to be every week yet. The list note
-   is left as it is, read only, and points to Shopping.
+   is left as it is, read only, and points to Shopping. Then the meal
+   plan moves onto Kitchen's weeks, in one write: this week and later
+   whole, earlier weeks as what was made, and the old plan notes are
+   left as they are, read only, each pointing to its week. Kitchen's
+   section order is kept, and the settings it no longer needs
+   (`wrote`, `sections`, the list note's id) are deleted.
 4. Census after: the same command. Exit 0 means every recipe is done
-   and On hand and the grocery list are moved. A recipe still not
-   done is one the move could not read: run with `--ids` to find it.
+   and On hand, the grocery list and the meal plan are moved. A recipe
+   still not done is one the move could not read: run with `--ids` to
+   find it.
 
 Pressing again later is safe: a recipe done is skipped, and On hand
-moved is never moved again, nor is a list. Lines left to check are
+moved is never moved again, nor is a list or a plan. Lines left to
+check are
 under Ingredients to check on each recipe. To see On hand as a note
 again, Settings, Modules, Kitchen, Write On hand out as a note makes
-one; it moves nothing back.
+one; it moves nothing back. On Meals, Write the week out as a plan
+note does the same for a week.
 
 ## Layout
 

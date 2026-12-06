@@ -846,6 +846,8 @@ describe('the note text boundary', () => {
       'shared.ts',
       'shopping.ts',
       'templates.ts',
+      // The week as a record (#392 stage 4b, 2026-12-06).
+      'week.ts',
     ]);
     // checkParent, the one exempt function, is defined exactly once.
     const defs = [source, ...modules.map((m) => m.source)].map(

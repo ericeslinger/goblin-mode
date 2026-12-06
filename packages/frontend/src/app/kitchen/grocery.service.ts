@@ -184,6 +184,19 @@ export class GroceryService {
     return moved ? 'computed' : 'note';
   });
 
+  /**
+   * Where the meal plan is (#392 stage 4b, 2026-12-06): `off` with
+   * Kitchen off, `unknown` until the plan's mark has answered, then
+   * `note` (a note a week, as before) or `record` (the weeks' records;
+   * the old plan notes open read only).
+   */
+  readonly planWhere = computed<'off' | 'unknown' | 'note' | 'record'>(() => {
+    if (!this.modules.kitchen()) return 'off';
+    const moved = this.ingredients.planMoved();
+    if (moved === undefined || !this.ingredients.uid()) return 'unknown';
+    return moved ? 'record' : 'note';
+  });
+
   /** What to say of held acts on hand, or '' with none. */
   readonly onHandStatus = computed(() => {
     const n = this.onHandHeld().length;

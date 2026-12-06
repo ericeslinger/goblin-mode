@@ -73,6 +73,14 @@ export const INSTRUCTIONS = [
     'the slot as written. plan_meal slot replaces the whole slot, so never use it to add ' +
     'a side; if its result says replaced, it took out what was there. log_meal recipe ' +
     'notes how one dish went. ' +
+    // The week as a record (#392 stage 4b, 2026-12-06).
+    "Once Eric moves the plan to Kitchen's new data, each week is a record, not a note: " +
+    'the same three tools read and change it (their id is null), a slot names its recipes ' +
+    'by id so a renamed recipe stays planned, meal may also be prep (made ahead), and ' +
+    'plan_meal made ticks or unticks a slot made, using up what its recipes used; the old ' +
+    'plan notes are kept as they were and never read, and every tool but archive_note ' +
+    'refuses them. Words and notes on a slot are at most 200 characters, three notes a ' +
+    "slot; past that, add to the recipe's Notes. A new week then has no fish placeholder. " +
     'A new week has a "Fish of the week" placeholder dinner; when Eric says what the fish ' +
     'is, plan its recipe ' +
     "there. plan_meal also feeds the grocery list, so do not add a planned recipe's " +
@@ -447,7 +455,10 @@ export function buildServer(
   );
 
   const date = z.string().describe("A calendar date, YYYY-MM-DD, in Eric's time zone");
-  const meal = z.enum(MEALS).optional().describe('Which meal; dinner when left out');
+  const meal = z
+    .enum([...MEALS, 'prep'])
+    .optional()
+    .describe('Which meal; dinner when left out; prep (made ahead) once the plan is on the weeks');
 
   server.registerTool(
     'get_meal_plan',
@@ -459,7 +470,9 @@ export function buildServer(
         'any ratio called out ("half recipe"), and the notes under it. dishes lists every ' +
         'recipe the slot plans (several are joined by " + "), each with its recipeId and its ' +
         "own ratio; recipe, recipeId and ratio are the first one's. A week not planned yet " +
-        'reads as its empty slots.',
+        "reads as its empty slots. Once the plan is on Kitchen's weeks, id is null, every " +
+        'slot the week holds is listed (breakfast, lunch, prep too), and fromWeb says a ' +
+        "recipe's title is an imported page's words.",
       inputSchema: { date },
       annotations: read,
     },
@@ -487,7 +500,9 @@ export function buildServer(
         'gives the slot as it is after (slot, and dishes, each with its recipeId and own ' +
         'ratio), and when slot took out a recipe the slot held, replaced: what it held, to ' +
         "put back if that was not meant. Makes the week's plan if missing, except to remove " +
-        'from. A planned recipe adds its ' +
+        'from. Once the plan has moved to the weeks, made (true or false) is a fourth way, ' +
+        'ticking the slot made or not: made true uses up what its recipes used (usedUp), as ' +
+        'the app does; meal may then be prep too, and the result id is null. A planned recipe adds its ' +
         'ingredients to the grocery list, each line only the item, scaled by its ratio, ' +
         "skipping what is listed (the list's back says which dinner wants it); changing the " +
         'slot takes off the untouched lines it wrote for each recipe gone or at a new ratio, ' +
@@ -514,6 +529,10 @@ export function buildServer(
           .min(1)
           .optional()
           .describe('One recipe to take out of the slot, by name: "Cornbread"'),
+        made: z
+          .boolean()
+          .optional()
+          .describe("Once the plan is on Kitchen's weeks: the slot made (true) or not (false)"),
       },
       annotations: write,
     },

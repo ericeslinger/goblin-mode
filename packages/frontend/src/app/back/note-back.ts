@@ -4,6 +4,7 @@ import {
   booleanAttribute,
   DestroyRef,
   type ElementRef,
+  Injector,
   computed,
   effect,
   inject,
@@ -37,6 +38,8 @@ import { ACTIVITY_QUERY, putBackState, toRun, type RunRecord } from '../claude/a
 import { PutBack } from '../claude/put-back';
 import { DB } from '../data/db';
 import { GroceryService } from '../kitchen/grocery.service';
+import { IngredientsService } from '../kitchen/ingredients.service';
+import { madeHistory } from '../kitchen/week.service';
 import { ConceptHeader } from '../links/concept-header';
 import { NoteLinks } from '../links/note-links';
 import { ModulesService } from '../modules/modules.service';
@@ -600,6 +603,7 @@ export class NoteBack {
    */
   readonly column = input(false, { transform: booleanAttribute });
   protected readonly notes = inject(NotesService);
+  private readonly injector = inject(Injector);
   /** Kitchen off, a recipe is a plain note (review on #135). */
   protected readonly modules = inject(ModulesService);
   private readonly db = inject(DB);
@@ -618,7 +622,12 @@ export class NoteBack {
   protected readonly madeAt = computed(() => stamp(this.note().createdAt));
   /** "Made 4 times, last Oct 2", from the meal plans' ticked dinners (#129). */
   protected readonly made = computed(() =>
-    madeLine(this.notes.made().get(normalizeName(this.note().title))),
+    madeLine(
+      // From the weeks once the plan has moved (#392 stage 4b).
+      madeHistory(this.injector.get(IngredientsService), this.injector, this.notes).get(
+        normalizeName(this.note().title),
+      ),
+    ),
   );
   protected readonly edited = computed(() => stamp(this.note().updatedAt));
   private readonly grocery = inject(GroceryService);

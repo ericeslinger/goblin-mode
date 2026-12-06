@@ -18,10 +18,12 @@ import {
   ownItemRefusal,
   ownKey,
   planSlots,
+  recordWeekDishes,
   rowAct,
   shoppingWeek,
   weekDishes,
   weekNeeds,
+  weekSlots,
 } from '@mossgoblin/schema';
 import { type RecordDocQuery, type RecordWrite, RecordStores } from '../data/records';
 import { ModulesService } from '../modules/modules.service';
@@ -29,6 +31,7 @@ import { NotesService } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
 import { GroceryService, type OnHandOutcome } from './grocery.service';
 import { IngredientsService } from './ingredients.service';
+import { WeekService } from './week.service';
 
 /** An entry of the week's list as read: his item's words and section opened. */
 type Entry = Partial<ListEntryValue> & { text?: string; section?: string };
@@ -55,6 +58,7 @@ export class ShoppingService {
   private readonly notes = inject(NotesService);
   private readonly modules = inject(ModulesService);
   private readonly grocery = inject(GroceryService);
+  private readonly weekPlan = inject(WeekService);
   private readonly now = inject(NOW);
   private readonly weeks = this.stores.of(KitchenWeekDef);
   private readonly settings = this.stores.of(KitchenSettingsDef);
@@ -64,7 +68,7 @@ export class ShoppingService {
   /** Whether the list is computed for this gardener; false while not known too. */
   readonly moved = computed(() => this.ingredients.listMoved() === true);
 
-  /** The plans, by first day, with their slots. */
+  /** The plan notes, by first day, with their slots; before the plan's move. */
   private readonly plans = computed(() =>
     this.notes
       .notes()
@@ -72,9 +76,22 @@ export class ShoppingService {
       .map((n) => ({ start: n.periodStart!, slots: planSlots(n.body, n.periodStart!) })),
   );
 
+  /** Whether the plan is on the weeks (#392 stage 4b): undefined until known. */
+  private readonly planMoved = computed(() => this.ingredients.planMoved());
+
+  /** The weeks planned, from their records once the plan has moved, else from the notes. */
+  private readonly planned = computed(() =>
+    this.planMoved()
+      ? [...this.weekPlan.records().keys()].map((start) => ({
+          start,
+          slots: weekSlots(start, this.weekPlan.records().get(start), []),
+        }))
+      : this.plans(),
+  );
+
   /** The week shopped for: its first day. */
   readonly start = computed(() =>
-    shoppingWeek(this.now(), this.modules.kitchenConfig().weekStart, this.plans()),
+    shoppingWeek(this.now(), this.modules.kitchenConfig().weekStart, this.planned()),
   );
 
   constructor() {
@@ -115,6 +132,9 @@ export class ShoppingService {
     () =>
       this.moved() &&
       this.notes.loaded() &&
+      // The plan's place known, and its weeks heard once moved (#392 stage 4b).
+      this.planMoved() !== undefined &&
+      (!this.planMoved() || this.weekPlan.heard()) &&
       this.ingredients.heard() &&
       !!this.ingredients.idOf() &&
       !!this.weekDoc()?.heard(),
@@ -127,8 +147,27 @@ export class ShoppingService {
    */
   private readonly week = computed(() => {
     const start = this.start();
-    const plan = this.plans().find((p) => p.start === start);
     const missed: string[] = [];
+    if (this.planMoved()) {
+      // By recipe id (#392 stage 4b): a renamed recipe stays planned.
+      const slots = weekSlots(start, this.weekPlan.records().get(start), []);
+      const dishes = recordWeekDishes(
+        slots,
+        (id) => {
+          const note = this.notes.find(id);
+          if (note?.kind !== 'recipe' || note.locked) return undefined;
+          return {
+            id: note.id,
+            title: note.title,
+            body: note.body,
+            ...(note.recipeMeta ? { pins: note.recipeMeta } : {}),
+          };
+        },
+        missed,
+      );
+      return { dishes, missed };
+    }
+    const plan = this.plans().find((p) => p.start === start);
     if (!plan) return { dishes: [], missed };
     const dishes = weekDishes(
       plan.slots,

@@ -99,6 +99,14 @@ import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
 import { computeWeek, listMoved } from './shopping';
 import {
+  getMealPlanMoved,
+  logMealMoved,
+  madeFromWeeks,
+  planMealMoved,
+  planMoved,
+  recipeBook,
+} from './week';
+import {
   type Ingredients,
   addAlso,
   alsoOf,
@@ -458,11 +466,21 @@ async function week(
 ): Promise<{ start: string; config: KitchenConfig }> {
   if (!isIsoDate(date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
   const config = await kitchenConfig(ctx);
-  const plans = await ctx.queryNotes(
-    ctx.notes().where('kind', '==', 'mealplan').select('periodStart'),
-  );
-  const starts = plans.map((d) => d.get('periodStart')).filter((v) => typeof v === 'string');
-  return { start: planStartFor(date, config.weekStart, starts), config };
+  // Once the plan has moved (#392 stage 4b, 2026-12-06) the weeks are
+  // records, and the old notes' starts no longer place one.
+  const starts = (await planMoved(ctx))
+    ? (await ctx.records(schema.KitchenWeekDef).query({})).map((r) => r.id)
+    : (await ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan').select('periodStart'))).map(
+        (d) => d.get('periodStart'),
+      );
+  return {
+    start: planStartFor(
+      date,
+      config.weekStart,
+      starts.filter((v): v is string => typeof v === 'string'),
+    ),
+    config,
+  };
 }
 
 /**
@@ -544,6 +562,7 @@ async function ensurePlan(
 export async function getMealPlan(ctx: ToolsContext, args: { date: string }) {
   await ctx.requireModule('kitchen', 'reading the meal plan');
   const { start, config } = await week(ctx, args.date);
+  if (await planMoved(ctx)) return getMealPlanMoved(ctx, start, config.meals);
   const id = planId(start);
   const doc = await ctx.readNote(id);
   const body = doc.exists ? String(doc.get('body') ?? '') : planBody(start, config);
@@ -602,18 +621,40 @@ function dishesSaid(slot: Slot | undefined): string {
  */
 export async function planMeal(
   ctx: ToolsContext,
-  args: { date: string; meal?: Meal; slot?: string; add?: string; remove?: string },
+  args: {
+    date: string;
+    meal?: Meal | 'prep';
+    slot?: string;
+    add?: string;
+    remove?: string;
+    made?: boolean;
+  },
 ) {
   await ctx.requireModule('kitchen', 'planning a meal');
-  const forms = [args.slot, args.add, args.remove].filter((x) => x !== undefined);
+  const forms = [args.slot, args.add, args.remove, args.made].filter((x) => x !== undefined);
   if (forms.length !== 1) {
     throw new ToolError(
       'give exactly one of slot (the whole slot, replacing it), add (one recipe to add to ' +
-        'it) or remove (one recipe to take out of it)',
+        'it), remove (one recipe to take out of it) or made (the slot made, or not)',
     );
   }
   const { start, config } = await week(ctx, args.date);
+  // The week's record (#392 stage 4b, 2026-12-06): slots by key, dishes
+  // by recipe id, made and prep there too.
+  if (await planMoved(ctx)) {
+    return planMealMoved(ctx, args, start, {
+      rows: (s) => listRows(ctx, s),
+      change: listChange,
+      useUp: (ids) => useUpIds(ctx, ids),
+    });
+  }
+  if (args.made !== undefined) {
+    throw new ToolError(
+      "made is for a plan on Kitchen's weeks; on this plan note, tick the slot with check_item",
+    );
+  }
   const meal = args.meal ?? 'dinner';
+  if (meal === 'prep') throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
   if (!MEALS.includes(meal)) throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
   const oneLine = (value: string) => value.trim().replace(/\s*\n\s*/g, ' ');
   const text = args.slot === undefined ? undefined : oneLine(args.slot);
@@ -1050,11 +1091,13 @@ async function replanGrocery(
  */
 export async function logMeal(
   ctx: ToolsContext,
-  args: { date: string; meal?: Meal; note: string; recipe?: string },
+  args: { date: string; meal?: Meal | 'prep'; note: string; recipe?: string },
 ) {
   await ctx.requireModule('kitchen', 'noting a meal');
   const { start } = await week(ctx, args.date);
+  if (await planMoved(ctx)) return logMealMoved(ctx, args, start);
   const meal = args.meal ?? 'dinner';
+  if (meal === 'prep') throw new ToolError(`meal must be one of ${MEALS.join(', ')}`);
   const note = args.note.trim();
   if (!note) throw new ToolError('note must have some text');
   const id = planId(start);
@@ -1124,11 +1167,19 @@ export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<s
  */
 async function useUpStock(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
   const names = await ctx.names();
-  const ids = [
-    ...new Set(
-      made.flatMap((s) => s.dishes.flatMap((d) => names.get(normalizeName(d.recipe)) ?? [])),
-    ),
-  ];
+  return useUpIds(
+    ctx,
+    made.flatMap((s) => s.dishes.flatMap((d) => names.get(normalizeName(d.recipe)) ?? [])),
+  );
+}
+
+/**
+ * The stock use-up by the recipes' ids: a week's slot names its dishes
+ * so once the plan has moved (#392 stage 4b, 2026-12-06), and the
+ * pantry moved before it.
+ */
+export async function useUpIds(ctx: ToolsContext, recipeIds: readonly string[]): Promise<string[]> {
+  const ids = [...new Set(recipeIds)];
   if (!ids.length) return [];
   const pinKey = await ctx.codec
     .keyed('recipe', (key) => (text: string) => recipeItemKey(key, text))
@@ -1238,15 +1289,20 @@ export async function suggestRecipes(ctx: ToolsContext, args: { date: string; li
   ]);
   const have = await notShopped(ctx, ings);
   const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
+  // Once the plan has moved (#392 stage 4b, 2026-12-06) what was made is
+  // the weeks' made slots, by recipe id, said under each title now.
+  const moved = await planMoved(ctx);
   // Sealed recipes and plans that do not open are left out, and counted.
-  const skipped = [...recipes, ...plans].filter((d) => live(d) && d.locked).length;
+  const skipped = [...recipes, ...(moved ? [] : plans)].filter((d) => live(d) && d.locked).length;
   const open = (d: NoteSnap) => live(d) && !d.locked;
-  const made = madeHistory(
-    plans.filter(open).map((d) => ({
-      body: String(d.get('body') ?? ''),
-      periodStart: d.get('periodStart') as string | undefined,
-    })),
-  );
+  const made = moved
+    ? schema.madeByTitle(await madeFromWeeks(ctx), (await recipeBook(ctx)).titleOf)
+    : madeHistory(
+        plans.filter(open).map((d) => ({
+          body: String(d.get('body') ?? ''),
+          periodStart: d.get('periodStart') as string | undefined,
+        })),
+      );
   const suggested = schema.suggestRecipes(
     recipes.filter(open).map((d) => ({
       id: d.id,

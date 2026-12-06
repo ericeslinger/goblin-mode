@@ -25,9 +25,16 @@
 // (users/{uid}/kitchenMoves/list) is there, of which it reads only that
 // it exists.
 //
+// Since #392 stage 4b (2026-12-06) it counts the plans' moves too: a
+// user's meal plan is on the weeks when its move's mark
+// (users/{uid}/kitchenMoves/plan) is there, of which it reads only that
+// it exists. The move deletes `wrote` and `sections` from the settings,
+// so their counts fall to 0 once it has run.
+//
 // Exit 0 when every recipe is done (its meta at the current version and
 // marked by the migration), every ingredient is at its current version
-// and every pantry and list is moved with no pantry note live after it;
+// and every pantry, list and plan is moved with no pantry note live
+// after it;
 // 1 when a recipe, a pantry or a list is not, or a version is not
 // understood; 2 when
 // nothing was read, or on an error. The project comes from
@@ -128,6 +135,8 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
     pantryLiveAfter: 0,
     listsMoved: 0,
     listsNotMoved: 0,
+    plansMoved: 0,
+    plansNotMoved: 0,
     plans: 0,
     lists: 0,
     wrote: 0,
@@ -165,6 +174,12 @@ export async function census(db, versions, { uid, byId, size = PAGE }) {
       report.read++;
       report.listsMoved++;
     } else report.listsNotMoved++;
+    // The plan's move (#392 stage 4b): only that its mark exists.
+    const planMark = await db.doc(`users/${u}/kitchenMoves/plan`).get();
+    if (planMark.exists) {
+      report.read++;
+      report.plansMoved++;
+    } else report.plansNotMoved++;
     for await (const d of pages(db, notesPath, byId, size)) {
       report.read++;
       const data = d.data() ?? {};
@@ -233,7 +248,8 @@ export function exitStatus(report) {
     report.settingsOdd ||
     report.pantriesNotMoved > 0 ||
     report.pantryLiveAfter > 0 ||
-    report.listsNotMoved > 0
+    report.listsNotMoved > 0 ||
+    report.plansNotMoved > 0
     ? 1
     : 0;
 }
@@ -278,6 +294,7 @@ export function format(report, { where, at, ids = false }) {
     `pantry notes: ${report.pantry}`,
     `  pantries moved: ${report.pantriesMoved}, not moved: ${report.pantriesNotMoved}`,
     `meal plan notes: ${report.plans}`,
+    `  plans moved: ${report.plansMoved}, not moved: ${report.plansNotMoved}`,
     `shopping list notes: ${report.lists}`,
     `  lists moved: ${report.listsMoved}, not moved: ${report.listsNotMoved}`,
     `settings: ${n(report.wrote, 'wrote key')}, ${n(report.sections, 'sections key')}`,
@@ -313,6 +330,12 @@ export function format(report, { where, at, ids = false }) {
         'Settings, Modules, Kitchen, Move Kitchen to its new data.',
     );
   } else lines.push('Every grocery list is moved.');
+  if (report.plansNotMoved) {
+    lines.push(
+      `Not moved: ${n(report.plansNotMoved, 'meal plan')}. ` +
+        'Settings, Modules, Kitchen, Move Kitchen to its new data.',
+    );
+  } else lines.push('Every meal plan is moved.');
   if (report.pantryLiveAfter) {
     lines.push(
       `Live after the move: ${n(report.pantryLiveAfter, 'pantry note')} neither archived nor in Trash; ` +

@@ -1563,4 +1563,45 @@ describe('Launch', () => {
       expect(editor().readOnly()).toBe(false);
     });
   });
+
+  // An old meal plan note once the plan is on the weeks (#392 stage 4b,
+  // 2026-12-06): read only, pointing to the week, never the old week view.
+  describe('a meal plan note, once the plan has moved', () => {
+    async function open(moved: boolean | undefined) {
+      const notes = new FakeNotes();
+      notes.signIn([
+        {
+          ...noteRecord('meals-2026-11-16', '- [ ] Mon dinner: [[Dal]]\n'),
+          kind: 'mealplan',
+          periodStart: '2026-11-16',
+        },
+      ]);
+      const ingredients = new FakeIngredients();
+      ingredients.planMoved.set(moved);
+      const r = await render({ notes, url: '/n/meals-2026-11-16', ingredients });
+      (TestBed.inject(ModulesService) as unknown as FakeModules).set('kitchen', true);
+      await r.fixture.whenStable();
+      return r;
+    }
+
+    it('opens read only, pointing to the week, once moved', async () => {
+      const { el, editor } = await open(true);
+      expect(el.textContent).toContain("The meal plan is now on Kitchen's weeks");
+      expect(el.querySelector('a[href="/kitchen/2026-11-16"]')).not.toBeNull();
+      expect(el.querySelector('app-meal-plan-header')).toBeNull();
+      expect(editor().readOnly()).toBe(true);
+      expect(el.querySelector('app-note-editor')!.classList.contains('hidden')).toBe(false);
+    });
+
+    it('is read only while the mark is unknown', async () => {
+      const { el, editor } = await open(undefined);
+      expect(el.textContent).toContain('read only until this device knows where the plan is');
+      expect(editor().readOnly()).toBe(true);
+    });
+
+    it('is the week as before while not moved', async () => {
+      const { el } = await open(false);
+      expect(el.querySelector('app-meal-plan-header')).not.toBeNull();
+    });
+  });
 });

@@ -1,0 +1,362 @@
+import { describe, expect, it } from 'vitest';
+import { weekNeeds, type ListIngredient } from './kitchen-week';
+import { planSlots } from './mealplan';
+import {
+  addDishTo,
+  addNoteTo,
+  markMade,
+  parseSlotKey,
+  planWeekMove,
+  readSlotText,
+  recordWeekDishes,
+  removeDishFrom,
+  replaceSlot,
+  slotMerge,
+  slotText,
+  weekMadeHistory,
+  weekOutBody,
+  weekSlots,
+  type TitledRecipe,
+} from './week-plan';
+
+// The week's plan as a record (#392 stage 4b, 2026-12-06).
+
+const W = '2026-10-19'; // a Monday
+const ids: Record<string, string> = { shakshuka: 'r1', cornbread: 'r2', 'chili, texan-ish': 'r3' };
+const idOf = (name: string) => ids[name.trim().toLowerCase()];
+const titles: Record<string, string> = { r1: 'Shakshuka', r2: 'Cornbread', r3: 'Chili, Texan-ish' };
+const titleOf = (id: string) => titles[id];
+
+describe('weekSlots: day then meal', () => {
+  it('draws each day’s meals from settings, empty, and every stored slot in its place', () => {
+    const slots = weekSlots(
+      W,
+      {
+        'Tue-prep': { dishes: [{ recipe: 'r2' }] },
+        'Tue-breakfast': { dishes: [], words: 'toast' },
+        'Mon-dinner': { dishes: [{ recipe: 'r1', ratio: 0.5 }], made: true },
+      },
+      ['dinner'],
+    );
+    expect(slots.slice(0, 4).map((s) => s.key)).toEqual([
+      'Mon-dinner',
+      'Tue-breakfast',
+      'Tue-dinner',
+      'Tue-prep',
+    ]);
+    expect(slots).toHaveLength(9);
+    expect(slots[0]).toMatchObject({ date: W, made: true, stored: true });
+    expect(slots[2]).toMatchObject({ date: '2026-10-20', stored: false, dishes: [] });
+  });
+
+  it('starts on the week’s own first day', () => {
+    const slots = weekSlots('2026-10-18', {}, ['dinner']);
+    expect(slots[0]).toMatchObject({ day: 'Sun', date: '2026-10-18' });
+  });
+
+  it('reads leniently: a dish without a recipe is left out', () => {
+    const [s] = weekSlots(W, { 'Mon-dinner': { dishes: [{ ratio: 2 }, { recipe: 'r1' }] } }, []);
+    expect(s.dishes).toEqual([{ recipe: 'r1' }]);
+  });
+
+  it('reads slot keys back', () => {
+    expect(parseSlotKey('Sun-prep')).toEqual({ day: 'Sun', meal: 'prep' });
+    expect(parseSlotKey('Sun-supper')).toBeUndefined();
+  });
+});
+
+describe('readSlotText: the plan grammar as input', () => {
+  it('reads dishes by id with their own ratios, and other parts as words', () => {
+    expect(readSlotText('[[Chili, Texan-ish]] + [[Cornbread]] (half recipe)', idOf)).toEqual({
+      dishes: [{ recipe: 'r3' }, { recipe: 'r2', ratio: 0.5 }],
+      kind: 'recipe',
+      unresolved: [],
+    });
+    expect(readSlotText('leftovers + [[Cornbread]]', idOf)).toMatchObject({
+      dishes: [{ recipe: 'r2' }],
+      words: 'leftovers',
+      kind: 'other',
+    });
+    expect(readSlotText('delivery, Thai', idOf)).toEqual({
+      dishes: [],
+      words: 'delivery, Thai',
+      kind: 'delivery',
+      unresolved: [],
+    });
+  });
+
+  it('keeps a link that names no recipe as words, so nothing is dropped', () => {
+    expect(readSlotText('[[Shakshuka]] + [[Mystery stew]] (x2)', idOf)).toEqual({
+      dishes: [{ recipe: 'r1' }],
+      words: 'Mystery stew (x2)',
+      kind: 'recipe',
+      unresolved: ['Mystery stew'],
+    });
+  });
+
+  it('reads one recipe twice as one dish at the ratios added', () => {
+    expect(readSlotText('[[Shakshuka]] + [[Shakshuka]]', idOf).dishes).toEqual([
+      { recipe: 'r1', ratio: 2 },
+    ]);
+  });
+
+  it('says a slot back as the grammar writes it', () => {
+    const read = readSlotText('[[Shakshuka]] (half recipe) + leftovers', idOf);
+    const text = slotText(read, titleOf);
+    expect(text).toBe('[[Shakshuka]] (half recipe) + leftovers');
+    expect(readSlotText(text, idOf).dishes).toEqual(read.dishes);
+    expect(slotText({ dishes: [{ recipe: 'gone' }] }, titleOf)).toBe('a recipe not found');
+    expect(slotText({ dishes: [{ recipe: 'r1', ratio: 1.5 }] }, titleOf)).toBe(
+      '[[Shakshuka]] (x1.5)',
+    );
+  });
+});
+
+describe('slot edits as merges', () => {
+  const stored = {
+    stored: true,
+    dishes: [{ recipe: 'r1' }],
+    kind: 'recipe' as const,
+    made: true,
+    notes: ['good'],
+  };
+
+  it('replaces a slot, unticking it, its notes kept; the same again changes nothing', () => {
+    const change = replaceSlot(stored, { dishes: [{ recipe: 'r2' }], kind: 'recipe' });
+    expect(change).toEqual({
+      set: { dishes: [{ recipe: 'r2' }], kind: 'recipe' },
+      remove: ['made'],
+      changed: true,
+    });
+    expect(slotMerge('Mon-dinner', stored, change)).toEqual({
+      slot: { dishes: [{ recipe: 'r2' }], kind: 'recipe' },
+      remove: ['slots.Mon-dinner.made'],
+    });
+    expect(replaceSlot(stored, { dishes: [{ recipe: 'r1' }], kind: 'recipe' })).toMatchObject({
+      changed: false,
+    });
+    expect(slotMerge('Mon-dinner', stored, replaceSlot(stored, stored))).toBeUndefined();
+  });
+
+  it('clears words and kind when the slot is cleared', () => {
+    const prev = {
+      ...stored,
+      dishes: [],
+      words: 'delivery',
+      kind: 'delivery' as const,
+      made: false,
+    };
+    expect(replaceSlot(prev, { dishes: [] })).toEqual({
+      set: { dishes: [] },
+      remove: ['words', 'kind'],
+      changed: true,
+    });
+  });
+
+  it('refuses words too long for a slot', () => {
+    expect(replaceSlot(undefined, { dishes: [], words: 'x'.repeat(201) })).toEqual({
+      refused: 'too-long',
+    });
+  });
+
+  it('adds a dish after the others, refusing one already there', () => {
+    expect(addDishTo(stored, { recipe: 'r2', ratio: 0.5 })).toEqual({
+      set: { dishes: [{ recipe: 'r1' }, { recipe: 'r2', ratio: 0.5 }] },
+      remove: [],
+      changed: true,
+    });
+    expect(addDishTo(stored, { recipe: 'r1', ratio: 2 })).toEqual({ refused: 'already' });
+    // A slot not held yet is made with its dish, as a recipe slot.
+    expect(slotMerge('Tue-lunch', undefined, addDishTo(undefined, { recipe: 'r1' }))).toEqual({
+      slot: { dishes: [{ recipe: 'r1' }], kind: 'recipe' },
+      remove: [],
+    });
+  });
+
+  it('takes a dish out, the rest kept; the last one out of a slot without words empties it', () => {
+    const two = { ...stored, dishes: [{ recipe: 'r1' }, { recipe: 'r2' }], words: 'leftovers' };
+    expect(removeDishFrom(two, 'r1')).toEqual({
+      set: { dishes: [{ recipe: 'r2' }] },
+      remove: [],
+      changed: true,
+    });
+    expect(removeDishFrom(stored, 'r1')).toEqual({
+      set: { dishes: [] },
+      remove: ['kind'],
+      changed: true,
+    });
+    expect(removeDishFrom(stored, 'r9')).toEqual({ refused: 'missing' });
+  });
+
+  it('ticks made and unticks it, merging only that field', () => {
+    const open = { ...stored, made: false };
+    expect(slotMerge('Mon-dinner', open, markMade(open, true))).toEqual({
+      slot: { made: true },
+      remove: [],
+    });
+    expect(slotMerge('Mon-dinner', stored, markMade(stored, false))).toEqual({
+      slot: {},
+      remove: ['slots.Mon-dinner.made'],
+    });
+    expect(markMade(stored, true)).toMatchObject({ changed: false });
+  });
+
+  it('adds a note after those there, to its cap', () => {
+    expect(addNoteTo(stored, '  really\n good ')).toEqual({
+      set: { notes: ['good', 'really good'] },
+      remove: [],
+      changed: true,
+    });
+    expect(addNoteTo({ notes: ['a', 'b', 'c'] }, 'd')).toEqual({ refused: 'full' });
+    expect(addNoteTo(stored, '   ')).toEqual({ refused: 'empty' });
+  });
+
+  it('merges two devices’ changes slot by slot (design 2.2)', () => {
+    // Each device writes only its own slot's key; applied in either
+    // order, the week holds both.
+    const phone = slotMerge('Mon-dinner', undefined, addDishTo(undefined, { recipe: 'r1' }))!;
+    const laptop = slotMerge('Tue-dinner', undefined, addDishTo(undefined, { recipe: 'r2' }))!;
+    const week = { 'Mon-dinner': phone.slot, 'Tue-dinner': laptop.slot };
+    const again = { 'Tue-dinner': laptop.slot, 'Mon-dinner': phone.slot };
+    const keys = (w: object) => weekSlots(W, w as never, []).map((s) => s.key);
+    expect(keys(week)).toEqual(['Mon-dinner', 'Tue-dinner']);
+    expect(keys(again)).toEqual(keys(week));
+  });
+});
+
+describe('planWeekMove: an old plan note as its week’s slots', () => {
+  const body = [
+    '## Week of Oct 19',
+    '',
+    '- [x] Mon dinner: [[Shakshuka]] (half recipe)',
+    '  - the eggs were perfect',
+    '- [ ] Tue dinner: [[Chili, Texan-ish]] + [[Cornbread]]',
+    '- [ ] Wed dinner: delivery, Thai',
+    '- [ ] Thu dinner: [[Fish nobody wrote]]',
+    '- [ ] Fri dinner:',
+    '- [ ] Sat lunch: leftovers',
+    '',
+  ].join('\n');
+
+  it('carries this week’s slots whole: dishes by id, words, kinds, made and notes', () => {
+    const { slots, counts } = planWeekMove(body, W, idOf);
+    expect(slots).toEqual({
+      'Mon-dinner': {
+        dishes: [{ recipe: 'r1', ratio: 0.5 }],
+        kind: 'recipe',
+        made: true,
+        notes: ['the eggs were perfect'],
+      },
+      'Tue-dinner': { dishes: [{ recipe: 'r3' }, { recipe: 'r2' }], kind: 'recipe' },
+      'Wed-dinner': { dishes: [], words: 'delivery, Thai', kind: 'delivery' },
+      'Thu-dinner': { dishes: [], words: 'Fish nobody wrote', kind: 'recipe' },
+      'Sat-lunch': { dishes: [], words: 'leftovers', kind: 'other' },
+    });
+    expect(counts).toMatchObject({ slots: 5, dishes: 3, words: 1, notes: 1, left: 0 });
+  });
+
+  it('carries an earlier week as what was made, dates only (decision 6)', () => {
+    const { slots, counts } = planWeekMove(body.replace('- [ ] Thu', '- [x] Thu'), W, idOf, {
+      madeOnly: true,
+    });
+    expect(slots).toEqual({ 'Mon-dinner': { dishes: [{ recipe: 'r1', ratio: 0.5 }], made: true } });
+    expect(counts).toMatchObject({ made: 1, madeDropped: 1, slots: 0 });
+  });
+
+  it('leaves in the old note what a slot cannot hold, counted', () => {
+    const many = [
+      '- [ ] Mon dinner: [[Shakshuka]]',
+      '  - one',
+      '  - two',
+      '  - three',
+      '  - four',
+      `  - ${'long '.repeat(50)}`,
+    ].join('\n');
+    const { slots, counts } = planWeekMove(many, W, idOf);
+    expect(slots['Mon-dinner'].notes).toEqual(['one', 'two', 'three']);
+    expect(counts.left).toBe(2);
+  });
+
+  it('writes a week back out as text the plan grammar reads the same', () => {
+    const { slots } = planWeekMove(body, W, idOf);
+    const drawn = weekSlots(W, slots, ['dinner']);
+    const out = weekOutBody(W, drawn, titleOf);
+    const again = planWeekMove(out, W, idOf).slots;
+    expect(again['Mon-dinner']).toEqual(slots['Mon-dinner']);
+    expect(again['Tue-dinner']).toEqual(slots['Tue-dinner']);
+    expect(planSlots(out, W).find((s) => s.day === 'Sat')?.text).toBe('leftovers');
+  });
+});
+
+describe('made history and the list, from the weeks', () => {
+  const weeks = [
+    { start: '2026-10-12', slots: { 'Fri-dinner': { dishes: [{ recipe: 'r1' }], made: true } } },
+    {
+      start: W,
+      slots: {
+        'Mon-dinner': { dishes: [{ recipe: 'r1' }, { recipe: 'r2' }], made: true },
+        'Tue-dinner': { dishes: [{ recipe: 'r3' }] },
+      },
+    },
+  ];
+
+  it('dates each recipe made, by id, a slot’s every dish', () => {
+    const made = weekMadeHistory(weeks);
+    expect(made.get('r1')).toEqual(['2026-10-16', W]);
+    expect(made.get('r2')).toEqual([W]);
+    expect(made.has('r3')).toBe(false);
+  });
+
+  // Design 2.2's failures, as regressions: the list reads each dish's
+  // recipe by id, as it is now.
+  const ings: ListIngredient[] = [
+    { id: 'i-onion', names: ['onion', 'onions'], section: 'Produce' },
+    { id: 'i-egg', names: ['egg'], section: 'Dairy' },
+  ];
+  const listOf = (slots: object, recipes: Record<string, TitledRecipe>) => {
+    const missed: string[] = [];
+    const dishes = recordWeekDishes(weekSlots(W, slots as never, []), (id) => recipes[id], missed);
+    const list = weekNeeds({ dishes, ingredients: ings, list: {}, idOf: (n) => `i-${n}` });
+    return { list, missed, dishes };
+  };
+  const recipe = (id: string, title: string, lines: string[]): TitledRecipe => ({
+    id,
+    title,
+    body: `## Ingredients\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n## Method\n`,
+  });
+
+  it('follows an ingredient edited or written after planning, and a rename', () => {
+    const slots = { 'Mon-dinner': { dishes: [{ recipe: 'r1' }] } };
+    const before = listOf(slots, { r1: recipe('r1', 'Shakshuka', ['2 onions']) });
+    expect(before.list.rows.map((r) => r.words)).toEqual(['2 onions']);
+    // Edited, a line added after it was planned, and renamed: the same dish.
+    const after = listOf(slots, { r1: recipe('r1', 'Eggs in purgatory', ['3 onions', '6 eggs']) });
+    expect(after.list.rows.map((r) => r.words).sort()).toEqual(['3 onions', '6 eggs']);
+    expect(after.dishes[0].label).toBe('Eggs in purgatory (Mon)');
+  });
+
+  it('scales by a typed ratio and gathers two dishes of one slot', () => {
+    const { list } = listOf(
+      { 'Mon-dinner': { dishes: [{ recipe: 'r1', ratio: 2 }, { recipe: 'r2' }] } },
+      {
+        r1: recipe('r1', 'Shakshuka', ['2 onions']),
+        r2: recipe('r2', 'Cornbread', ['1 onion']),
+      },
+    );
+    expect(list.rows).toHaveLength(1);
+    expect(list.rows[0]).toMatchObject({ words: '5 onions' });
+    expect(list.rows[0].dishes).toEqual(['Shakshuka (Mon)', 'Cornbread (Mon)']);
+  });
+
+  it('shops for no made slot, and names a slot whose recipe is gone', () => {
+    const { list, missed } = listOf(
+      {
+        'Mon-dinner': { dishes: [{ recipe: 'r1' }], made: true },
+        'Tue-prep': { dishes: [{ recipe: 'gone' }] },
+      },
+      { r1: recipe('r1', 'Shakshuka', ['2 onions']) },
+    );
+    expect(list.rows).toEqual([]);
+    expect(missed).toEqual(['Tue prep']);
+  });
+});
