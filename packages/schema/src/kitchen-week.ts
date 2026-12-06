@@ -75,13 +75,24 @@ export const SLOT_KEYS: readonly string[] = WEEKDAYS.flatMap((d) =>
   SLOT_MEALS.map((m) => `${d}-${m}`),
 );
 
-/** The longest a slot's words or one of its notes may be, in characters (2026-12-06). */
+/** The longest one of a slot's notes may be, in characters (2026-12-06). */
 export const WEEK_TEXT_MAX = 200;
 /**
- * The longest a sealed slot's words or note may be as stored: 200
- * characters of any script, sealed, stay under it.
+ * The longest a sealed note of a slot may be as stored: 200 characters
+ * of any script, sealed, stay under it.
  */
 export const WEEK_TEXT_STORED_MAX = 1400;
+/**
+ * The longest a slot's words may be, in characters (review of #400,
+ * 2026-12-06): raised from 200, so a plan line a dish's words follow
+ * ("[[Dal]] with extra chili, rice on the side") moves whole. 500 was
+ * asked for; with every slot full and the list at its cap the week then
+ * passes a document's 1 MiB, and 300 keeps it under (DESIGN.md, The
+ * week as a record).
+ */
+export const WEEK_WORDS_MAX = 300;
+/** The longest a slot's sealed words may be as stored, as WEEK_TEXT_STORED_MAX is for a note. */
+export const WEEK_WORDS_STORED_MAX = 2100;
 /** At most this many dishes a slot holds. */
 export const WEEK_DISHES_MAX = 8;
 /**
@@ -105,11 +116,18 @@ export const WeekDishSchema = z.object({
  * (leftovers, delivery, Thai); how it began; made; how it went.
  */
 export const WeekSlot = z.object({
-  dishes: z.array(WeekDishSchema).max(WEEK_DISHES_MAX),
-  /** Words: leftovers, delivery, Thai; sealed. */
-  words: sealedText(WEEK_TEXT_STORED_MAX).optional(),
+  /**
+   * Optional since the review of #400 (2026-12-06): a merge never
+   * writes `dishes: []` for a slot merely read as empty, which would
+   * wipe another device's dishes; a slot without them plans none.
+   */
+  dishes: z.array(WeekDishSchema).max(WEEK_DISHES_MAX).optional(),
+  /** Words: leftovers, delivery, Thai, or what follows a dish; sealed. */
+  words: sealedText(WEEK_WORDS_STORED_MAX).optional(),
   kind: z.enum(['recipe', 'delivery', 'out', 'other']).optional(),
   made: z.boolean().optional(),
+  /** A meal added to a day (Add a meal), planning nothing yet (review of #400). */
+  shown: z.literal(true).optional(),
   /** How it went, his lines in order; sealed element by element. */
   notes: z.array(sealedText(WEEK_TEXT_STORED_MAX)).max(WEEK_NOTES_MAX).optional(),
 });

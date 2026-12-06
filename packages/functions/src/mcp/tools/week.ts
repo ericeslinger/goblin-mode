@@ -14,6 +14,8 @@ import {
   KitchenWeekDef,
   PLAN_MOVED,
   SLOT_MEALS,
+  WEEK_TEXT_MAX,
+  WEEK_WORDS_MAX,
   type PlanSlot,
   type SlotChange,
   type SlotMeal,
@@ -24,6 +26,7 @@ import {
   isIsoDate,
   markMade,
   normalizeName,
+  ratioOk,
   readSlotText,
   recipeIdOfNames,
   removeDishFrom,
@@ -169,6 +172,10 @@ function dishesSaid(slot: PlanSlot | undefined, book: RecipeBook): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 }
 
+/** Why a ratio is refused: a slot holds one more than none, at most 100 (review of #400). */
+const RATIO_REFUSED =
+  'a recipe’s ratio is more than none and at most 100 (x100), the same recipe twice too';
+
 /** The slot's meal, checked: any of the week's (breakfast, lunch, dinner, prep). */
 export function slotMeal(meal: string | undefined): SlotMeal {
   const m = meal ?? 'dinner';
@@ -227,6 +234,9 @@ export async function planMealMoved<R, G>(
     const read = readSlotText(oneLine(args.slot), book.idOf);
     // Every dish, not only the first (#389): a misspelt side is refused.
     if (read.unresolved.length) mustBe(read.unresolved[0]);
+    // A ratio a slot cannot hold is refused, never kept as words here
+    // (review of #400, 2026-12-06): Claude can say it again.
+    if (read.ratios) throw new ToolError(RATIO_REFUSED);
     if (!prev?.stored && !read.dishes.length && !read.words) {
       change = { set: {}, remove: [], changed: false };
     } else {
@@ -244,6 +254,14 @@ export async function planMealMoved<R, G>(
       );
     }
     const id = mustBe(parts[0].recipe);
+    // Words after the recipe would be lost here (review of #400): they
+    // go in the whole slot.
+    if (readSlotText(dish, book.idOf).words && ratioOk(parts[0].ratio)) {
+      throw new ToolError(
+        'add takes one recipe and its ratio only; to plan words with it, give the whole slot ' +
+          'as slot',
+      );
+    }
     change = addDishTo(prev, { recipe: id, ...(parts[0].ratio ? { ratio: parts[0].ratio } : {}) });
     if ('refused' in change && change.refused === 'already') {
       throw new ToolError(
@@ -275,8 +293,10 @@ export async function planMealMoved<R, G>(
       change.refused === 'full'
         ? `${when} holds as many dishes as a slot takes`
         : change.refused === 'too-long'
-          ? 'the words of a slot are at most 200 characters'
-          : `${when} could not be changed`,
+          ? `the words of a slot are at most ${WEEK_WORDS_MAX} characters`
+          : change.refused === 'ratio'
+            ? RATIO_REFUSED
+            : `${when} could not be changed`,
     );
   }
   const merge = slotMerge(key, prev, change);
@@ -357,7 +377,7 @@ export async function logMealMoved(
     throw new ToolError(
       change.refused === 'full'
         ? `${when} holds as many notes as a slot takes; add to the recipe's Notes with add_lines`
-        : 'a note on a slot is at most 200 characters',
+        : `a note on a slot is at most ${WEEK_TEXT_MAX} characters`,
     );
   }
   const merge = slotMerge(key, slot, change)!;

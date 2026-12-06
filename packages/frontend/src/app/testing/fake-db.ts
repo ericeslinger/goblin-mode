@@ -262,7 +262,8 @@ function run(store: Map<string, Data>, collection: string, q: Query): DocData[] 
       // (review of #352: it threw, where Firestore passes it over). An
       // operand the fake cannot order still throws (review of #353).
       if (isMapOrArray(v)) return false;
-      return rank(v) === rank(value) && compare(v, value) <= 0;
+      if (rank(v) !== rank(value)) return false;
+      return op === '>=' ? compare(v, value) >= 0 : compare(v, value) <= 0;
     });
   }
   if (q.orderBy) {

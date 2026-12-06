@@ -9,12 +9,15 @@ import {
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { stockBody } from '@mossgoblin/schema';
+import { type PlanMoveCounts, planLeftWords, stockBody } from '@mossgoblin/schema';
 import { httpsCallable } from 'firebase/functions';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
 import { IngredientsService } from './ingredients.service';
+
+/** What the plan's move would do or did: the server's counts (#392 stage 4b). */
+export type { PlanMoveCounts };
 
 /** How a run's recipe lines resolved, by how (the server's MigrationItemCounts). */
 export interface MigrationItems {
@@ -83,19 +86,6 @@ export interface ListMove {
   note: boolean;
   counts: ListMoveCounts;
   refused?: string;
-}
-
-/** What the plan's move would do or did (the server's PlanMoveCounts, #392 stage 4b). */
-export interface PlanMoveCounts {
-  weeks: number;
-  slots: number;
-  dishes: number;
-  words: number;
-  notes: number;
-  left: number;
-  earlier: number;
-  made: number;
-  madeDropped: number;
 }
 
 /** The plan's part of an answer (the server's PlanMoveResult): counts, never a word. */
@@ -313,12 +303,12 @@ export function planDryWords(p: PlanMove | undefined): string[] {
   const out = ['Then the meal plan is kept on Kitchen’s weeks, not in a note a week.'];
   if (c.weeks || c.earlier) {
     out.push(
-      `${plural(c.weeks, 'week')} from this one on would move whole, ` +
+      `${plural(c.weeks, 'week')} from last week on would move whole, ` +
         `${plural(c.slots, 'meal')} planned; ` +
         `${plural(c.earlier, 'earlier week')} would keep what was made, ` +
         `${plural(c.made, 'dish', 'dishes')}, for Made lately.` +
         (c.words ? ` ${plural(c.words, 'link')} to no recipe would stay as words.` : '') +
-        (c.left ? ` ${plural(c.left, 'note')} too long would stay only in the old note.` : ''),
+        leftWords(c),
     );
     out.push('The plan notes stay as they are, to read; their text does not change.');
   }
@@ -341,9 +331,21 @@ export function planRunWords(p: PlanMove | undefined): string[] {
     'The meal plan is kept on Kitchen’s weeks from now on.' +
       (c.weeks || c.earlier
         ? ` Moved ${plural(c.weeks, 'week')} whole and what was made in ` +
-          `${plural(c.earlier, 'earlier week')}; the old notes are kept, read only.`
+          `${plural(c.earlier, 'earlier week')}; the old notes are kept, read only.` +
+          leftWords(c)
         : ''),
   ];
+}
+
+/**
+ * What the plan's move keeps only in the old notes, or in another form
+ * (review of #400, 2026-12-06), as a sentence; empty when nothing.
+ */
+function leftWords(c: PlanMoveCounts): string {
+  const said = planLeftWords(c);
+  if (!said.length) return '';
+  const all = said.length > 1 ? `${said.slice(0, -1).join('; ')}; and ${said.at(-1)}` : said[0];
+  return ` Not carried as written: ${all}.`;
 }
 
 /** Whether a dry run found anything to move. */

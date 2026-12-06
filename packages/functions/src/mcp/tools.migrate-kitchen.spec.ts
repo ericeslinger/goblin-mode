@@ -1040,8 +1040,12 @@ describe('the plan (#392 stage 4b)', () => {
         slots: 4,
         dishes: 3,
         words: 1,
+        ratios: 0,
         notes: 1,
-        left: 0,
+        wordsCut: 0,
+        notesLong: 0,
+        notesPast: 0,
+        lines: 0,
         earlier: 1,
         made: 1,
         madeDropped: 1,
@@ -1086,6 +1090,65 @@ describe('the plan (#392 stage 4b)', () => {
       "moved the plan to Kitchen's weeks: 1 week whole, 4 slots, made history of 1 earlier week",
     );
     expect(String(entry['summary'])).not.toMatch(PLAN_WORDS);
+  });
+
+  // Review of #400 (2026-12-06): nothing of a slot's line dropped uncounted.
+  it('carries the words after a dish, counts what it leaves, and never throws on a ratio', async () => {
+    await moved();
+    putPlan(
+      W,
+      [
+        '## Week of Nov 30',
+        'Busy week.',
+        '- [ ] Mon dinner: [[Pesto]] with extra chili',
+        '- [ ] Tue dinner: [[Soup]] (half recipe), served cold',
+        '- [ ] Wed dinner: [[Pesto]] x1000',
+        `- [ ] Thu dinner: ${'leftovers and '.repeat(30)}`,
+        '',
+      ].join('\n'),
+    );
+    const dry = await tools().migrateKitchen({});
+    expect(dry.plan.counts).toMatchObject({ slots: 4, ratios: 1, wordsCut: 1, lines: 1 });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.plan.state).toBe('now');
+    const slots = weekOf(W)!.slots!;
+    expect(slots['Mon-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r1' }],
+      words: 'with extra chili',
+    });
+    expect(slots['Tue-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r2', ratio: 0.5 }],
+      words: 'served cold',
+    });
+    expect(slots['Wed-dinner']).toMatchObject({ dishes: [], words: 'Pesto x1000' });
+    expect(String(slots['Thu-dinner']['words'])).toMatch(/^leftovers and .*…$/);
+    const entry = activity().find((a) => a['tool'] === 'migrate_kitchen')!;
+    expect(String(entry['summary'])).toContain('1 other line, neither a meal nor a note');
+    expect(String(entry['summary'])).not.toMatch(/Pesto|chili|cold|leftovers|Busy/);
+  });
+
+  it('carries last week whole too, a week of slack for the server’s day', async () => {
+    await moved();
+    putPlan('2026-11-23', '- [ ] Sun dinner: [[Pesto]]\n');
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.plan.counts).toMatchObject({ weeks: 2, earlier: 1 });
+    expect(weekOf('2026-11-23')!.slots).toEqual({
+      'Sun-dinner': { dishes: [{ recipe: 'r1' }], kind: 'recipe' },
+    });
+  });
+
+  it('moves past a sealed plan note that is archived or in Trash', async () => {
+    await moved();
+    const sealed = (id: string, more: Data) =>
+      store.set(notePath(id), {
+        ...store.get(notePath(`meals-${W}`))!,
+        body: sealText(newDataKey(), aadFor(UID, id, 'body'), THIS_WEEK),
+        ...more,
+      });
+    sealed('meals-old-a', { archived: true });
+    sealed('meals-old-b', { deletedAt: Timestamp.fromMillis(T) });
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result.plan.state).toBe('now');
   });
 
   it('changes nothing when run again', async () => {
@@ -1165,6 +1228,26 @@ describe('the plan (#392 stage 4b)', () => {
       .map((a) => String(a['summary']));
     expect(said.length).toBeGreaterThan(0);
     expect(said.join(' ')).not.toMatch(/Pesto|Soup|leftovers|great/);
+  });
+
+  it('keeps the words after a dish once moved, and refuses a ratio cleanly', async () => {
+    const t = await moved();
+    await t.migrateKitchen({ run: true });
+    const planned = await t.planMeal({ date: '2026-12-05', slot: '[[Pesto]] (no onions)' });
+    expect(planned).toMatchObject({ slot: '[[Pesto]] + (no onions)', changed: true });
+    expect(weekOf(W)!.slots!['Sat-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r1' }],
+      words: '(no onions)',
+    });
+    await expect(t.planMeal({ date: '2026-12-05', slot: '[[Pesto]] x1000' })).rejects.toThrow(
+      /at most 100/,
+    );
+    await expect(t.planMeal({ date: '2026-12-05', add: '[[Soup]] x200' })).rejects.toThrow(
+      /at most 100/,
+    );
+    await expect(t.planMeal({ date: '2026-12-05', add: '[[Soup]] on the side' })).rejects.toThrow(
+      /whole slot/,
+    );
   });
 
   it('refuses made before the move, and prep', async () => {

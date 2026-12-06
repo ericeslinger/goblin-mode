@@ -62,9 +62,12 @@ Follow them; they are not repeated here.
   slot). Once his plan has moved to Kitchen's weeks (#392 stage 4b,
   2026-12-06) the same tools work over each week's record (their id
   is null), `plan_meal` `made` ticks a slot made, and meal `prep` is
-  a made-ahead slot; the old plan notes are kept as they were and
-  every tool but `archive_note` refuses them, so never write a plan
-  as a note. And what Eric
+  a made-ahead slot; words after a recipe in `slot` are kept as the
+  slot's words, `add` takes one recipe and its ratio only, and a
+  ratio past x100 is refused (review of #400, 2026-12-06). The old
+  plan notes are kept as they were: they can be read and linked to,
+  but no tool except `archive_note` changes them, so never write a
+  plan as a note. And what Eric
   has on hand with `update_pantry`, not `capture` (once his pantry
   has moved to Kitchen's ingredients, #392 stage 3, 2026-12-06, it
   writes their stock; never make a note of kind pantry). For what to

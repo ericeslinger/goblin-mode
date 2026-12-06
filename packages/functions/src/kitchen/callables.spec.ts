@@ -1,4 +1,5 @@
 import { HttpsError } from 'firebase-functions/v2/https';
+import { noPlanCounts } from '@mossgoblin/schema';
 import { describe, expect, it, vi } from 'vitest';
 import { ToolError } from '../mcp/tools';
 import type { MigrateResult } from '../mcp/tools/migrate-kitchen';
@@ -37,17 +38,7 @@ const answer: MigrateResult = {
   },
   plan: {
     state: 'waiting',
-    counts: {
-      weeks: 0,
-      slots: 0,
-      dishes: 0,
-      words: 0,
-      notes: 0,
-      left: 0,
-      earlier: 0,
-      made: 0,
-      madeDropped: 0,
-    },
+    counts: noPlanCounts(),
   },
 };
 

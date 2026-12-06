@@ -20,6 +20,7 @@ import {
   WEEK_DISHES_MAX,
   WEEK_NOTES_MAX,
   WEEK_TEXT_MAX,
+  WEEK_WORDS_MAX,
   type ListRecipe,
   type WeekDish,
   dishKeyOf,
@@ -32,6 +33,7 @@ import {
   planSlots,
   ratioOf,
   shortDate,
+  type Slot,
   slotParts,
   weekdayOf,
 } from './mealplan';
@@ -55,6 +57,8 @@ export interface WeekSlotValue {
   kind?: SlotKind;
   made?: boolean;
   notes?: string[];
+  /** A meal added to a day, planning nothing yet (Add a meal). */
+  shown?: true;
 }
 
 /** A slot as the week draws it. */
@@ -113,6 +117,7 @@ function slotValue(raw: unknown): WeekSlotValue | undefined {
       ? { kind }
       : {}),
     ...(r['made'] === true ? { made: true } : {}),
+    ...(r['shown'] === true ? { shown: true as const } : {}),
     ...(Array.isArray(r['notes'])
       ? { notes: (r['notes'] as unknown[]).filter((n): n is string => typeof n === 'string') }
       : {}),
@@ -196,6 +201,33 @@ export function slotText(
 /** A link's name out of its brackets: `[[Dal|lentils]]` reads Dal. */
 const unlinked = (text: string) => text.replace(/\[\[([^\]|]*)(?:\|[^\]]*)?\]\]/g, '$1').trim();
 
+/** A `[[link]]` at the start of a part. */
+const LEADING = /^\[\[[^\]]*\]\]/;
+
+/**
+ * A ratio said right after a dish's link, as the plan grammar writes
+ * one: "(half recipe)", "(double)", "(x1.5)", "x2", "half recipe".
+ */
+const RATIO_LEAD =
+  /^\s*(?:\(\s*(?:(?:a\s+)?(?:quarter|half|double|triple)(?:\s+(?:recipe|batch))?|x\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*x|\d+\/\d+\s+recipe)\s*\)|(?:quarter|half|double|triple)(?:\s+recipe)?\b|x\s*\d+(?:\.\d+)?(?=$|[\s,;)])|\d+(?:\.\d+)?\s*x(?=$|[\s,;)])|\d+\/\d+\s+recipe\b)/i;
+
+/** A ratio a slot may hold: more than none, at most 100 (WeekDishSchema). */
+export const ratioOk = (ratio: number | undefined) =>
+  ratio === undefined || (Number.isFinite(ratio) && ratio > 0 && ratio <= 100);
+
+/**
+ * What follows a dish's link in its part, as written (review of #400,
+ * 2026-12-06): "with extra chili" of `[[Dal]] with extra chili`. A ratio
+ * said first, the one the dish holds, is the dish's and not said again;
+ * the comma or spaces after it go with it. Empty when nothing follows.
+ */
+function dishRest(text: string, ratio: number | undefined): string {
+  let rest = text.replace(LEADING, '');
+  const lead = RATIO_LEAD.exec(rest);
+  if (lead && ratio !== undefined && ratioOf(lead[0]) === ratio) rest = rest.slice(lead[0].length);
+  return rest.replace(/^[\s,;:]+/, '').trim();
+}
+
 /** How a slot's text begins, as the plan note read it. */
 function kindOf(text: string): SlotKind | undefined {
   if (!text.trim()) return undefined;
@@ -212,15 +244,24 @@ export interface ReadSlot {
   kind?: SlotKind;
   /** Links that name no recipe: kept as words, named for a refusal. */
   unresolved: string[];
+  /**
+   * Dishes whose ratio a slot cannot hold (more than 100, or the same
+   * recipe twice past it): kept as words, as written (review of #400).
+   */
+  ratios: number;
 }
 
 /**
  * A slot's text (the plan note's grammar, #389) as the record holds it:
  * each part starting with a link that `recipeIdOf` finds is a dish, by
  * id, with its own ratio (the same recipe twice is one dish at the
- * ratios added, as `slotDishes` reads it); a link that names no recipe,
- * and every other part, is words, as written but for the brackets, so
- * nothing is dropped. Past WEEK_DISHES_MAX dishes, the rest are words.
+ * ratios added, as `slotDishes` reads it), and the words after its link
+ * (review of #400, 2026-12-06: "[[Dal]] with extra chili") are the
+ * slot's words; a link that names no recipe, a ratio a slot cannot hold,
+ * and every other part, is words, as written but for the brackets. So
+ * nothing written is dropped: what is not a dish, by id and ratio, is
+ * in `words`, in order, joined by " + ". Past WEEK_DISHES_MAX dishes,
+ * the rest are words.
  */
 export function readSlotText(
   text: string,
@@ -229,21 +270,29 @@ export function readSlotText(
   const dishes: PlanDish[] = [];
   const words: string[] = [];
   const unresolved: string[] = [];
+  let ratios = 0;
   for (const part of slotParts(text.trim().replace(/\s*\n\s*/g, ' '))) {
     const id = part.recipe ? recipeIdOf(part.recipe) : undefined;
     if (part.recipe && id === undefined) unresolved.push(part.recipe);
-    const same = id === undefined ? undefined : dishes.find((d) => d.recipe === id);
-    if (id !== undefined && same) {
-      const ratio = (same.ratio ?? 1) + (part.ratio ?? 1);
+    if (id === undefined) {
+      words.push(unlinked(part.text));
+      continue;
+    }
+    const same = dishes.find((d) => d.recipe === id);
+    const ratio = same ? (same.ratio ?? 1) + (part.ratio ?? 1) : part.ratio;
+    if (!ratioOk(ratio) || (!same && dishes.length >= WEEK_DISHES_MAX)) {
+      if (!ratioOk(ratio)) ratios++;
+      words.push(unlinked(part.text));
+      continue;
+    }
+    if (same) {
       if (ratio === 1) delete same.ratio;
       else same.ratio = ratio;
-      continue;
+    } else {
+      dishes.push({ recipe: id, ...(ratio !== undefined ? { ratio } : {}) });
     }
-    if (id !== undefined && dishes.length < WEEK_DISHES_MAX) {
-      dishes.push({ recipe: id, ...(part.ratio !== undefined ? { ratio: part.ratio } : {}) });
-      continue;
-    }
-    words.push(unlinked(part.text));
+    const rest = dishRest(part.text, part.ratio);
+    if (rest) words.push(rest);
   }
   const said = words.filter(Boolean).join(' + ');
   const kind = kindOf(text);
@@ -252,6 +301,7 @@ export function readSlotText(
     ...(said ? { words: said } : {}),
     ...(kind ? { kind } : {}),
     unresolved,
+    ratios,
   };
 }
 
@@ -261,7 +311,7 @@ export function readSlotText(
  */
 export type SlotChange =
   | { set: Partial<WeekSlotValue>; remove: (keyof WeekSlotValue)[]; changed: boolean }
-  | { refused: 'already' | 'missing' | 'full' | 'too-long' | 'empty' };
+  | { refused: 'already' | 'missing' | 'full' | 'too-long' | 'empty' | 'ratio' };
 
 const sameDishes = (a: readonly PlanDish[], b: readonly PlanDish[]) =>
   a.length === b.length &&
@@ -272,19 +322,24 @@ const sameDishes = (a: readonly PlanDish[], b: readonly PlanDish[]) =>
  * its dishes, words and kind as given, what is not given taken off. A
  * change unticks it, as `setSlot` did (a new dinner is not made yet);
  * the same again changes nothing. Its notes stay, being someone's words.
+ * Dishes are written only when given or taken off what was read (review
+ * of #400, 2026-12-06): a slot read as empty never gets `dishes: []`,
+ * which would wipe another device's; an empty slot cleared changes
+ * nothing.
  */
 export function replaceSlot(
   prev: Pick<PlanSlot, 'dishes' | 'words' | 'kind' | 'made'> | undefined,
   next: { dishes: PlanDish[]; words?: string; kind?: SlotKind },
 ): SlotChange {
   const words = next.words?.replace(/\s+/g, ' ').trim() || undefined;
-  if (words && words.length > WEEK_TEXT_MAX) return { refused: 'too-long' };
+  if (words && words.length > WEEK_WORDS_MAX) return { refused: 'too-long' };
   if (next.dishes.length > WEEK_DISHES_MAX) return { refused: 'full' };
+  if (!next.dishes.every((d) => ratioOk(d.ratio))) return { refused: 'ratio' };
+  const had = prev?.dishes ?? [];
   const same =
-    !!prev &&
-    sameDishes(prev.dishes, next.dishes) &&
-    (prev.words ?? undefined) === words &&
-    (prev.kind ?? undefined) === (next.kind ?? undefined);
+    sameDishes(had, next.dishes) &&
+    (prev?.words ?? undefined) === words &&
+    (prev?.kind ?? undefined) === (next.kind ?? undefined);
   if (same) return { set: {}, remove: [], changed: false };
   const remove: (keyof WeekSlotValue)[] = [];
   if (!words && prev?.words !== undefined) remove.push('words');
@@ -292,7 +347,7 @@ export function replaceSlot(
   if (prev?.made) remove.push('made');
   return {
     set: {
-      dishes: next.dishes.map((d) => ({ ...d })),
+      ...(next.dishes.length || had.length ? { dishes: next.dishes.map((d) => ({ ...d })) } : {}),
       ...(words ? { words } : {}),
       ...(next.kind ? { kind: next.kind } : {}),
     },
@@ -314,6 +369,7 @@ export function addDishTo(
   const dishes = prev?.dishes ?? [];
   if (dishes.some((d) => d.recipe === dish.recipe)) return { refused: 'already' };
   if (dishes.length >= WEEK_DISHES_MAX) return { refused: 'full' };
+  if (!ratioOk(dish.ratio)) return { refused: 'ratio' };
   const kind = prev?.kind ?? 'recipe';
   return {
     set: {
@@ -362,10 +418,13 @@ export function addNoteTo(prev: Pick<PlanSlot, 'notes'> | undefined, text: strin
 
 /**
  * A slot change as a merge of the week's record: `slots.<key>` with the
- * fields set, and the dotted paths taken off. A slot the record does
- * not hold yet is made with no dishes, as a slot must have them; one it
- * holds merges only the fields changed, so another device's change to
- * another field of it stays. Undefined when nothing changes.
+ * fields set, and the dotted paths taken off. Only the fields changed
+ * are written, so another device's change to another field of the slot
+ * stays; a slot the record does not hold yet is made of them alone,
+ * never with `dishes: []` (review of #400, 2026-12-06). `dishes` and
+ * `notes` are whole arrays in it: within one of them the last write
+ * wins (DESIGN.md, The week as a record). Undefined when nothing
+ * changes.
  */
 export function slotMerge(
   key: string,
@@ -373,10 +432,9 @@ export function slotMerge(
   change: SlotChange,
 ): { slot: Record<string, unknown>; remove: string[] } | undefined {
   if ('refused' in change || !change.changed) return undefined;
-  return {
-    slot: { ...(prev?.stored ? {} : { dishes: [] }), ...change.set },
-    remove: prev?.stored ? change.remove.map((f) => `slots.${key}.${f}`) : [],
-  };
+  const remove = prev?.stored ? change.remove.map((f) => `slots.${key}.${f}`) : [];
+  if (!Object.keys(change.set).length && !remove.length) return undefined;
+  return { slot: { ...change.set }, remove };
 }
 
 /** When each recipe was made, by its note's id, from the weeks' made slots: dates oldest first. */
@@ -454,7 +512,7 @@ export function weekOutBody(
 
 /** What the plan's move found in the old plans: counts only, never a name. */
 export interface PlanMoveCounts {
-  /** Plan notes from this week on, carried whole. */
+  /** Plan notes from last week on, carried whole. */
   weeks: number;
   /** Their slots that plan something. */
   slots: number;
@@ -462,10 +520,28 @@ export interface PlanMoveCounts {
   dishes: number;
   /** Links that name no recipe, kept as the slot's words. */
   words: number;
+  /**
+   * Dishes whose ratio a slot cannot hold (more than 100), kept as the
+   * slot's words, as written (review of #400, 2026-12-06).
+   */
+  ratios: number;
   /** Notes under slots carried. */
   notes: number;
-  /** Notes, or words, too long or too many for a slot: left in the old note. */
-  left: number;
+  /**
+   * Slots whose words are longer than a slot holds (WEEK_WORDS_MAX):
+   * carried cut short, ending "…", whole only in the old note (review of
+   * #400).
+   */
+  wordsCut: number;
+  /** Notes under a slot longer than a note holds: only in the old note. */
+  notesLong: number;
+  /** Notes under a slot past the third: only in the old note. */
+  notesPast: number;
+  /**
+   * Lines of a carried plan note that are neither a slot nor a note
+   * under one (a heading of his, a remark): only in the old note.
+   */
+  lines: number;
   /** Plan notes of earlier weeks, carried as what was made. */
   earlier: number;
   /** Made dishes of earlier weeks carried, for made history. */
@@ -480,8 +556,12 @@ export const noPlanCounts = (): PlanMoveCounts => ({
   slots: 0,
   dishes: 0,
   words: 0,
+  ratios: 0,
   notes: 0,
-  left: 0,
+  wordsCut: 0,
+  notesLong: 0,
+  notesPast: 0,
+  lines: 0,
   earlier: 0,
   made: 0,
   madeDropped: 0,
@@ -493,14 +573,19 @@ export type MovedSlot = WeekSlotValue;
 /**
  * One old plan note as its week's slots (#392 stage 4b, 2026-12-06;
  * design 7.3): each line read by the plan note's grammar
- * (`planSlots`, `readSlotText`), dishes by recipe id, a link that names
- * no recipe and other words kept as `words`, so nothing is dropped; its
- * kind, made box and notes. Words or a note too long for a slot, and
- * notes past WEEK_NOTES_MAX, stay in the old note, counted as `left`.
- * `madeOnly` (an earlier week, decision 6): only made slots, only their
- * dishes found as recipes, so "Made 4 times", Made lately and
- * suggestions keep their history; nothing else of the week is carried.
- * The note itself is never changed.
+ * (`planSlots`, `readSlotText`), dishes by recipe id, and everything
+ * else of the slot's line (a link that names no recipe, the words after
+ * a dish, a ratio a slot cannot hold, other words) kept as its `words`;
+ * its kind, made box and notes. Nothing of a slot's line is dropped
+ * uncounted (review of #400, 2026-12-06): words longer than a slot
+ * holds are carried cut short, ending "…", so the slot never reads as
+ * nothing planned (`wordsCut`); a note too long (`notesLong`) or past
+ * the third (`notesPast`) stays only in the old note; and the note's
+ * other lines, neither a slot nor a note under one, its own heading and
+ * blank lines aside, are counted (`lines`). `madeOnly` (an earlier week,
+ * decision 6): only made slots, only their dishes found as recipes, so
+ * "Made 4 times", Made lately and suggestions keep their history;
+ * nothing else of the week is carried. The note itself is never changed.
  */
 export function planWeekMove(
   body: string,
@@ -510,43 +595,97 @@ export function planWeekMove(
 ): { slots: Record<string, MovedSlot>; counts: PlanMoveCounts } {
   const counts = noPlanCounts();
   const slots: Record<string, MovedSlot> = {};
-  for (const s of planSlots(body, start)) {
+  const read = planSlots(body, start);
+  if (!opts.madeOnly) counts.lines = otherLines(body, start, read);
+  for (const s of read) {
     const key = slotKeyOf(s.day, s.meal);
-    const read = readSlotText(s.text, recipeIdOf);
+    const said = readSlotText(s.text, recipeIdOf);
     if (opts.madeOnly) {
       if (!s.made) continue;
-      counts.madeDropped += read.unresolved.length;
-      if (!read.dishes.length) continue;
-      slots[key] = { dishes: read.dishes, made: true };
-      counts.made += read.dishes.length;
+      counts.madeDropped += said.unresolved.length;
+      if (!said.dishes.length) continue;
+      slots[key] = { dishes: said.dishes, made: true };
+      counts.made += said.dishes.length;
       continue;
     }
     if (!s.text.trim() && !s.made && !s.notes.length) continue;
-    let words = read.words;
-    if (words && words.length > WEEK_TEXT_MAX) {
-      words = undefined;
-      counts.left++;
+    let words = said.words;
+    if (words && words.length > WEEK_WORDS_MAX) {
+      words = `${words.slice(0, WEEK_WORDS_MAX - 1).trimEnd()}…`;
+      counts.wordsCut++;
     }
     const notes: string[] = [];
     for (const n of s.notes) {
       const line = n.replace(/\s+/g, ' ').trim();
       if (!line) continue;
-      if (line.length > WEEK_TEXT_MAX || notes.length >= WEEK_NOTES_MAX) counts.left++;
+      if (line.length > WEEK_TEXT_MAX) counts.notesLong++;
+      else if (notes.length >= WEEK_NOTES_MAX) counts.notesPast++;
       else notes.push(line);
     }
     slots[key] = {
-      dishes: read.dishes,
+      dishes: said.dishes,
       ...(words ? { words } : {}),
-      ...(read.kind ? { kind: read.kind } : {}),
+      ...(said.kind ? { kind: said.kind } : {}),
       ...(s.made ? { made: true } : {}),
       ...(notes.length ? { notes } : {}),
     };
     counts.slots++;
-    counts.dishes += read.dishes.length;
-    counts.words += read.unresolved.length;
+    counts.dishes += said.dishes.length;
+    counts.words += said.unresolved.length;
+    counts.ratios += said.ratios;
     counts.notes += notes.length;
   }
   return { slots, counts };
+}
+
+/**
+ * The lines of a plan note that are neither a slot nor a note under one
+ * (review of #400): not blank, and not the heading the plan wrote
+ * (`## Week of Oct 19`).
+ */
+function otherLines(body: string, start: string, slots: readonly Slot[]): number {
+  const taken = new Set<number>();
+  for (const s of slots) {
+    taken.add(s.line);
+    s.notes.forEach((_, i) => taken.add(s.line + 1 + i));
+  }
+  const heading = `## Week of ${shortDate(start)}`;
+  return body
+    .split('\n')
+    .filter((line, i) => !taken.has(i) && line.trim() && line.trim() !== heading).length;
+}
+
+/** "1 note", "2 notes". */
+const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * What the plan's move keeps only in the old notes, or keeps in another
+ * form, said plainly and never naming a recipe or his words (review of
+ * #400, 2026-12-06): for the dry run, the run's words and the activity's
+ * summary alike. Empty when it carries everything as it is.
+ */
+export function planLeftWords(c: PlanMoveCounts): string[] {
+  return [
+    ...(c.wordsCut
+      ? [
+          `the words of ${counted(c.wordsCut, 'meal')}, longer than a meal holds, ` +
+            'carried cut short, whole in the old note',
+        ]
+      : []),
+    ...(c.ratios ? [`${counted(c.ratios, 'recipe')} at more than x100, carried as words`] : []),
+    ...(c.notesLong
+      ? [`${counted(c.notesLong, 'note')} under a meal too long to carry, left in the old note`]
+      : []),
+    ...(c.notesPast
+      ? [`${counted(c.notesPast, 'note')} past a meal’s third, left in the old note`]
+      : []),
+    ...(c.lines
+      ? [
+          `${counted(c.lines, 'other line')}, neither a meal nor a note under one, ` +
+            'left in the old notes',
+        ]
+      : []),
+  ];
 }
 
 /** Counts added into `into`. */

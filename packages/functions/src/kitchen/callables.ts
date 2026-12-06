@@ -111,7 +111,11 @@ export async function migrateKitchenFor(
       plan: result.plan.state,
       planWeeks: result.plan.counts.weeks,
       planEarlier: result.plan.counts.earlier,
-      planLeft: result.plan.counts.left,
+      planWordsCut: result.plan.counts.wordsCut,
+      planRatios: result.plan.counts.ratios,
+      planNotesLong: result.plan.counts.notesLong,
+      planNotesPast: result.plan.counts.notesPast,
+      planLines: result.plan.counts.lines,
     });
     return result;
   } catch (err) {

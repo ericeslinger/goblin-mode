@@ -36,8 +36,12 @@ function memoryStorage(): Storage {
   };
 }
 
-function setup(mark: 'moved' | 'unknown' = 'moved') {
+function setup(
+  mark: 'moved' | 'unknown' = 'moved',
+  seed: Record<string, Record<string, unknown>> = {},
+) {
   const db = new FakeDb();
+  for (const [path, data] of Object.entries(seed)) db.server.set(path, data);
   const notes = new FakeNotes();
   const recipe = (id: string, title: string): NoteRecord => ({
     ...noteRecord(id, SHAKSHUKA),
@@ -179,12 +183,66 @@ describe('WeekService (#392 stage 4b)', () => {
   });
 
   it('adds a breakfast or a made-ahead slot to one day, shown once added', async () => {
-    const { weeks } = setup();
+    const { db, weeks } = setup();
     await settle();
     expect(weeks.addMeal(W, { day: 'Sun', meal: 'prep', date: '2026-10-25' })).toBeUndefined();
     await settle();
     expect(weeks.slotsOf(W).map((s) => s.key)).toContain('Sun-prep');
     expect(weeks.slotsOf(W).filter((s) => s.meal === 'prep')).toHaveLength(1);
+    // Shown, planning nothing: no dishes written over another device's.
+    expect(stored(db)!.slots!['Sun-prep']).toEqual({ shown: true });
+  });
+
+  // Review of #400 (2026-12-06): a slot read as empty never gets `dishes: []`.
+  it('writes no dishes for a slot read as empty: a note, made, or words alone', async () => {
+    const { db, weeks } = setup();
+    await settle();
+    weeks.note(W, slot(weeks, 'Thu-dinner'), 'quiet night');
+    weeks.set(W, slot(weeks, 'Fri-dinner'), { dishes: [], words: 'pizza', kind: 'other' });
+    weeks.set(W, slot(weeks, 'Sat-dinner'), { dishes: [] });
+    await settle();
+    const slots = stored(db)!.slots!;
+    expect(slots['Thu-dinner']).not.toHaveProperty('dishes');
+    expect(slots['Fri-dinner']).not.toHaveProperty('dishes');
+    expect(slots).not.toHaveProperty('Sat-dinner');
+    expect(weeks.note(W, slot(weeks, 'Thu-dinner'), 'x'.repeat(201))).toBe(
+      'That is too long for a note: 200 characters at most.',
+    );
+  });
+
+  it('reads from last week on live, an older week while open, and all once for history', async () => {
+    const OLD = '2026-09-28';
+    const old = {
+      v: 1,
+      start: OLD,
+      slots: { 'Tue-dinner': { dishes: [{ recipe: 'r2' }], made: true } },
+      updatedAt: { seconds: 1, nanoseconds: 0 },
+    };
+    const { db, weeks } = setup('moved', { [`users/u1/kitchenWeeks/${OLD}`]: old });
+    await settle();
+    expect(db.listenDocs).toHaveBeenCalledWith(
+      'users/u1/kitchenWeeks',
+      { where: [['start', '>=', '2026-10-12']] },
+      expect.anything(),
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(weeks.records().has(OLD)).toBe(false);
+    // Made history reads every week once, through the cache.
+    expect(weeks.made().size).toBe(0);
+    await settle();
+    expect(db.getDocs).toHaveBeenCalledTimes(1);
+    expect(weeks.made().get('cornbread')).toEqual(['2026-09-29']);
+    weeks.made();
+    expect(db.getDocs).toHaveBeenCalledTimes(1);
+    // Previous week, and the one before: live while shown.
+    const close = weeks.open(OLD);
+    await settle();
+    expect(slot(weeks, 'Mon-dinner')).toBeDefined();
+    expect(weeks.slotsOf(OLD).find((s) => s.key === 'Tue-dinner')!.made).toBe(true);
+    close();
+    TestBed.tick();
+    expect(weeks.records().has(OLD)).toBe(false);
   });
 
   it('feeds the computed list from the week’s record, by recipe id', async () => {

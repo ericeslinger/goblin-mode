@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { noPlanCounts } from '@mossgoblin/schema';
 import { NotesService } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
 import { FakeIngredients, FakeNotes, noteRecord } from '../testing/fakes';
@@ -345,23 +346,24 @@ describe('KitchenMigration, the list', () => {
 // recipe or a slot's words.
 describe('KitchenMigration, the plan', () => {
   const counts = {
+    ...noPlanCounts(),
     weeks: 1,
     slots: 4,
     dishes: 3,
     words: 1,
     notes: 1,
-    left: 1,
+    notesLong: 1,
     earlier: 2,
     made: 5,
-    madeDropped: 0,
   };
 
   it('says what the move would carry, and that the notes stay', () => {
     expect(planDryWords({ state: 'todo', counts })).toEqual([
       'Then the meal plan is kept on Kitchen’s weeks, not in a note a week.',
-      '1 week from this one on would move whole, 4 meals planned; 2 earlier weeks would ' +
+      '1 week from last week on would move whole, 4 meals planned; 2 earlier weeks would ' +
         'keep what was made, 5 dishes, for Made lately. 1 link to no recipe would stay as ' +
-        'words. 1 note too long would stay only in the old note.',
+        'words. Not carried as written: 1 note under a meal too long to carry, left in the ' +
+        'old note.',
       'The plan notes stay as they are, to read; their text does not change.',
     ]);
     expect(planDryWords({ state: 'waiting', counts })).toEqual([]);
@@ -370,10 +372,22 @@ describe('KitchenMigration, the plan', () => {
     ]);
   });
 
+  // Review of #400 (2026-12-06): each kind said apart, and lines not carried.
+  it('says each kind of thing left apart, naming nothing', () => {
+    const more = { ...counts, notesLong: 0, wordsCut: 1, ratios: 2, notesPast: 1, lines: 3 };
+    expect(planDryWords({ state: 'todo', counts: more })[1]).toContain(
+      'Not carried as written: the words of 1 meal, longer than a meal holds, carried cut ' +
+        'short, whole in the old note; 2 recipes at more than x100, carried as words; 1 note ' +
+        'past a meal’s third, left in the old note; and 3 other lines, neither a meal nor a ' +
+        'note under one, left in the old notes.',
+    );
+  });
+
   it('says what the run did, and a refusal plainly', () => {
     expect(planRunWords({ state: 'now', counts })).toEqual([
       'The meal plan is kept on Kitchen’s weeks from now on. Moved 1 week whole and what ' +
-        'was made in 2 earlier weeks; the old notes are kept, read only.',
+        'was made in 2 earlier weeks; the old notes are kept, read only. Not carried as ' +
+        'written: 1 note under a meal too long to carry, left in the old note.',
     ]);
     expect(planRunWords({ state: 'refused', counts, refused: 'meals-x will not open' })).toEqual([
       'A meal plan note could not be read here, so the plan was left as it was.',

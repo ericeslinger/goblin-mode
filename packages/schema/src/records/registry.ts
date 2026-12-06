@@ -54,6 +54,7 @@ import {
   WEEK_NOTES_MAX,
   WEEK_RECIPE_ID_MAX,
   WEEK_TEXT_STORED_MAX,
+  WEEK_WORDS_STORED_MAX,
 } from '../kitchen-week';
 import { PLAN_MOVED } from '../week-plan';
 import { type RecordDef, SEALED_STAND_IN, defineRecord, isCollectionHome } from './def';
@@ -393,9 +394,10 @@ const fullSlots = () =>
           recipe: 'r'.repeat(WEEK_RECIPE_ID_MAX),
           ratio: 0.5,
         })),
-        words: sealedAt(WEEK_TEXT_STORED_MAX),
+        words: sealedAt(WEEK_WORDS_STORED_MAX),
         kind: 'recipe',
         made: true,
+        shown: true,
         notes: Array.from({ length: WEEK_NOTES_MAX }, () => sealedAt(WEEK_TEXT_STORED_MAX)),
       },
     ]),

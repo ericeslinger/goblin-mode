@@ -4,9 +4,11 @@ import {
   Injector,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
@@ -397,6 +399,15 @@ export class WeekPlan {
   protected readonly written = signal<string | undefined>(undefined);
   /** Slots asked about later on this device, so the question waits. */
   private readonly deferred = signal<ReadonlySet<string>>(new Set());
+
+  constructor() {
+    // A week before the live ones is read live while it is shown.
+    effect((onCleanup) => {
+      const start = this.start();
+      this.weeks.moved();
+      onCleanup(untracked(() => this.weeks.open(start)));
+    });
+  }
 
   protected readonly slots = computed(() => this.weeks.slotsOf(this.start()));
   protected readonly week = computed(() => weekLabel(this.start()));

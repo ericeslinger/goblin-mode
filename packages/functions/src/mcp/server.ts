@@ -78,9 +78,12 @@ export const INSTRUCTIONS = [
     'the same three tools read and change it (their id is null), a slot names its recipes ' +
     'by id so a renamed recipe stays planned, meal may also be prep (made ahead), and ' +
     'plan_meal made ticks or unticks a slot made, using up what its recipes used; the old ' +
-    'plan notes are kept as they were and never read, and every tool but archive_note ' +
-    'refuses them. Words and notes on a slot are at most 200 characters, three notes a ' +
-    "slot; past that, add to the recipe's Notes. A new week then has no fish placeholder. " +
+    'plan notes are kept as they were and Kitchen no longer reads them: you may read and ' +
+    'link to them, but no tool but archive_note changes them. Words after a recipe in slot ("[[Dal]] ' +
+    'with extra chili") are kept as the slot\'s words; add takes one recipe and its ratio ' +
+    "only, and a ratio past x100 is refused. A slot's words are at most 300 characters, " +
+    "a note on it at most 200, three notes a slot; past that, add to the recipe's Notes. " +
+    'A new week then has no fish placeholder. ' +
     'A new week has a "Fish of the week" placeholder dinner; when Eric says what the fish ' +
     'is, plan its recipe ' +
     "there. plan_meal also feeds the grocery list, so do not add a planned recipe's " +

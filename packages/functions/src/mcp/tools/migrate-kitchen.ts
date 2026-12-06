@@ -45,10 +45,11 @@
 // The plan part (#392 stage 4b, 2026-12-06) follows the list, once its
 // mark is there, in one transaction of its own: every meal plan note
 // not archived and not in Trash read, never written, and planned
-// (`planWeekMove`): a week from this one on becomes its record's slots
-// whole, dishes by recipe id, a link that names no recipe and other
-// words kept as the slot's words; an earlier week becomes only its made
-// slots' recipes, for made history (decision 6). The weeks, the plan's
+// (`planWeekMove`): a week from the one before this on (a week of
+// slack for the server's UTC day, review of #400) becomes its record's
+// slots whole, dishes by recipe id, everything else of a slot's line
+// kept as its words; an earlier week becomes only its made slots'
+// recipes, for made history (decision 6). The weeks, the plan's
 // mark, Kitchen's section order (carried from the learned sections when
 // the settings record has none) and the deletes of the old
 // configuration's `wrote`, `sections` and `groceryList` go in the same
@@ -92,12 +93,14 @@ import {
   PLAN_MOVED,
   type PlanMoveCounts,
   type MovedSlot,
+  addDays,
   addPlanCounts,
   defaultSectionOrder,
   isIsoDate,
   localDate,
   noPlanCounts,
   planStartFor,
+  planLeftWords,
   planWeekMove,
   recipeIdOfNames,
 } from '@mossgoblin/schema';
@@ -722,7 +725,9 @@ async function runEntry(ctx: ToolsContext, runId: string, r: MigrateResult): Pro
         ? "kept the plan on Kitchen's weeks from now on"
         : `moved the plan to Kitchen's weeks: ${plural(c.weeks, 'week')} whole, ` +
           `${plural(c.slots, 'slot')}, made history of ${plural(c.earlier, 'earlier week')}` +
-          (c.left ? `, leaving ${plural(c.left, 'note')} too long in the old notes` : '');
+          planLeftWords(c)
+            .map((w) => `, ${w}`)
+            .join('');
   const parts = [recipes, pantry, list, plan].filter(Boolean).join('; ');
   const summary = `${parts[0]!.toUpperCase()}${parts.slice(1)}`;
   await ctx.db.runTransaction(async (tx) => {
@@ -821,27 +826,35 @@ async function migrateRecipe(
   return { counts: out.counts, created: out.created };
 }
 
+/**
+ * Whether the move reads a plan note: one not archived and not in Trash.
+ * Those are read off the note's plain fields first, which a sealed note
+ * has too (review of #400, 2026-12-06), so an archived or binned note
+ * that will not open never refuses the move; one that is neither and
+ * will not open is read, and refuses it.
+ */
+function movesPlanNote(d: { exists: boolean; locked: boolean; known(): Data | undefined }) {
+  const known = d.exists ? d.known() : undefined;
+  if (!known) return false;
+  if (inTrash(known) || known['archived'] === true || known['kind'] !== 'mealplan') return false;
+  return true;
+}
+
 /** The plan notes the move reads: every meal plan not archived and not in Trash, by id. */
 async function planNotes(ctx: ToolsContext) {
   const docs = await ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan'));
-  return docs
-    .filter((d) => {
-      const known = d.exists ? d.known() : undefined;
-      if (d.locked) return true;
-      return !!known && !inTrash(known) && known['archived'] !== true;
-    })
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return docs.filter(movesPlanNote).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 /**
- * The weeks the plan notes become (design 7.3): each week from this one
+ * The weeks the plan notes become (design 7.3): each week from `whole`
  * on whole, each earlier one its made slots only; a second note for a
  * week adds only the slots the first left empty. Undefined, and why,
  * when a note will not open.
  */
 function planWeeks(
   notes: readonly { id: string; locked: boolean; known(): Data | undefined }[],
-  thisWeek: string,
+  whole: string,
   recipeIdOf: (name: string) => string | undefined,
 ): { weeks: Map<string, Record<string, MovedSlot>>; counts: PlanMoveCounts } | { refused: string } {
   const weeks = new Map<string, Record<string, MovedSlot>>();
@@ -851,7 +864,7 @@ function planWeeks(
     const known = n.known()!;
     const start = known['periodStart'];
     if (typeof start !== 'string' || !isIsoDate(start)) continue;
-    const earlier = start < thisWeek;
+    const earlier = start < whole;
     const moved = planWeekMove(String(known['body'] ?? ''), start, recipeIdOf, {
       madeOnly: earlier,
     });
@@ -868,7 +881,15 @@ function planWeeks(
   return { weeks, counts };
 }
 
-/** The recipes' ids by name, and this week's first day, as the move reads them. */
+/**
+ * The recipes' ids by name, and the first week the move carries whole,
+ * as it reads them. That is the week before this one by the server's
+ * day (review of #400, 2026-12-06): the server's day is UTC, so from
+ * Sunday evening in a Western zone it reads Monday, and the week still
+ * running in Eric's would be an earlier one, carrying only its made
+ * slots. A week of slack carries it whole; last week whole too costs
+ * nothing, its slots being what they were.
+ */
 async function planReading(ctx: ToolsContext) {
   const settings = await ctx.db.doc(paths.modules(ctx.uid)).get();
   const config = kitchenConfig(settings.get('kitchen.config'));
@@ -878,14 +899,14 @@ async function planReading(ctx: ToolsContext) {
   );
   const recipeIdOf = recipeIdOfNames(await ctx.names(), (id) => ids.has(id));
   const thisWeek = planStartFor(localDate(ctx.now()), config.weekStart, []);
-  return { config, recipeIdOf, thisWeek };
+  return { config, recipeIdOf, whole: addDays(thisWeek, -7) };
 }
 
 /** The dry run's plan: what a move would carry, counted, writing nothing. */
 async function countPlan(ctx: ToolsContext): Promise<PlanMoveResult> {
   if (await planMoved(ctx)) return { state: 'moved', counts: noPlanCounts() };
-  const { recipeIdOf, thisWeek } = await planReading(ctx);
-  const planned = planWeeks(await planNotes(ctx), thisWeek, recipeIdOf);
+  const { recipeIdOf, whole } = await planReading(ctx);
+  const planned = planWeeks(await planNotes(ctx), whole, recipeIdOf);
   if ('refused' in planned) {
     return { state: 'refused', counts: noPlanCounts(), refused: planned.refused };
   }
@@ -904,7 +925,7 @@ async function countPlan(ctx: ToolsContext): Promise<PlanMoveResult> {
  * and the tools read the notes before it and the weeks after it.
  */
 async function movePlan(ctx: ToolsContext, runId: string): Promise<PlanMoveResult> {
-  const { config, recipeIdOf, thisWeek } = await planReading(ctx);
+  const { config, recipeIdOf, whole } = await planReading(ctx);
   const found = await planNotes(ctx);
   const ings = await ingredientsOf(ctx);
   return ctx.db.runTransaction(async (tx) => {
@@ -914,15 +935,8 @@ async function movePlan(ctx: ToolsContext, runId: string): Promise<PlanMoveResul
       found.map((d) => d.id),
       tx,
     );
-    const live = notes.filter((d) => {
-      if (!d.exists) return false;
-      if (d.locked) return true;
-      const known = d.known();
-      return (
-        !!known && !inTrash(known) && known['archived'] !== true && known['kind'] === 'mealplan'
-      );
-    });
-    const planned = planWeeks(live, thisWeek, recipeIdOf);
+    const live = notes.filter(movesPlanNote);
+    const planned = planWeeks(live, whole, recipeIdOf);
     if ('refused' in planned) {
       return { state: 'refused', counts: noPlanCounts(), refused: planned.refused };
     }

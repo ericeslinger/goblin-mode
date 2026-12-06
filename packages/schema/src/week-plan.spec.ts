@@ -71,6 +71,7 @@ describe('readSlotText: the plan grammar as input', () => {
       dishes: [{ recipe: 'r3' }, { recipe: 'r2', ratio: 0.5 }],
       kind: 'recipe',
       unresolved: [],
+      ratios: 0,
     });
     expect(readSlotText('leftovers + [[Cornbread]]', idOf)).toMatchObject({
       dishes: [{ recipe: 'r2' }],
@@ -82,6 +83,7 @@ describe('readSlotText: the plan grammar as input', () => {
       words: 'delivery, Thai',
       kind: 'delivery',
       unresolved: [],
+      ratios: 0,
     });
   });
 
@@ -91,7 +93,46 @@ describe('readSlotText: the plan grammar as input', () => {
       words: 'Mystery stew (x2)',
       kind: 'recipe',
       unresolved: ['Mystery stew'],
+      ratios: 0,
     });
+  });
+
+  // Review of #400 (2026-12-06): what follows a dish's link is his words.
+  it('keeps the words after a dish as the slot’s words, its ratio said once', () => {
+    expect(readSlotText('[[Shakshuka]] with extra chili', idOf)).toEqual({
+      dishes: [{ recipe: 'r1' }],
+      words: 'with extra chili',
+      kind: 'recipe',
+      unresolved: [],
+      ratios: 0,
+    });
+    expect(readSlotText('[[Shakshuka]] (half recipe), served cold', idOf)).toMatchObject({
+      dishes: [{ recipe: 'r1', ratio: 0.5 }],
+      words: 'served cold',
+    });
+    expect(readSlotText('[[Shakshuka]] x2 + [[Cornbread]] (no butter)', idOf)).toMatchObject({
+      dishes: [{ recipe: 'r1', ratio: 2 }, { recipe: 'r2' }],
+      words: '(no butter)',
+    });
+    // A ratio read from further in is the dish's, and its words stay whole.
+    expect(readSlotText('[[Shakshuka]] with double the garlic', idOf)).toMatchObject({
+      dishes: [{ recipe: 'r1', ratio: 2 }],
+      words: 'with double the garlic',
+    });
+    expect(readSlotText('[[Shakshuka]] (half recipe)', idOf)).not.toHaveProperty('words');
+  });
+
+  it('keeps a ratio a slot cannot hold as words, counted, never a dish', () => {
+    expect(readSlotText('[[Shakshuka]] x1000', idOf)).toEqual({
+      dishes: [],
+      words: 'Shakshuka x1000',
+      kind: 'recipe',
+      unresolved: [],
+      ratios: 1,
+    });
+    const twice = readSlotText('[[Shakshuka]] x60 + [[Shakshuka]] x60', idOf);
+    expect(twice.dishes).toEqual([{ recipe: 'r1', ratio: 60 }]);
+    expect(twice).toMatchObject({ words: 'Shakshuka x60', ratios: 1 });
   });
 
   it('reads one recipe twice as one dish at the ratios added', () => {
@@ -147,15 +188,46 @@ describe('slot edits as merges', () => {
       made: false,
     };
     expect(replaceSlot(prev, { dishes: [] })).toEqual({
-      set: { dishes: [] },
+      set: {},
       remove: ['words', 'kind'],
       changed: true,
     });
+    // A slot with dishes cleared: they are taken off, as read.
+    expect(replaceSlot(stored, { dishes: [] })).toMatchObject({ set: { dishes: [] } });
   });
 
-  it('refuses words too long for a slot', () => {
-    expect(replaceSlot(undefined, { dishes: [], words: 'x'.repeat(201) })).toEqual({
+  it('refuses words too long for a slot, and a ratio it cannot hold', () => {
+    expect(replaceSlot(undefined, { dishes: [], words: 'x'.repeat(300) })).toMatchObject({
+      changed: true,
+    });
+    expect(replaceSlot(undefined, { dishes: [], words: 'x'.repeat(301) })).toEqual({
       refused: 'too-long',
+    });
+    expect(replaceSlot(undefined, { dishes: [{ recipe: 'r1', ratio: 1000 }] })).toEqual({
+      refused: 'ratio',
+    });
+    expect(addDishTo(undefined, { recipe: 'r1', ratio: 101 })).toEqual({ refused: 'ratio' });
+  });
+
+  // Review of #400: a slot merely read as empty never gets `dishes: []`.
+  it('never writes no dishes over a slot read as empty', () => {
+    expect(slotMerge('Mon-dinner', undefined, replaceSlot(undefined, { dishes: [] }))).toBe(
+      undefined,
+    );
+    expect(
+      slotMerge(
+        'Mon-dinner',
+        undefined,
+        replaceSlot(undefined, { dishes: [], words: 'leftovers', kind: 'other' }),
+      ),
+    ).toEqual({ slot: { words: 'leftovers', kind: 'other' }, remove: [] });
+    expect(slotMerge('Mon-dinner', undefined, markMade(undefined, true))).toEqual({
+      slot: { made: true },
+      remove: [],
+    });
+    expect(slotMerge('Mon-dinner', undefined, addNoteTo(undefined, 'good'))).toEqual({
+      slot: { notes: ['good'] },
+      remove: [],
     });
   });
 
@@ -252,7 +324,17 @@ describe('planWeekMove: an old plan note as its week’s slots', () => {
       'Thu-dinner': { dishes: [], words: 'Fish nobody wrote', kind: 'recipe' },
       'Sat-lunch': { dishes: [], words: 'leftovers', kind: 'other' },
     });
-    expect(counts).toMatchObject({ slots: 5, dishes: 3, words: 1, notes: 1, left: 0 });
+    expect(counts).toMatchObject({
+      slots: 5,
+      dishes: 3,
+      words: 1,
+      notes: 1,
+      wordsCut: 0,
+      notesLong: 0,
+      notesPast: 0,
+      lines: 0,
+      ratios: 0,
+    });
   });
 
   it('carries an earlier week as what was made, dates only (decision 6)', () => {
@@ -263,7 +345,7 @@ describe('planWeekMove: an old plan note as its week’s slots', () => {
     expect(counts).toMatchObject({ made: 1, madeDropped: 1, slots: 0 });
   });
 
-  it('leaves in the old note what a slot cannot hold, counted', () => {
+  it('leaves in the old note what a slot cannot hold, each kind counted apart', () => {
     const many = [
       '- [ ] Mon dinner: [[Shakshuka]]',
       '  - one',
@@ -274,7 +356,79 @@ describe('planWeekMove: an old plan note as its week’s slots', () => {
     ].join('\n');
     const { slots, counts } = planWeekMove(many, W, idOf);
     expect(slots['Mon-dinner'].notes).toEqual(['one', 'two', 'three']);
-    expect(counts.left).toBe(2);
+    expect(counts).toMatchObject({ notesPast: 1, notesLong: 1, wordsCut: 0 });
+  });
+
+  // Review of #400 (2026-12-06): nothing of a slot's line is dropped uncounted.
+  it('cuts words too long for a slot short, never an empty slot, counted', () => {
+    const long = 'leftovers and '.repeat(40).trim();
+    const { slots, counts } = planWeekMove(`- [ ] Tue dinner: ${long}`, W, idOf);
+    const words = slots['Tue-dinner'].words!;
+    expect(words.length).toBeLessThanOrEqual(300);
+    expect(words.endsWith('…')).toBe(true);
+    expect(long.startsWith(words.slice(0, -1))).toBe(true);
+    expect(counts).toMatchObject({ slots: 1, wordsCut: 1 });
+  });
+
+  it('keeps the words after a dish, and a ratio too big as words, counted', () => {
+    const note = [
+      '- [ ] Mon dinner: [[Shakshuka]] with extra chili',
+      '- [ ] Tue dinner: [[Cornbread]] (half recipe), served cold',
+      '- [ ] Wed dinner: [[Shakshuka]] x1000',
+    ].join('\n');
+    const { slots, counts } = planWeekMove(note, W, idOf);
+    expect(slots['Mon-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r1' }],
+      words: 'with extra chili',
+    });
+    expect(slots['Tue-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r2', ratio: 0.5 }],
+      words: 'served cold',
+    });
+    expect(slots['Wed-dinner']).toMatchObject({ dishes: [], words: 'Shakshuka x1000' });
+    expect(counts).toMatchObject({ slots: 3, dishes: 2, ratios: 1 });
+  });
+
+  it('counts the lines that are neither a slot nor a note under one', () => {
+    const note = [
+      '## Week of Oct 19',
+      '',
+      'Busy week, keep it simple.',
+      '- [ ] Mon dinner: [[Shakshuka]]',
+      '  - good',
+      '',
+      '### Ideas',
+      '- try the new dal',
+    ].join('\n');
+    expect(planWeekMove(note, W, idOf).counts.lines).toBe(3);
+    // An earlier week carries only what was made: its lines are not counted.
+    expect(planWeekMove(note, W, idOf, { madeOnly: true }).counts.lines).toBe(0);
+  });
+
+  it('carries every word of every slot line, but what it counts', () => {
+    // Every character of each slot line's text, brackets and joiners
+    // aside, is in the record: a dish's name by its id, its ratio, or
+    // the slot's words.
+    const lines = [
+      '[[Shakshuka]] with extra chili + [[Mystery stew]] (x2) + leftovers',
+      '[[Cornbread]] (half recipe), served cold + [[Shakshuka]]',
+      'delivery, Thai + [[Chili, Texan-ish]] double, no beans',
+    ];
+    const strip = (t: string) =>
+      t
+        .replace(/\[\[|\]\]/g, '')
+        .replace(/\((?:half recipe|double|x\d+)\)|\bx\d+\b|\bdouble\b/gi, '')
+        .replace(/[\s,+()]+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .split(' ')
+        .filter(Boolean);
+    for (const line of lines) {
+      const read = readSlotText(line, idOf);
+      const kept = [...read.dishes.map((d) => titles[d.recipe]), read.words ?? ''].join(' ');
+      const have = new Set(strip(kept));
+      for (const word of strip(line)) expect(have, `${word} of ${line}`).toContain(word);
+    }
   });
 
   it('writes a week back out as text the plan grammar reads the same', () => {

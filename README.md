@@ -474,8 +474,10 @@ The steps:
    that carry over, staples made every week and those it cannot tell
    for sure, and lines left in the note; and for the meal plan, weeks
    moved whole, earlier weeks kept as what was made, links to no
-   recipe kept as words, and notes too long left in the old notes)
-   and writes nothing.
+   recipe kept as words, and what stays only in the old notes or is
+   carried in another form: words cut short, ratios past x100 kept as
+   words, notes too long or past the third, and other lines) and
+   writes nothing.
 3. Run: press Move it. Each recipe is moved in a write of its own, so
    a move cut short loses nothing; if it says it stopped for time,
    press again and it goes on from the recipes not done. It names, by
@@ -491,7 +493,7 @@ The steps:
    week's list; a staple Kitchen cannot tell for sure stays as your
    own item this week, said not to be every week yet. The list note
    is left as it is, read only, and points to Shopping. Then the meal
-   plan moves onto Kitchen's weeks, in one write: this week and later
+   plan moves onto Kitchen's weeks, in one write: last week and later
    whole, earlier weeks as what was made, and the old plan notes are
    left as they are, read only, each pointing to its week. Kitchen's
    section order is kept, and the settings it no longer needs
