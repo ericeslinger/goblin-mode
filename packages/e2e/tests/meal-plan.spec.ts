@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { DEV_NOTE_KEYS_MASTER } from '../../functions/src/note-keys/dev-master.emulator';
 import { deriveNoteKey, masterFromBase64 } from '../../schema/src/note-key';
 import { aadFor, importDataKey, openText } from '../../schema/src/sealed';
@@ -197,7 +197,7 @@ test('a planned week fills the grocery list, and shopping it clears it', async (
   await plan.getByRole('button', { name: 'Change Mon dinner, Oct 19: nothing planned' }).click();
   await plan.getByRole('combobox', { name: 'Recipe for Mon dinner, Oct 19' }).fill('Shakshuka');
   await plan.getByRole('button', { name: 'Plan it' }).click();
-  await expect(plan.getByRole('status')).toHaveText('Added 2 lines to the grocery list.');
+  await expect(said(plan)).toHaveText('Added 2 lines to the grocery list.');
   // Saved before Claude plans: an edit on each side within the same
   // moment is the sync merge's case (#37), not this journey's.
   await letItSave(page);
@@ -229,7 +229,7 @@ test('a planned week fills the grocery list, and shopping it clears it', async (
   await page.goto('/kitchen/2026-10-19');
   await plan.getByRole('button', { name: /^Change Mon dinner, Oct 19/ }).click();
   await plan.getByRole('button', { name: 'Delivery' }).click();
-  await expect(plan.getByRole('status')).toHaveText('Took 2 lines off the grocery list.');
+  await expect(said(plan)).toHaveText('Took 2 lines off the grocery list.');
   await expect.poll(() => listBody(), { timeout: 15_000 }).not.toContain('2 onions, sliced');
   expect(await listBody()).toContain('- [ ] limes');
 
@@ -253,7 +253,7 @@ test('a planned week fills the grocery list, and shopping it clears it', async (
   await expect.poll(pantry, { timeout: 15_000 }).toEqual(['limes', 'lentils']);
   await page.goto('/kitchen/2026-10-19');
   await plan.getByRole('checkbox', { name: 'Made Tue dinner, Oct 20' }).check();
-  await expect(plan.getByRole('status')).toHaveText('Used up: limes, lentils.');
+  await expect(said(plan)).toHaveText('Used up: limes, lentils.');
   await letItSave(page);
   await expect.poll(pantry, { timeout: 15_000 }).toEqual([]);
 
@@ -497,7 +497,7 @@ test('a side is added to a planned dinner and taken out, in the week and by an a
     .getByRole('combobox', { name: 'Recipe for Sun dinner, Oct 25' })
     .fill('Chili, Texan-ish');
   await plan.getByRole('button', { name: 'Plan it' }).click();
-  await expect(plan.getByRole('status')).toHaveText('Added 2 lines to the grocery list.');
+  await expect(said(plan)).toHaveText('Added 2 lines to the grocery list.');
   await letItSave(page);
 
   // Eric ticks the beef on the list.
@@ -521,7 +521,7 @@ test('a side is added to a planned dinner and taken out, in the week and by an a
   await pick.fill('Golden Northern Cornbread');
   await plan.getByRole('combobox', { name: 'How much' }).selectOption('Half recipe');
   await plan.getByRole('button', { name: 'Add to Sun dinner' }).click();
-  await expect(plan.getByRole('status')).toHaveText(
+  await expect(said(plan)).toHaveText(
     'Added Golden Northern Cornbread to Sun dinner. Added 1 line to the grocery list.',
   );
   const both = plan.getByRole('button', {
@@ -558,7 +558,7 @@ test('a side is added to a planned dinner and taken out, in the week and by an a
   ).toEqual([]);
   await removeCornbread.focus();
   await page.keyboard.press('Enter');
-  await expect(plan.getByRole('status')).toHaveText(
+  await expect(said(plan)).toHaveText(
     'Took Golden Northern Cornbread out of Sun dinner. Took 1 line off the grocery list.',
   );
   await expect(
@@ -676,6 +676,15 @@ test('a note is archived from its back, and restored', async ({ page }) => {
 // deleted in the app, from its back.
 
 /** Puts note `id` in Trash from outside the app, as the server sees any writer. */
+/**
+ * The plan's own status line. The plan also holds the line that says
+ * what became of a held Done shopping or made dinner (2026-12-06,
+ * #398), empty unless something was held.
+ */
+function said(plan: Locator): Locator {
+  return plan.locator('[role="status"]:not(app-on-hand-held [role="status"])');
+}
+
 async function trashFromOutside(id: string): Promise<void> {
   const base = `http://${FIRESTORE_EMULATOR}/v1/projects/demo-mossgoblin/databases/(default)/documents`;
   const res = await fetch(
