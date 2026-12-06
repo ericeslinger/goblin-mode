@@ -126,6 +126,10 @@ export class FakeNotes {
   addRecipeNote = vi.fn((_id: string, _line: string) => undefined);
   /** A recipe item pinned to an ingredient (#392 stage 2b), as NotesService. */
   pinRecipeItem = vi.fn((id: string, _item: string, _ingredient: string) => !this.locked(id));
+  /** The pantry note's edit times on this device (review of #398). */
+  readonly pantryEditTimes = signal<number[]>([]);
+  pantryEdits = vi.fn(() => this.pantryEditTimes());
+  forgetPantryEdits = vi.fn(() => this.pantryEditTimes.set([]));
   ensurePantry = vi.fn(() => {
     if (this.trashed('pantry')) return undefined;
     this.written.add('pantry');
@@ -410,6 +414,8 @@ export class FakeIngredients {
   });
   retry = vi.fn((_key: string) => undefined);
   discard = vi.fn((_key: string) => undefined);
+  readonly uid = signal<string | undefined>('u1');
+  readonly movedAt = signal<number | undefined>(undefined);
   /** Whether the pantry has moved to stock (#392 stage 3): not, unless a spec says so. */
   readonly pantryMoved = signal<boolean | undefined>(false);
   readonly onHand = computed(() => stockOnHand(this.all(), this.index()));

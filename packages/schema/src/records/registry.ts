@@ -304,6 +304,9 @@ export const KitchenMoveDef = defineRecord({
   module: 'kitchen',
   home: { collection: 'kitchenMoves', id: { pattern: PANTRY_MOVED } },
   schema: KitchenMove,
+  // No client makes, changes or deletes it (2026-12-06, review of #398):
+  // deleting it would reopen the pantry note the move closed.
+  serverOnly: true,
   version: 1,
   upgrade: { 0: (old) => old },
   bounds: { run: { min: 1, max: RECIPE_RUN_MAX } },
@@ -327,6 +330,22 @@ export const PantryMetaDef = defineRecord({
   module: 'kitchen',
   home: { metaOf: 'pantry' },
   schema: PantryMeta,
+  // Once moved, the archived note takes no edit but archiving, Trash,
+  // restore and unsharing (2026-12-06, review of #398): a stale device's
+  // edit is refused and set aside, never landing where nothing reads it.
+  shut: {
+    once: `kitchenMoves/${PANTRY_MOVED}`,
+    open: [
+      'archived',
+      'deletedAt',
+      'gardenHold',
+      'shareId',
+      'updatedAt',
+      'updatedBy',
+      'agent',
+      'deviceId',
+    ],
+  },
   version: 1,
   upgrade: { 0: (old) => old },
   bounds: { migrated: { min: 1, max: RECIPE_RUN_MAX } },

@@ -194,6 +194,23 @@ export interface RecordDef<S extends z.ZodObject = z.ZodObject> {
    */
   readonly fences: readonly NoteFence[];
   /**
+   * Written only by the server (2026-12-06, review of #398): the owner
+   * reads it, and no client creates, changes or deletes it; the Admin
+   * SDK passes the rules. For a mark a move writes, so deleting it
+   * cannot reopen what the move closed. A collection record only.
+   */
+  readonly serverOnly?: true;
+  /**
+   * For note meta (2026-12-06, review of #398): a note carrying this
+   * meta takes no client update once the gardener's document `once`
+   * (`<collection>/<id>`, a registered record) exists, except one that
+   * changes only the note fields in `open` (archiving, Trash, restore:
+   * what the app does to an archived note). So a stale or offline
+   * device's edit of a moved note is refused, set aside and named,
+   * rather than landing where nothing reads it.
+   */
+  readonly shut?: { readonly once: string; readonly open: readonly string[] };
+  /**
    * A valid document, for the rules tests and the specs; `now` gives a
    * stored time in whatever SDK the test runs.
    */
@@ -418,6 +435,14 @@ export function recordDefProblems(def: RecordDef): string[] {
     // own aad (sealed-note.ts); not built until a meta kind needs one.
     if (def.sealed.length) say('note meta holds no sealed text yet');
     if (def.fences.length) say('a fence belongs to a collection record');
+    if (def.serverOnly) say('only a collection record is server only');
+  }
+  if (def.shut && isCollectionHome(def.home)) say('only note meta shuts a note');
+  if (def.shut && !/^[a-z][A-Za-z0-9]*\/[A-Za-z0-9_-]+$/.test(def.shut.once)) {
+    say(`shut waits for ${def.shut.once}, which is not <collection>/<id>`);
+  }
+  if (def.shut && def.shut.open.some((f) => !/^[A-Za-z]+$/.test(f))) {
+    say('shut opens note fields by name only');
   }
   for (const f of def.fences) {
     const once = fenceOnce(f);

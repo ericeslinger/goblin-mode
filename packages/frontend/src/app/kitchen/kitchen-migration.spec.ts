@@ -245,4 +245,42 @@ describe('KitchenMigration, the pantry', () => {
       'There is no On hand note: moving would keep On hand on Kitchen’s ingredients.',
     );
   });
+
+  // Review of #398 (2026-12-06): the dry run says what the run would.
+  it('names an unreadable ingredient, lines too long, and other pantry notes', () => {
+    const none = { ...counts, items: 0 };
+    const unread = 'ingredient i-0000000000000000000001 does not read here';
+    expect(
+      dryRunWords(
+        result({ pantry: { state: 'refused', note: true, counts: none, refused: unread } }),
+      ),
+    ).toContain(
+      'An ingredient (i-0000000000000000000001) does not read here, so On hand would be left as it is.',
+    );
+    expect(
+      dryRunWords(
+        result({
+          pantry: { state: 'refused', note: true, counts: none, refused: 'pantry will not open' },
+        }),
+      ),
+    ).toContain('Your On hand note could not be read here and would be left as it is.');
+    const words = dryRunWords(
+      result({
+        pantry: { state: 'todo', note: true, counts: { ...counts, long: 1, otherNotes: 2 } },
+      }),
+    );
+    expect(words).toContain(
+      '1 item would stay in the note: a name two ingredients share, one Kitchen cannot tell ' +
+        'apart, or a line too long for an ingredient (1).',
+    );
+    expect(words).toContain('2 other pantry notes are not On hand and stay as they are.');
+  });
+
+  it('says Write On hand out makes a note to keep, not a way back', async () => {
+    const r = await render({ moved: true });
+    expect(r.el.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Writes what is on hand now, by section, into a new note to keep. It does not move On ' +
+        'hand back: Kitchen keeps it on the ingredients.',
+    );
+  });
 });

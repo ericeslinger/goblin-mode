@@ -243,8 +243,9 @@ From each entry, with no hand work per record:
   refused; the worst-case writes pass; the fence holds. No registered
   record fences a kind always (Ingredient's fence waits for a mark,
   with cases of its own since 2026-12-06), and none is past version
-  1, so (review of #395) the same table also runs in a second environment whose rules
-  are firestore.rules with both regions made again from the registry
+  1, so (review of #395) the same table also runs in a second
+  environment whose rules are firestore.rules with both regions made
+  again from the registry
   plus a test-only record at version 2 that fences a kind and, since
   #392 stage 2b (2026-12-05), a test-only note meta at version 2
   (`rulesFor`). Every registered meta kind, there and in the deployed
@@ -3602,11 +3603,44 @@ record, the computed list and deleting any note are later stages.
   the tools read it per call (`pantryMoved`); the app listens to it
   (`IngredientsService.pantryMoved`), which is undefined until the
   cache or the server answers, and while it is undefined nothing reads
-  or writes on hand at all (Done shopping and a made dinner put
-  nothing on hand or out; the On hand tab stays on its opening line),
-  rather than touch the wrong truth. A mark on the note was rejected,
+  or writes on hand at all (the On hand tab stays on its opening
+  line), rather than touch the wrong truth. A mark on the note was
+  rejected,
   as the Trash sweep can delete the note; one in `settings/modules`,
-  as older builds write that document whole.
+  as older builds write that document whole. Since 2026-12-06 (review
+  of #398) the mark is server only (`serverOnly` in the registry): the
+  owner reads it, and the rules refuse every client create, change and
+  delete, so deleting it cannot reopen the note the move closed.
+- *Held, never dropped (2026-12-06, review of #398).* Done shopping
+  and a made dinner are Eric's acts, and the list is cleared or the
+  dinner ticked at once, so their on-hand part is never dropped while
+  this device cannot yet tell where on hand is: the mark unheard, or,
+  moved, the ingredients unheard or the key not here (an ingredient's
+  name and a new one's id need it), or, not moved, the notes not
+  loaded. The act (the ticked items with their sections, or the made
+  slot) is held in `GroceryService`, kept on the device under
+  `goblin.onHandHeld` by uid so it outlives a reload, and applied
+  whole, in order, as soon as all of those have answered (each from
+  the persistent cache, so this waits on no network); a later act
+  waits behind it. A held line says so where the act happened (Shopping,
+  the list's page, the meal plan) and on On hand, then what the held
+  acts did. A refusal from the records store is said in that line and
+  keeps the act, and the ones after it, for Try again. With Kitchen
+  off there is no On hand, and Done shopping touches none.
+- *The old note, once moved (2026-12-06, review of #398).* The
+  archived pantry note opens, by search, a link, history or `/n/pantry`
+  itself, as its text read only with a line pointing to On hand, never
+  the old On hand view, whose Add would write to a note nothing reads;
+  while the mark is unknown it is read only too, saying it is opening.
+  Its own `meta.pantry` shuts it whatever the mark has said on this
+  device. The rules shut it as well: once the mark exists, a note whose
+  stored meta holds `pantry` takes only archiving, Trash, restore,
+  unsharing and a garden hold (`shut` on `PantryMetaDef`, generated as
+  `isNoteChangeOpen`, one `exists()` read only for such a note), so an
+  old build's or an offline device's edit is refused and set aside,
+  never landing where nothing reads it. On hand says, by count only,
+  how many times this device saved the old note after the move
+  (`goblin.pantryEdits`, times by uid, never text), with Got it.
 - *The fence.* Once moved, a note of kind `pantry` cannot be made, nor
   a note turned into one (Ingredient's `fences`, generated, with rules
   tests in `records.rules.spec.ts`); the old note reads, changes,
@@ -3646,12 +3680,22 @@ record, the computed list and deleting any note are later stages.
   nothing stored (Eric, after shopping on 2026-12-05, when the
   waffles' buttermilk vanished from the list because the pantry named
   it). It needs no stage 4: the list still leaves those lines off, and
-  this group says so.
+  this group says so. The grocery list's own page, where Make the
+  grocery list lands, says how many items the group holds and links
+  to it (2026-12-06, review of #398).
 - *The tools.* `get_pantry` and `update_pantry` keep their names and
   shapes. Moved, `get_pantry` adds `moved: true`, each item's `stock`
-  and `out` (the names out), and `update_pantry`'s add, remove and
+  and `out` (the names out), never an ingredient never bought, as On
+  hand shows none (review of #398), and `update_pantry`'s add, remove
+  and
   always write stock, `also` as before; its activity entry gives
-  counts, never names. Not moved, both are as before.
+  counts, never names; a name, amount or section longer than an
+  ingredient holds is refused in words. Not moved, both are as
+  before. `update_pantry` reads the mark again inside the transaction
+  that would make a missing pantry note (review of #398): the Admin
+  SDK passes the fence, so a move committed between its first read and
+  that one would otherwise leave a fresh pantry note; it then writes
+  stock.
 - *The move* is the pantry part of Moving Kitchen, run by the same
   press after every recipe is done (a run stopped for time, or with
   recipes left, answers `waiting`): one transaction reads the mark,
@@ -3662,25 +3706,43 @@ record, the computed list and deleting any note are later stages.
   exact names-index match (its first name or another); a name two
   claim is left in the note and counted; a near match ("onions" by
   "onion") makes a new ingredient and is counted as near; an item
-  whose derived id another ingredient holds is left. Lines that are
-  not items stay and are counted by kind (empty headings, checkboxes,
-  other). The note is archived with `meta.pantry` (`PantryMetaDef`:
-  `v`, `migrated` the run id), its body, title and section text never
-  in the write; with no pantry note, the mark alone is written. A note
-  that will not open or does not read, or an ingredient that will not
-  open, refuses the pantry part by id, writing nothing of it; more
-  than 450 writes refuses it too. A second run finds the mark and does
-  nothing. The dry run counts items to move, matched, new, near, left
-  and not items, writing nothing; Settings says them beside the
+  whose derived id another ingredient holds is left, as is one whose
+  name, amount or section is longer than an ingredient holds (counted
+  as `long` too, 2026-12-06, review of #398). Lines that are not items
+  stay and are counted by kind (empty headings, checkboxes, other).
+  Only the note at id `pantry` moves: it is the only one any reader
+  ever read. Another note of kind `pantry` is left as it is and
+  counted (`otherNotes`), in the dry run and the run. The note is
+  archived with `meta.pantry` (`PantryMetaDef`: `v`, `migrated` the run
+  id), its body, title and section text never in the write; with no
+  pantry note, the mark alone is written. A note that will not open or
+  does not read, or an ingredient that will not open, refuses the pantry
+  part by id, writing nothing of it; more than 450 writes refuses it
+  too. A second run finds the mark and does nothing. The dry run counts
+  items to move, matched, new, near, left and not items, writing
+  nothing, and refuses as the run would, an ingredient that will not
+  open included (2026-12-06, review of #398: before, it left that one
+  out and counted a move the run refused); Settings says them beside the
   recipes' counts.
-- *The way back.* Settings, Modules, Kitchen, Write On hand out as a
-  note makes a new plain note "On hand" of what is on hand, by
-  section, as the pantry wrote its lines; it moves nothing back.
+- *Write On hand out as a note, not a way back (2026-12-06, review of
+  #398).* Settings, Modules, Kitchen, Write On hand out as a note makes
+  a new plain note "On hand" of what is on hand, by section, as the
+  pantry wrote its lines, to keep. It moves nothing back: the mark,
+  the fence, the stock and the archived note stay. This departs from
+  design 7.3, which promised an undo that restores the note. For one
+  owner a copy is enough, and nothing has asked for more. A real way
+  back would need a server step, as only the server writes the mark:
+  in one transaction, write each `have` and `always` ingredient back
+  into the pantry note's lines (or unarchive the note with its text as
+  it was and the stock written since merged in), drop `meta.pantry`,
+  delete the mark, and leave the stock as it is for a later move; the
+  app and the tools would then read the note again at once, as they
+  do for a gardener never moved.
 - *Known limits.* A device offline since before the move reads the
-  note until it hears the mark, and an edit it made meanwhile lands on
-  the archived note. The mark is an owner record like any, so a client
-  could delete it; nothing in the app does. The rail still marks
-  Kitchen current on the archived note (it does not read the mark).
+  note until it hears the mark; an edit it made meanwhile is refused
+  by the rules once synced (above) and set aside, and On hand counts
+  it. The rail still marks Kitchen current on the archived note (it
+  does not read the mark).
 
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat

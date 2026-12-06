@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ingredientKeys, itemKeyer, namesIndex } from './ingredients';
 import { matchKey } from './match';
 import { planPantryMove } from './kitchen-migration';
+import { INGREDIENT_AMOUNT_MAX, INGREDIENT_NAME_MAX, INGREDIENT_SECTION_MAX } from './ingredients';
 import {
   type StockIngredient,
   boughtStock,
@@ -194,6 +195,33 @@ describe('update_pantry and On hand on stock', () => {
     expect(editStock({ add: [{ item: 'stock' }] }, list, idOf)).toHaveProperty('refused');
     expect(editStock({ add: [{ item: 'eggs' }] }, list, idOf)).toHaveProperty('refused');
   });
+
+  it('refuses a name, amount or section too long for an ingredient, in words', () => {
+    const many = (n: number) => 'x'.repeat(n + 1);
+    expect(editStock({ add: [{ item: many(INGREDIENT_NAME_MAX) }] }, [], idOf)).toEqual({
+      refused: `A name is at most ${INGREDIENT_NAME_MAX} characters.`,
+    });
+    expect(
+      editStock({ add: [{ item: 'rice', amount: many(INGREDIENT_AMOUNT_MAX) }] }, [], idOf),
+    ).toEqual({ refused: `An amount is at most ${INGREDIENT_AMOUNT_MAX} characters.` });
+    expect(
+      editStock({ add: [{ item: 'rice', section: many(INGREDIENT_SECTION_MAX) }] }, [], idOf),
+    ).toEqual({ refused: `A section is at most ${INGREDIENT_SECTION_MAX} characters.` });
+  });
+
+  it('leaves a bought name too long, and files one under too long a heading under none', () => {
+    const long = 'x'.repeat(INGREDIENT_NAME_MAX + 1);
+    const plan = boughtStock(
+      [
+        { text: long, section: 'Fruit' },
+        { text: 'figs', section: 'S'.repeat(INGREDIENT_SECTION_MAX + 1) },
+      ],
+      [],
+      idOf,
+    );
+    expect(plan.left).toEqual([long]);
+    expect(plan.writes).toEqual([{ id: idOf('figs'), create: { names: ['figs'] }, stock: 'have' }]);
+  });
 });
 
 describe('Check you have enough', () => {
@@ -272,6 +300,8 @@ describe('moving the pantry note (D)', () => {
       created: 2,
       near: 0,
       left: 0,
+      long: 0,
+      otherNotes: 0,
       notItems: { headings: 1, checkboxes: 1, other: 1 },
     });
   });
@@ -291,6 +321,27 @@ describe('moving the pantry note (D)', () => {
     expect(counts).toMatchObject({ items: 4, matched: 0, created: 2, near: 1, left: 2 });
   });
 
+  // Review of #398 (2026-12-06): what an ingredient cannot hold is left
+  // in the note and counted, never a write that fails the whole move.
+  it('leaves a name, amount or section too long for an ingredient, counted', () => {
+    const long = 'x'.repeat(INGREDIENT_NAME_MAX + 1);
+    const body = [
+      '## Fruit',
+      '',
+      `- ${long}`,
+      `- limes: ${'2'.repeat(INGREDIENT_AMOUNT_MAX + 1)}`,
+      '- quinces',
+      '',
+      `## ${'S'.repeat(INGREDIENT_SECTION_MAX + 1)}`,
+      '',
+      '- figs',
+      '',
+    ].join('\n');
+    const { writes, counts } = planPantryMove(body, [], idOf);
+    expect(writes.map((w) => w.id)).toEqual([idOf('quinces')]);
+    expect(counts).toMatchObject({ items: 4, created: 1, left: 3, long: 3 });
+  });
+
   it('is nothing for an empty note', () => {
     expect(planPantryMove('', [], idOf)).toEqual({
       writes: [],
@@ -300,6 +351,8 @@ describe('moving the pantry note (D)', () => {
         created: 0,
         near: 0,
         left: 0,
+        long: 0,
+        otherNotes: 0,
         notItems: { headings: 0, checkboxes: 0, other: 0 },
       },
     });

@@ -32,6 +32,10 @@ export interface PantryMoveCounts {
   created: number;
   near: number;
   left: number;
+  /** Of those left, the ones too long for an ingredient (review of #398); absent from an older server. */
+  long?: number;
+  /** Other notes of kind pantry, not moved (only the note at id pantry is); absent from an older server. */
+  otherNotes?: number;
   notItems: { headings: number; checkboxes: number; other: number };
 }
 
@@ -107,7 +111,7 @@ export function pantryDryWords(p: PantryMove | undefined): string[] {
     case 'waiting':
       return ['On hand moves once every recipe has.'];
     case 'refused':
-      return ['Your On hand note could not be read here and would be left as it is.'];
+      return [refusedWords(p, 'would be left as it is')];
     default:
       break;
   }
@@ -122,10 +126,13 @@ export function pantryDryWords(p: PantryMove | undefined): string[] {
   ];
   if (c.left) {
     out.push(
-      `${plural(c.left, 'item')} would stay in the note: a name two ingredients share, or ` +
-        'one Kitchen cannot tell apart.',
+      `${plural(c.left, 'item')} would stay in the note: a name two ingredients share, ` +
+        (c.long
+          ? `one Kitchen cannot tell apart, or a line too long for an ingredient (${c.long}).`
+          : 'or one Kitchen cannot tell apart.'),
     );
   }
+  if (c.otherNotes) out.push(otherNotesWords(c.otherNotes));
   const not = notItemWords(c.notItems);
   if (not) out.push(`Lines that are not items stay in the note: ${not}.`);
   out.push('The On hand note is archived as it is; its text does not change.');
@@ -141,7 +148,7 @@ export function pantryRunWords(p: PantryMove | undefined): string[] {
     case 'waiting':
       return ['On hand moves once every recipe has: press Move Kitchen to its new data again.'];
     case 'refused':
-      return ['Your On hand note could not be read and was left as it was.'];
+      return [refusedWords(p, 'was left as it was')];
     case 'todo':
       return [];
     default:
@@ -153,8 +160,24 @@ export function pantryRunWords(p: PantryMove | undefined): string[] {
     `Moved On hand: ${plural(c.items - c.left, 'item')}, ${plural(c.created, 'ingredient')} added; ` +
       'the note is archived.',
     ...(c.left ? [`${plural(c.left, 'item')} stayed in the archived note.`] : []),
+    ...(c.otherNotes ? [otherNotesWords(c.otherNotes)] : []),
   ];
 }
+
+/**
+ * Why the pantry's move is refused: the note, or (review of #398) an
+ * ingredient that does not read here, named by id, never by name.
+ */
+function refusedWords(p: PantryMove, then: string): string {
+  const ing = /^ingredient (\S+) does not read here$/.exec(p.refused ?? '');
+  if (ing) return `An ingredient (${ing[1]}) does not read here, so On hand ${then}.`;
+  return `Your On hand note could not be read here and ${then}.`;
+}
+
+/** Other notes of kind pantry: only the note at id pantry ever moves (review of #398). */
+const otherNotesWords = (n: number) =>
+  `${plural(n, 'other pantry note')} ${n === 1 ? 'is' : 'are'} not On hand and ` +
+  `${n === 1 ? 'stays' : 'stay'} as ${n === 1 ? 'it is' : 'they are'}.`;
 
 /** Whether a dry run found anything to move. */
 export const hasWork = (r: KitchenMigrationResult) => !!r.todo || r.pantry?.state === 'todo';
@@ -304,7 +327,8 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
         Write On hand out as a note
       </button>
       <p class="muted" id="kitchen-pantry-out-about">
-        A new note of what is on hand, by section, to keep or go back to.
+        Writes what is on hand now, by section, into a new note to keep. It does not move On hand
+        back: Kitchen keeps it on the ingredients.
         @if (written(); as id) {
           <a [routerLink]="['/n', id]">Open it</a>.
         }

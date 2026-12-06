@@ -10,6 +10,7 @@ import { NotesService, SEALED_TITLE } from '../notes/notes.service';
 import {
   FakeAttachments,
   FakeAuthService,
+  FakeIngredients,
   FakeModules,
   FakeNotes,
   noteRecord,
@@ -24,8 +25,16 @@ import { LastPlaceService, type PlaceSource } from './last-place.service';
 import { AttachmentsService } from '../attachments/attachments.service';
 import { SHARE_INBOX } from '../share/share-inbox';
 import { FakeDb } from '../testing/fake-db';
+import { type IngredientRow, IngredientsService } from '../kitchen/ingredients.service';
 
-async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: string } = {}) {
+async function render(
+  options: {
+    signedIn?: boolean;
+    notes?: FakeNotes;
+    url?: string;
+    ingredients?: FakeIngredients;
+  } = {},
+) {
   localStorage.clear();
   const auth = new FakeAuthService();
   if (options.signedIn ?? true) auth.user.set({ uid: 'u1', email: 'e@x.test' } as User);
@@ -37,6 +46,9 @@ async function render(options: { signedIn?: boolean; notes?: FakeNotes; url?: st
       { provide: NotesService, useValue: notes },
       // No assistant runs yet.
       ...remindersTestProviders(new FakeDb(), () => Date.now()),
+      ...(options.ingredients
+        ? [{ provide: IngredientsService, useValue: options.ingredients }]
+        : []),
     ],
   });
   const harness = await RouterTestingHarness.create();
@@ -1395,5 +1407,99 @@ describe('Launch', () => {
       expect(column(el)).toBeNull();
       expect(el.querySelector('app-kitchen-tabs')).not.toBeNull();
     });
+  });
+
+  // The old pantry note once On hand has moved (2026-12-06, review of
+  // #398): his text, read only, and a pointer to On hand; never the old
+  // On hand view, whose Add would write to a note nothing reads.
+  describe('the pantry note, once On hand has moved', () => {
+    const pantry = () => ({
+      ...noteRecord('pantry', '## Produce\n\n- limes\n'),
+      kind: 'pantry' as const,
+      title: 'On hand',
+    });
+
+    async function open(moved: boolean | undefined, record = pantry()) {
+      const notes = new FakeNotes();
+      notes.signIn([record]);
+      const ingredients = new FakeIngredients();
+      ingredients.pantryMoved.set(moved);
+      const r = await render({ notes, url: '/n/pantry', ingredients });
+      (TestBed.inject(ModulesService) as unknown as FakeModules).set('kitchen', true);
+      await r.fixture.whenStable();
+      return { ...r, ingredients };
+    }
+
+    it('shows the old On hand view while not moved, as before', async () => {
+      const { el, editor } = await open(false);
+      expect(el.querySelector('app-pantry-view')).not.toBeNull();
+      expect(editor().readOnly()).toBe(false);
+    });
+
+    it('shows the note read only, pointing to On hand, once moved', async () => {
+      const { el, editor } = await open(true);
+      expect(el.querySelector('app-pantry-view')).toBeNull();
+      expect(el.textContent).toContain('On hand has moved');
+      const link = el.querySelector<HTMLAnchorElement>('a[href="/kitchen/pantry"]');
+      expect(link?.textContent).toContain('Open On hand');
+      expect(editor().readOnly()).toBe(true);
+      expect(el.querySelector('app-note-editor')!.classList.contains('hidden')).toBe(false);
+    });
+
+    it('offers no editing while the mark is unknown, then opens as it says', async () => {
+      const { el, editor, fixture, ingredients } = await open(undefined);
+      expect(el.querySelector('app-pantry-view')).toBeNull();
+      expect(el.textContent).toContain('read only until this device knows');
+      expect(editor().readOnly()).toBe(true);
+      ingredients.pantryMoved.set(false);
+      await fixture.whenStable();
+      expect(el.querySelector('app-pantry-view')).not.toBeNull();
+    });
+
+    it('is shut by its own meta, whatever the mark says yet', async () => {
+      const { el, editor } = await open(false, { ...pantry(), pantryMoved: true, archived: true });
+      expect(el.querySelector('app-pantry-view')).toBeNull();
+      expect(el.textContent).toContain('On hand has moved');
+      expect(editor().readOnly()).toBe(true);
+    });
+  });
+
+  // Check you have enough from the grocery list's own page (2026-12-06,
+  // review of #398): Make the grocery list lands here, so it points to
+  // the group on Shopping when it holds anything.
+  it('points from the grocery list to Check you have enough, once moved', async () => {
+    const W = '2026-11-16';
+    const notes = new FakeNotes();
+    notes.signIn([
+      {
+        ...noteRecord('t1', 'Shopping list\n'),
+        kind: 'template',
+        title: 'Shopping list',
+        templateMode: 'living',
+      },
+      {
+        ...noteRecord('g1', 'Shopping list\n\n- [ ] onions\n'),
+        fromTemplate: 't1',
+        periodStart: W,
+      },
+      {
+        ...noteRecord(`meals-${W}`, '- [ ] Mon dinner: [[Dal]]\n'),
+        kind: 'mealplan',
+        periodStart: W,
+      },
+      { ...noteRecord('r-dal', '## Ingredients\n\n- limes\n'), kind: 'recipe', title: 'Dal' },
+    ]);
+    const ingredients = new FakeIngredients();
+    ingredients.pantryMoved.set(true);
+    ingredients.list.set([
+      { id: 'i-limes', names: ['limes'], stock: 'have', held: false },
+    ] as IngredientRow[]);
+    const { el, fixture } = await render({ notes, url: '/n/g1', ingredients });
+    (TestBed.inject(ModulesService) as unknown as FakeModules).set('kitchen', true);
+    await fixture.whenStable();
+    const link = [...el.querySelectorAll<HTMLAnchorElement>('a[href="/kitchen/shopping"]')].find(
+      (a) => a.textContent?.trim() === 'Check you have enough',
+    );
+    expect(link!.parentElement!.textContent).toContain('1 item on hand that this week');
   });
 });

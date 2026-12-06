@@ -6,6 +6,7 @@ import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { ListView } from '../shopping/list-view';
 import { GroceryService } from './grocery.service';
 import { KitchenTabs } from './kitchen-tabs';
+import { OnHandHeld } from './on-hand-held';
 
 /**
  * Kitchen's Shopping tab (`/kitchen/shopping`, #220): the grocery list,
@@ -23,7 +24,7 @@ import { KitchenTabs } from './kitchen-tabs';
  */
 @Component({
   selector: 'app-kitchen-shopping',
-  imports: [KitchenTabs, ListView, RouterLink],
+  imports: [KitchenTabs, ListView, OnHandHeld, RouterLink],
   template: `
     <main class="page">
       <app-kitchen-tabs active="shopping" heading />
@@ -38,6 +39,7 @@ import { KitchenTabs } from './kitchen-tabs';
           <a [routerLink]="['/n', note.id]">Edit the list</a>
         </div>
         <app-list-view [body]="body()" (edited)="change(note, $event)" />
+        <app-on-hand-held />
         @if (enough().length) {
           <section class="enough" aria-labelledby="enough-head">
             <h2 id="enough-head">Check you have enough</h2>

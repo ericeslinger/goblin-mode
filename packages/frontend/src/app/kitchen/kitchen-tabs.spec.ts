@@ -25,7 +25,11 @@ function setup(notes: NoteRecord[], listId?: string) {
     listId: signal(listId),
     makeList: vi.fn(() => 'made'),
     remember: vi.fn(),
-    bought: vi.fn(() => []),
+    bought: vi.fn(() => ({ done: [] as string[] })),
+    onHandStatus: signal(''),
+    onHandRefused: signal<string | undefined>(undefined),
+    onHandHeld: signal<unknown[]>([]),
+    retryOnHand: vi.fn(),
     itemKey: signal(matchKey),
     checkEnough: vi.fn((): CheckEnoughRow[] => []),
     putOn: vi.fn((body: string, row: CheckEnoughRow) => `${body}\n- [ ] ${row.name}`),
@@ -223,7 +227,7 @@ describe('Kitchen with its note in Trash (#364)', () => {
     expect(fake.ensurePantry).toHaveBeenCalledTimes(1);
     expect(fake.written.has(PANTRY_ID)).toBe(false);
     expect(navigate).not.toHaveBeenCalled();
-    expect(text(el.querySelector('[role="status"]'))).toBe('Opening what is on hand…');
+    expect(text(el.querySelector('main > [role="status"]'))).toBe('Opening what is on hand…');
     expect(el.querySelectorAll('main > button')).toHaveLength(0);
   });
 
@@ -260,7 +264,66 @@ describe('Kitchen once the pantry has moved (#392 stage 3)', () => {
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
     expect(navigate).not.toHaveBeenCalled();
-    expect(text(el.querySelector('[role="status"]'))).toBe('Opening what is on hand…');
+    expect(text(el.querySelector('main > [role="status"]'))).toBe('Opening what is on hand…');
+  });
+
+  // Review of #398 (2026-12-06): Done shopping held while this device
+  // cannot tell where on hand is, said on On hand, then applied.
+  it('says a held Done shopping on On hand, and applies it once the mark answers', async () => {
+    const { ingredients } = trashed([]);
+    ingredients.pantryMoved.set(undefined);
+    const grocery = TestBed.inject(GroceryService);
+    expect(grocery.bought('- [x] limes\n')).toEqual({
+      held: 'Held: On hand changes once this device has opened your data.',
+    });
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(text(el.querySelector('app-on-hand-held [role="status"]'))).toBe(
+      '1 change to On hand is held until this device has opened your data.',
+    );
+    ingredients.pantryMoved.set(true);
+    await fixture.whenStable();
+    expect(text(el.querySelector('app-on-hand-held [role="status"]'))).toBe(
+      'On hand is up to date: 1 held change done (limes).',
+    );
+    expect(text(el.querySelector('ul[aria-label="Other"]'))).toBe('limes');
+  });
+
+  it('offers Try again when a held change was refused', async () => {
+    const { ingredients } = trashed([]);
+    ingredients.pantryMoved.set(true);
+    ingredients.applyStock.mockReturnValueOnce('Not saved: try again in a moment.');
+    const grocery = TestBed.inject(GroceryService);
+    grocery.bought('- [x] limes\n');
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const line = el.querySelector('app-on-hand-held [role="status"]')!;
+    expect(text(line)).toBe(
+      'Not saved: try again in a moment. 1 change to On hand is held: try again. Try again',
+    );
+    line.querySelector('button')!.click();
+    await fixture.whenStable();
+    expect(grocery.onHandHeld()).toEqual([]);
+    expect(text(el.querySelector('ul[aria-label="Other"]'))).toBe('limes');
+  });
+
+  it('says, by count, when this device changed the old note after the move', async () => {
+    const { fake, ingredients } = trashed([]);
+    ingredients.pantryMoved.set(true);
+    ingredients.movedAt.set(WED - 1000);
+    fake.pantryEditTimes.set([WED - 5000, WED - 10, WED]);
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const notice = el.querySelector('main > p.notice');
+    expect(text(notice)).toContain('This device changed the old On hand note 2 times after');
+    expect(notice!.querySelector('a')!.getAttribute('href')).toBe('/n/pantry');
+    notice!.querySelector('button')!.click();
+    await fixture.whenStable();
+    expect(fake.forgetPantryEdits).toHaveBeenCalled();
+    expect(el.querySelector('main > p.notice')).toBeNull();
   });
 
   it('makes the old pantry note no Kitchen tab once moved', () => {

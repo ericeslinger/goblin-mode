@@ -4,8 +4,8 @@ import { TestBed } from '@angular/core/testing';
 import { addDish, planSlots, removeDish } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
-import { NOW } from '../platform/platform';
-import { GroceryService } from './grocery.service';
+import { NOW, STORAGE } from '../platform/platform';
+import { GroceryService, ON_HAND_HELD_KEY } from './grocery.service';
 
 const LIST = 'Shopping list\n\n## Produce\n\n- [ ] limes\n';
 const SHAKSHUKA = '## Ingredients\n\n- 2 onions\n- limes\n\n## Method\n\n1. Cook.\n';
@@ -14,11 +14,15 @@ function setup(notes: NoteRecord[]) {
   const fake = new FakeNotes();
   fake.signIn(notes);
   const modules = new FakeModules();
+  // On hand is Kitchen's: off, Done shopping touches none (review of #398).
+  modules.set('kitchen', true);
   TestBed.configureTestingModule({
     providers: [
       { provide: NotesService, useValue: fake },
       { provide: IngredientsService, useValue: new FakeIngredients() },
       { provide: ModulesService, useValue: modules },
+      // Held acts on hand stay in this spec (review of #398).
+      { provide: STORAGE, useValue: null },
       // Wednesday, Oct 21: the week of Oct 19.
       { provide: NOW, useValue: () => new Date(2026, 9, 21, 12).getTime() },
     ],
@@ -104,7 +108,7 @@ describe('GroceryService (#130)', () => {
     };
     const { grocery, notes } = setup([list, template, recipe, pantry]);
     const shopped = 'Shopping list\n\n## Produce\n\n- [x] limes\n- [ ] onions\n';
-    expect(grocery.bought(shopped)).toEqual(['limes']);
+    expect(grocery.bought(shopped)).toEqual({ done: ['limes'] });
     const [id, body] = notes.save.mock.calls.at(-1)!;
     expect(id).toBe('pantry');
     expect(body).toBe('## Produce\n\n- salt: always\n- limes\n');
@@ -112,7 +116,7 @@ describe('GroceryService (#130)', () => {
     notes.notes.set([list, template, recipe, { ...pantry, body }]);
     // Limes are on hand: Shakshuka adds only its onions.
     expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toMatchObject({ added: 1 });
-    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual(['limes']);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual({ done: ['limes'] });
     expect(notes.save.mock.calls.at(-1)![1]).toBe('## Produce\n\n- salt: always\n');
   });
 
@@ -131,8 +135,8 @@ describe('GroceryService (#130)', () => {
     notes.trash.set([
       { ...noteRecord('pantry', '## Produce\n\n- salt: always\n'), kind: 'pantry', deletedAt: 1 },
     ]);
-    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] limes\n')).toEqual([]);
-    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual([]);
+    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] limes\n')).toEqual({ done: [] });
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual({ done: [] });
     expect(notes.save).not.toHaveBeenCalled();
   });
 
@@ -255,10 +259,9 @@ describe('GroceryService (#130)', () => {
     ]);
     // Made: what both used comes off what is on hand.
     notes.notes.set([dated, template, recipe, cornbread, pantry]);
-    expect(grocery.made(slot('[[Shakshuka]] + [[Cornbread]] (half)'))).toEqual([
-      'cornmeal',
-      'onions',
-    ]);
+    expect(grocery.made(slot('[[Shakshuka]] + [[Cornbread]] (half)'))).toEqual({
+      done: ['cornmeal', 'onions'],
+    });
     expect(notes.save.mock.calls.at(-1)![1]).toBe('## Pantry\n\n- rice\n');
   });
 
@@ -441,7 +444,7 @@ describe('GroceryService, on hand as stock (#392 stage 3)', () => {
     );
     const shopped =
       'Shopping list\n\n## Produce\n\n- [x] 2 limes (Shakshuka, Mon)\n- [x] salt\n- [ ] onions\n';
-    expect(grocery.bought(shopped)).toEqual(['limes']);
+    expect(grocery.bought(shopped)).toEqual({ done: ['limes'] });
     const limes = ingredients.idOf()!('limes');
     expect(ingredients.applyStock).toHaveBeenCalledWith([
       { id: limes, create: { names: ['limes'], section: 'Produce' }, stock: 'have' },
@@ -462,18 +465,119 @@ describe('GroceryService, on hand as stock (#392 stage 3)', () => {
     // Limes are had and onions never bought: nothing goes on the list,
     // whatever the old note says.
     expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toMatchObject({ added: 0 });
-    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual(['limes']);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual({ done: ['limes'] });
     expect(ingredients.find('i-limes')?.stock).toBe('out');
     expect(notes.save.mock.calls.some(([id]) => id === 'pantry')).toBe(false);
   });
 
-  it('touches neither the note nor stock until it knows which is on hand', () => {
-    const { grocery, notes, ingredients } = moved([list, template, recipe, pantry]);
+  // Never dropped, never half done (2026-12-06, review of #398): while
+  // this device cannot tell where on hand is, the act is held, kept on
+  // the device, and applied whole once it can.
+  const WAITING = { held: 'Held: On hand changes once this device has opened your data.' };
+  const SHOPPED = 'Shopping list\n\n## Produce\n\n- [x] limes\n';
+
+  it('holds Done shopping and a made dinner while the mark is unknown, then applies them', () => {
+    const { grocery, notes, ingredients } = moved(
+      [list, template, recipe, pantry],
+      [{ id: 'i-onions', names: ['onions'], stock: 'have' }],
+    );
     ingredients.pantryMoved.set(undefined);
-    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] limes\n')).toEqual([]);
-    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual([]);
+    expect(grocery.bought(SHOPPED)).toEqual(WAITING);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual(WAITING);
     expect(ingredients.applyStock).not.toHaveBeenCalled();
     expect(notes.save).not.toHaveBeenCalled();
+    expect(grocery.onHandHeld()).toHaveLength(2);
+    expect(grocery.onHandStatus()).toBe(
+      '2 changes to On hand are held until this device has opened your data.',
+    );
+    // The mark answers: both apply, in order, without a press.
+    ingredients.pantryMoved.set(true);
+    TestBed.tick();
+    expect(grocery.onHandHeld()).toEqual([]);
+    expect(ingredients.find(ingredients.idOf()!('limes'))?.stock).toBe('out');
+    expect(ingredients.find('i-onions')?.stock).toBe('out');
+    expect(notes.save).not.toHaveBeenCalled();
+    expect(grocery.onHandStatus()).toBe(
+      'On hand is up to date: 2 held changes done (limes, onions, limes).',
+    );
+  });
+
+  it('holds them for the note too, when the mark says not moved', () => {
+    const { grocery, notes, ingredients } = moved([list, template, recipe, pantry]);
+    ingredients.pantryMoved.set(undefined);
+    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] cumin\n')).toEqual(WAITING);
+    ingredients.pantryMoved.set(false);
+    TestBed.tick();
+    expect(notes.save.mock.calls.at(-1)!.slice(0, 2)).toEqual([
+      'pantry',
+      '## Produce\n\n- limes\n- cumin\n',
+    ]);
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+  });
+
+  it('holds them while the ingredients are unheard or the key is missing', () => {
+    const { grocery, ingredients } = moved(
+      [list, template, recipe, pantry],
+      [{ id: 'i-limes', names: ['limes'], stock: 'have' }],
+    );
+    ingredients.heard.set(false);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual(WAITING);
+    const idOf = ingredients.idOf();
+    ingredients.idOf.set(undefined);
+    ingredients.heard.set(true);
+    TestBed.tick();
+    // Heard, but no key: still held, the made dinner too.
+    expect(grocery.bought(SHOPPED)).toEqual(WAITING);
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+    expect(ingredients.find('i-limes')?.stock).toBe('have');
+    ingredients.idOf.set(idOf);
+    TestBed.tick();
+    expect(grocery.onHandHeld()).toEqual([]);
+    // Used up first, then bought again: on hand, as Eric did it.
+    expect(ingredients.find('i-limes')?.stock).toBe('have');
+    expect(ingredients.applyStock.mock.calls.map(([w]) => w.map((x) => x.stock))).toEqual([
+      ['out'],
+      ['have'],
+    ]);
+  });
+
+  it('keeps a held act on the device, so a reload applies it', () => {
+    const storage = new Map<string, string>();
+    const kept = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k),
+    } as Storage;
+    TestBed.overrideProvider(STORAGE, { useValue: kept });
+    const first = moved([list, template, recipe, pantry]);
+    first.ingredients.pantryMoved.set(undefined);
+    first.grocery.bought(SHOPPED);
+    expect(storage.get(ON_HAND_HELD_KEY)).toContain('limes');
+    // A fresh app on the same device: it finds the act and applies it.
+    TestBed.resetTestingModule();
+    TestBed.overrideProvider(STORAGE, { useValue: kept });
+    const again = moved([list, template, recipe, pantry]);
+    expect(again.grocery.onHandHeld()).toHaveLength(1);
+    TestBed.tick();
+    expect(again.ingredients.find(again.ingredients.idOf()!('limes'))?.stock).toBe('have');
+    expect(storage.has(ON_HAND_HELD_KEY)).toBe(false);
+  });
+
+  it('says a refusal, keeps the act, and applies it on Try again', () => {
+    const { grocery, ingredients } = moved([list, template, recipe, pantry]);
+    ingredients.applyStock.mockReturnValueOnce('Not saved: try again in a moment.');
+    expect(grocery.bought(SHOPPED)).toEqual({
+      held: 'Not saved: try again in a moment. 1 change to On hand is held: try again.',
+    });
+    // Not retried by itself, nor overtaken by a later act.
+    TestBed.tick();
+    expect(grocery.made(slot('[[Shakshuka]]'))).toMatchObject({ held: expect.any(String) });
+    expect(grocery.onHandHeld()).toHaveLength(2);
+    grocery.retryOnHand();
+    expect(grocery.onHandHeld()).toEqual([]);
+    expect(grocery.onHandRefused()).toBeUndefined();
+    // Bought, then used up by the dinner: out, in that order.
+    expect(ingredients.find(ingredients.idOf()!('limes'))?.stock).toBe('out');
   });
 
   it('says what this week wants that is had, and puts one on the list', () => {

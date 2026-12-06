@@ -32,6 +32,7 @@ import { Icon } from '../home/icon';
 import { NOW } from '../platform/platform';
 import { readPlan, weekLabel, wordlessLine } from './kitchen-lines';
 import { GroceryService } from './grocery.service';
+import { OnHandHeld } from './on-hand-held';
 import { IngredientsService } from './ingredients.service';
 import { RemindersService } from '../reminders/reminders.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
@@ -61,7 +62,7 @@ const LATER_MS = 60 * 60 * 1000;
  */
 @Component({
   selector: 'app-meal-plan-header',
-  imports: [Icon, RouterLink],
+  imports: [Icon, OnHandHeld, RouterLink],
   template: `
     <section class="plan" aria-label="Meal plan">
       <!-- A plan with no first day has no week to draw: all it holds
@@ -262,6 +263,7 @@ const LATER_MS = 60 * 60 * 1000;
       @if (refused()) {
         <p class="muted" role="status">{{ refused() }}</p>
       }
+      <app-on-hand-held />
       @if (extras().length || wordless()) {
         <!-- What the week cannot draw stays in sight (#288): plain words,
              and a count of the lines with none (2026-11-16). -->
@@ -633,8 +635,12 @@ export class MealPlanHeader {
     this.edited.emit(setMade(this.body(), this.start(), s.day, s.meal, made));
     // Made: what it used is no longer on hand (#131). Unticking puts nothing back.
     if (made && !s.made) {
+      // Held, never dropped, while this device cannot yet tell where on
+      // hand is (review of #398); the held line below says so.
       const used = this.grocery.made(s);
-      this.refused.set(used.length ? `Used up: ${used.join(', ')}.` : '');
+      this.refused.set(
+        'done' in used && used.done.length ? `Used up: ${used.done.join(', ')}.` : '',
+      );
     }
   }
 

@@ -100,6 +100,15 @@ export class IngredientsService {
     return mark.read() !== undefined;
   });
 
+  /** Who is signed in, or undefined before auth has answered. */
+  readonly uid = computed(() => this.auth.user()?.uid);
+
+  /** When the pantry moved, in ms, once the mark is read; undefined before or without one. */
+  readonly movedAt = computed(() => {
+    const v = this.mark()?.read()?.value as { movedAt?: { toMillis?: () => number } } | undefined;
+    return v?.movedAt?.toMillis?.();
+  });
+
   /** Every ingredient read, a held write laid over it. */
   readonly reads = computed(() => this.live()?.reads() ?? []);
   /** The cache or the server has answered. */

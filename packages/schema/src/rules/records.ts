@@ -116,6 +116,15 @@ function matchBlock(def: RecordDef, home: CollectionHome): string {
       `(!('v' in resource.data)\n      || ('v' in ${next} && ${next}.v >= resource.data.v))`,
     );
   }
+  // Server only (2026-12-06, review of #398): read, and nothing else.
+  if (def.serverOnly) {
+    return [
+      `match /${home.collection}/{id} {`,
+      `  allow read: if isOwner(uid);`,
+      `  allow create, update, delete: if false;`,
+      `}`,
+    ].join('\n');
+  }
   const same = create.join('\n  && ') === update.join('\n  && ');
   const allow = (what: string, lines: string[]) =>
     `  allow ${what}: if ${lines.join('\n    && ')};`;
@@ -194,7 +203,34 @@ function noteFunctions(records: readonly RecordDef[]): string {
         `  return !('meta' in next);`,
         `}`,
       ];
-  return [...fence, '', ...meta].join('\n');
+  // A note shut once its move has run (2026-12-06, review of #398): one
+  // `exists()`, read only for a note whose stored meta holds the kind.
+  const shuts = metas.filter((d) => d.shut);
+  const shut = shuts.length
+    ? [
+        `// A note shut once its move has run: no change but archiving, Trash`,
+        `// and restore while the move's mark exists, for a note whose stored`,
+        `// meta holds the kind the move wrote.`,
+        `function isNoteChangeOpen(next, prev) {`,
+        `  return ${shuts
+          .map((d) => {
+            const k = (d.home as { metaOf: string }).metaOf;
+            return (
+              `(!('meta' in prev && prev.meta is map && '${k}' in prev.meta` +
+              `\n      && exists(/databases/$(database)/documents/users/$(uid)/${d.shut!.once}))` +
+              `\n    || next.diff(prev).affectedKeys().hasOnly(${quote(d.shut!.open)}))`
+            );
+          })
+          .join('\n    && ')};`,
+        `}`,
+      ]
+    : [
+        `// A note shut once its move has run: none is.`,
+        `function isNoteChangeOpen(next, prev) {`,
+        `  return true;`,
+        `}`,
+      ];
+  return [...fence, '', ...meta, '', ...shut].join('\n');
 }
 
 /** The records region, indented for `match /users/{uid}`, plus problems found. */
@@ -221,6 +257,16 @@ export function recordsBlock(
         problems.push(`${d.name}: fence ${fenceKind(f)} waits for ${once}, no registered record`);
       }
     }
+  }
+  for (const d of records) {
+    if (!d.shut) continue;
+    const [collection, id] = d.shut.once.split('/');
+    const home = records.find((r) => isCollectionHome(r.home) && r.home.collection === collection);
+    if (!home || !recordIdPattern(home)!.test(id ?? '')) {
+      problems.push(`${d.name}: shut waits for ${d.shut.once}, no registered record`);
+    }
+    const unknown = d.shut.open.filter((f) => !noteFields.includes(f));
+    if (unknown.length) problems.push(`${d.name}: shut opens ${unknown.join(', ')}, not on Note`);
   }
   // A definition at odds with itself shapes no rules.
   if (problems.length) return { block: '', problems };

@@ -116,6 +116,12 @@ export interface NoteRecord {
    * version; absent when it has none or it does not read.
    */
   recipeMeta?: RecipeMetaValue;
+  /**
+   * The pantry note carries `meta.pantry` (#392 stage 3): the move
+   * archived it, so On hand is the ingredients' stock, whatever the mark
+   * has said on this device yet (2026-12-06, review of #398).
+   */
+  pantryMoved?: true;
 }
 
 /** A recipe's stored meta as this build reads it, or undefined. */
@@ -129,6 +135,11 @@ function recipeMetaOf(id: string, meta: unknown): RecipeMetaValue | undefined {
     uid: '',
     id,
   }).value;
+}
+
+/** Whether a note's meta holds the pantry move's entry, whatever its shape. */
+function hasPantryMeta(meta: unknown): boolean {
+  return !!meta && typeof meta === 'object' && !!(meta as Record<string, unknown>)['pantry'];
 }
 
 /** What a note this device cannot open shows in place of its title. */
@@ -257,5 +268,6 @@ export function toRecord(
       : {}),
     ...(isShareId(data['shareId']) ? { shareId: data['shareId'] } : {}),
     ...(recipeMetaOf(id, data['meta']) ? { recipeMeta: recipeMetaOf(id, data['meta']) } : {}),
+    ...(data['kind'] === 'pantry' && hasPantryMeta(data['meta']) ? { pantryMoved: true } : {}),
   };
 }

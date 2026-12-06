@@ -20,6 +20,9 @@
 // rules below are the truth once `kitchenMoves/pantry` is there
 // (KitchenMove, ingredients.ts).
 import {
+  INGREDIENT_AMOUNT_MAX,
+  INGREDIENT_NAME_MAX,
+  INGREDIENT_SECTION_MAX,
   type IngredientNames,
   type ItemKey,
   type NamesIndex,
@@ -359,13 +362,20 @@ export function boughtStock(
   for (const { text, section } of bought) {
     const name = boughtName(text).replace(/\s+/g, ' ').trim();
     if (!name || !matchKey(name)) continue;
+    // Longer than an ingredient's name may be: left (review of #398).
+    if (name.length > INGREDIENT_NAME_MAX) {
+      left.push(name);
+      continue;
+    }
     let ing = plan.sure(name);
     if (!ing) {
       if (plan.claimed(name)) {
         left.push(name);
         continue;
       }
-      ing = plan.make(name, idOf(name), sectionFrom(section));
+      // A heading longer than a section may be files it under none.
+      const sec = section.trim().length > INGREDIENT_SECTION_MAX ? '' : section;
+      ing = plan.make(name, idOf(name), sectionFrom(sec));
       if (!ing) {
         left.push(name);
         continue;
@@ -465,6 +475,17 @@ export function editStock(
     const name = a.item.replace(/:/g, ' ').replace(/\s+/g, ' ').trim();
     if (!name || !matchKey(name)) continue;
     const section = a.section?.replace(/\s+/g, ' ').trim() || undefined;
+    // What an ingredient holds (review of #398): refused in words, never
+    // a write that fails whole.
+    if (name.length > INGREDIENT_NAME_MAX) {
+      return { refused: `A name is at most ${INGREDIENT_NAME_MAX} characters.` };
+    }
+    if ((a.amount?.trim().length ?? 0) > INGREDIENT_AMOUNT_MAX) {
+      return { refused: `An amount is at most ${INGREDIENT_AMOUNT_MAX} characters.` };
+    }
+    if ((section?.length ?? 0) > INGREDIENT_SECTION_MAX) {
+      return { refused: `A section is at most ${INGREDIENT_SECTION_MAX} characters.` };
+    }
     let ing = plan.sure(name);
     if (!ing) {
       if (plan.claimed(name)) return { refused: `${name} names two ingredients; merge them first` };

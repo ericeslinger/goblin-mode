@@ -18,6 +18,9 @@
 // ingredient. A recipe's ties are made again from the names each time:
 // the meta it ends with holds its pins and these ties, and no other.
 import {
+  INGREDIENT_AMOUNT_MAX,
+  INGREDIENT_NAME_MAX,
+  INGREDIENT_SECTION_MAX,
   type IngredientNames,
   type NamesIndex,
   type RecipePins,
@@ -227,8 +230,20 @@ export interface PantryMoveCounts {
    * ingredient that does not name it holds. They stay in the note.
    */
   left: number;
+  /**
+   * Of those left, items whose name, amount or section is longer than
+   * an ingredient holds (2026-12-06, review of #398): left in the note,
+   * never a write that would fail the whole move.
+   */
+  long: number;
   /** Lines that are not items, by kind; they stay in the note. */
   notItems: { headings: number; checkboxes: number; other: number };
+  /**
+   * Other notes of kind pantry, besides the one at id `pantry` (review
+   * of #398): only that one is moved, as it is the only one any reader
+   * ever read; these stay as they are, and are counted here.
+   */
+  otherNotes: number;
 }
 
 export const noPantry = (): PantryMoveCounts => ({
@@ -237,7 +252,9 @@ export const noPantry = (): PantryMoveCounts => ({
   created: 0,
   near: 0,
   left: 0,
+  long: 0,
   notItems: { headings: 0, checkboxes: 0, other: 0 },
+  otherNotes: 0,
 });
 
 /**
@@ -276,6 +293,16 @@ export function planPantryMove(
     }
     counts.items++;
     const heading = nameOf(p.section).replace(/\s+/g, ' ').trim();
+    // Longer than an ingredient holds: left, counted (review of #398).
+    if (
+      name.length > INGREDIENT_NAME_MAX ||
+      (p.amount ?? '').trim().length > INGREDIENT_AMOUNT_MAX ||
+      heading.length > INGREDIENT_SECTION_MAX
+    ) {
+      counts.left++;
+      counts.long++;
+      continue;
+    }
     const section = heading && !/^other$/i.test(heading) ? heading : undefined;
     const r = resolveItem(name, index);
     let id: string | undefined;

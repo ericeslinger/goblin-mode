@@ -10,6 +10,10 @@ import { OWNER } from '../src/personas';
 // under Out; a planned recipe's item that is had is under Check you
 // have enough on the Shopping tab and not on the list; an item always
 // on hand is in neither; and Done shopping makes a bought item had.
+// Since the review of #398 (2026-12-06): the list's own page points to
+// Check you have enough, Put on the list puts the line on the list, the
+// old pantry note opens read only pointing to On hand, and Write On
+// hand out as a note makes a note of what is on hand.
 
 async function noSeriousViolations(page: Page): Promise<void> {
   const { violations } = await new AxeBuilder({ page })
@@ -56,8 +60,20 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
     .poll(async () => ((await call('get_pantry', {})) as Pantry).moved, { timeout: 15_000 })
     .toBe(true);
 
+  // The old note opens as his text, read only, pointing to On hand,
+  // never the old On hand view.
+  await page.goto('/n/pantry');
+  await expect(said(page, 'On hand has moved')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('textbox', { name: 'New note' })).toContainText('rice: half a bag');
+  await expect(page.getByRole('textbox', { name: 'New note' })).toHaveAttribute(
+    'contenteditable',
+    'false',
+  );
+  // Not the old On hand view, whose Add wrote to the note.
+  await expect(page.getByRole('region', { name: 'On hand' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open On hand' }).click();
+
   // On hand is the ingredients' stock, by section.
-  await page.goto('/kitchen/pantry');
   const onHand = page.getByRole('region', { name: 'On hand' });
   await expect(onHand.getByRole('list', { name: 'Dairy' })).toContainText('buttermilk', {
     timeout: 15_000,
@@ -96,6 +112,13 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
     .toBe(true);
   await call('plan_meal', { date: '2026-10-19', slot: '[[Waffles]]' });
 
+  // The list's own page, where Make the grocery list landed, points to
+  // Check you have enough.
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'Check you have enough' })).toBeVisible({
+    timeout: 15_000,
+  });
+
   // Shopping: the buttermilk, had, is not on the list but under Check
   // you have enough; the salt, always there, is in neither.
   await page.goto('/kitchen/shopping');
@@ -107,8 +130,21 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
   await expect(enough).toContainText('buttermilk');
   await expect(enough).toContainText('500 ml buttermilk (Waffles)');
   await expect(enough).not.toContainText('salt');
-  await expect(enough.getByRole('button', { name: 'Put buttermilk on the list' })).toBeVisible();
   await noSeriousViolations(page);
+
+  // Put on the list: the buttermilk goes on the list, unticked, and
+  // leaves the group.
+  await enough.getByRole('button', { name: 'Put buttermilk on the list' }).click();
+  await expect(list.getByRole('checkbox', { name: 'buttermilk' })).not.toBeChecked();
+  await expect(page.getByRole('region', { name: 'Check you have enough' })).toHaveCount(0);
+  await letItSave(page);
+  await expect
+    .poll(
+      async () =>
+        ((await call('get_note', { id: 'shopping-2026-10-19' })) as { body: string }).body,
+      { timeout: 15_000 },
+    )
+    .toMatch(/- \[ \] buttermilk/);
 
   // Done shopping: the flour bought is had.
   await list.getByRole('checkbox', { name: '2 cups flour' }).check();
@@ -125,4 +161,16 @@ test('On hand moves to the ingredients, and Kitchen reads it there', async ({ pa
   await expect(page.getByRole('region', { name: 'On hand' })).toContainText('flour', {
     timeout: 15_000,
   });
+
+  // Write On hand out as a note: a new note of what is on hand, by
+  // section, to keep; On hand stays on the ingredients.
+  await openSettings(page, 'Modules');
+  await page.getByRole('button', { name: 'Write On hand out as a note' }).click();
+  await page.getByRole('link', { name: 'Open it' }).click();
+  const written = page.getByRole('textbox', { name: 'New note' });
+  await expect(written).toContainText('Dairy', { timeout: 15_000 });
+  await expect(written).toContainText('buttermilk');
+  await expect(written).toContainText('salt: always');
+  await expect(written).not.toContainText('rice');
+  await expect.poll(async () => ((await call('get_pantry', {})) as Pantry).moved).toBe(true);
 });

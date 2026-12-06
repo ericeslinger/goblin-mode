@@ -25,6 +25,8 @@ const answer: MigrateResult = {
       created: 0,
       near: 0,
       left: 0,
+      long: 0,
+      otherNotes: 0,
       notItems: { headings: 0, checkboxes: 0, other: 0 },
     },
   },

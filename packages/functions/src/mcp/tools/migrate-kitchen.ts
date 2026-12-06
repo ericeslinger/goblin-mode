@@ -309,7 +309,28 @@ function pantryRefusal(
   return { note: true };
 }
 
-/** The dry run's pantry: the counts a move would make, writing nothing. */
+/**
+ * Notes of kind pantry other than the one at id `pantry`, outside Trash
+ * (review of #398, 2026-12-06): only that one is moved, as it is the
+ * only one any reader ever read; these are counted and left as they are.
+ */
+async function otherPantryNotes(ctx: ToolsContext): Promise<number> {
+  const notes = await ctx.queryNotes(ctx.notes().where('kind', '==', 'pantry'));
+  return notes.filter((d) => d.id !== PANTRY_ID && d.get('deletedAt') === undefined).length;
+}
+
+/** The first ingredient that does not read here, which refuses the pantry's move. */
+function unreadIngredient(reads: readonly { id: string; value?: unknown; locked: unknown[] }[]) {
+  const unread = reads.find((r) => !r.value || r.locked.length);
+  return unread ? `ingredient ${unread.id} does not read here` : undefined;
+}
+
+/**
+ * The dry run's pantry: the counts a move would make, writing nothing;
+ * refused as the run would refuse it, an unreadable ingredient too
+ * (2026-12-06, review of #398: before, the dry run left it out and
+ * counted a move the run then refused).
+ */
 async function countPantry(
   ctx: ToolsContext,
   planner: KitchenMigrationPlanner,
@@ -321,10 +342,13 @@ async function countPantry(
   const known = doc.exists ? doc.known() : undefined;
   const { note, refused } = pantryRefusal(known, doc.locked);
   if (refused) return { state: 'refused', note, counts: noPantry(), refused };
+  const unread = unreadIngredient(await ctx.records(IngredientDef).query({}));
+  if (unread) return { state: 'refused', note, counts: noPantry(), refused: unread };
   // The ingredients as they are, and those the recipes' move would make.
   const facts = new Map(stored.map((i) => [i.id, i]));
   const list = planner.ingredients().map((i) => ({ ...facts.get(i.id), ...i }));
   const plan = planPantryMove(note ? String(known!['body'] ?? '') : '', list, idOf, nameOf);
+  plan.counts.otherNotes = await otherPantryNotes(ctx);
   return { state: 'todo', note, counts: plan.counts };
 }
 
@@ -339,6 +363,7 @@ async function movePantry(
   runId: string,
   idOf: (name: string) => string,
 ): Promise<PantryMoveResult> {
+  const others = await otherPantryNotes(ctx);
   return ctx.db.runTransaction(async (tx) => {
     if (await pantryMoved(ctx, tx)) return { state: 'moved', note: false, counts: noPantry() };
     const doc = await ctx.readNote(PANTRY_ID, tx);
@@ -346,17 +371,11 @@ async function movePantry(
     const { note, refused } = pantryRefusal(known, doc.locked);
     if (refused) return { state: 'refused', note, counts: noPantry(), refused };
     const reads = await ctx.records(IngredientDef).query({}, tx);
-    const unread = reads.find((r) => !r.value || r.locked.length);
-    if (unread) {
-      return {
-        state: 'refused',
-        note,
-        counts: noPantry(),
-        refused: `ingredient ${unread.id} does not read here`,
-      };
-    }
+    const unread = unreadIngredient(reads);
+    if (unread) return { state: 'refused', note, counts: noPantry(), refused: unread };
     const list = reads.map((r) => ({ ...r.value!, id: r.id }));
     const plan = planPantryMove(note ? String(known!['body'] ?? '') : '', list, idOf, nameOf);
+    plan.counts.otherNotes = others;
     if (plan.writes.length + 2 > PANTRY_WRITES_MAX) {
       return {
         state: 'refused',

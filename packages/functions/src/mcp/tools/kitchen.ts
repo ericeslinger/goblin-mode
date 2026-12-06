@@ -1089,8 +1089,12 @@ async function pantryBody(ctx: ToolsContext): Promise<string> {
  * sections. An archived one is brought back, its text as it was.
  * Says whether it made the pantry.
  */
-async function ensurePantry(ctx: ToolsContext): Promise<boolean> {
+async function ensurePantry(ctx: ToolsContext): Promise<boolean | 'moved'> {
   return ctx.db.runTransaction(async (tx) => {
+    // Read in the transaction (2026-12-06, review of #398): a move that
+    // commits after update_pantry's first look must not leave the
+    // archived note unarchived, nor a fresh one made beside the stock.
+    if (await pantryMoved(ctx, tx)) return 'moved';
     const ref = ctx.notes().doc(PANTRY_ID);
     const doc = await ctx.readNote(PANTRY_ID, tx);
     if (doc.exists) {
@@ -1175,7 +1179,8 @@ export async function getPantry(ctx: ToolsContext, _args: object = {}) {
       id: PANTRY_ID,
       exists: true,
       moved: true,
-      items: stockItems(ings.list).map(({ id: _, also, ...p }) =>
+      // Never bought is not on hand, as On hand shows it (review of #398).
+      items: stockItems(ings.list.filter((i) => !i.never)).map(({ id: _, also, ...p }) =>
         also.length ? { ...p, also } : p,
       ),
       out: ings.list.filter((i) => i.stock === 'out').map((i) => i.names[0]),
@@ -1218,7 +1223,7 @@ export async function updatePantry(
     return { changed: true, ...(await getPantry(ctx)) };
   }
   // Moved (#392 stage 3): the ingredients' stock, never the old note.
-  if (await pantryMoved(ctx)) {
+  const toStock = async () => {
     const ings = await ingredientsOf(ctx);
     const idOf = await ctx.codec.keyed(
       'ingredient',
@@ -1237,8 +1242,12 @@ export async function updatePantry(
       summary: `On hand: ${parts.join('; ')}`,
     });
     return { changed: plan.writes.length > 0 || also.length > 0, ...(await getPantry(ctx)) };
-  }
+  };
+  if (await pantryMoved(ctx)) return toStock();
+  // The mark read again inside ensurePantry's transaction (review of
+  // #398); a move after it archives the note, which editBody refuses.
   const made = await ensurePantry(ctx);
+  if (made === 'moved') return toStock();
   const ings = await ingredientsOf(ctx);
   const result = await ctx.editBody(
     PANTRY_ID,

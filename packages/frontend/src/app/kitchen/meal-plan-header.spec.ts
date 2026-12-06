@@ -27,7 +27,11 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
     listId: signal<string | undefined>('g1'),
     replan: vi.fn(() => ({ added: 2, removed: 0 })),
     makeList: vi.fn(() => 'g1'),
-    made: vi.fn(() => ['onions']),
+    made: vi.fn((): { done: string[] } | { held: string } => ({ done: ['onions'] })),
+    onHandStatus: signal(''),
+    onHandRefused: signal<string | undefined>(undefined),
+    onHandHeld: signal<unknown[]>([]),
+    retryOnHand: vi.fn(),
     itemKey: signal(matchKey),
     notShopped: signal(new Set<string>()),
   };
@@ -436,6 +440,23 @@ describe('MealPlanHeader (#129)', () => {
     input.value = 'dandan noodles from Ma’s';
     buttonNamed(again.el, 'Save').click();
     expect(again.edits.pop()).toContain('- [x] Tue dinner: delivery\n  - dandan noodles from Ma’s');
+  });
+
+  // Review of #398 (2026-12-06): a made dinner held, never dropped, while
+  // this device cannot tell where on hand is; the held line says so.
+  it('says a made dinner is held, and never that nothing was used', async () => {
+    const { el, fixture, grocery } = await render('- [ ] Mon dinner: [[Dal]]\n');
+    grocery.made.mockReturnValueOnce({ held: 'Held.' });
+    grocery.onHandStatus.set('1 change to On hand is held until this device has opened your data.');
+    const box = el.querySelector<HTMLInputElement>('input[aria-label="Made Mon dinner, Oct 19"]')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(grocery.made).toHaveBeenCalled();
+    expect(el.textContent).not.toContain('Used up');
+    expect(el.querySelector('app-on-hand-held [role="status"]')?.textContent?.trim()).toBe(
+      '1 change to On hand is held until this device has opened your data.',
+    );
   });
 
   it('ticks a dinner made, and notes a recipe’s in its Notes too', async () => {
