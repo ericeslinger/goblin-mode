@@ -285,6 +285,9 @@ describe('the week', () => {
     // By id, as a week's record holds it.
     const byId = [{ made: false, dishes: [{ recipe: 'recipe-fish-of-the-week' }] }];
     expect(shoppingWeek(today, 'Mon', [{ start: '2026-12-14', slots: byId }])).toBe('2026-12-07');
+    // Typed by hand in another case, it is the placeholder all the same.
+    const typed = planSlots('- [ ] Thu dinner: [[fish of the week]]\n', '2026-12-14');
+    expect(shoppingWeek(today, 'Mon', [{ start: '2026-12-14', slots: typed }])).toBe('2026-12-07');
     // A real dish beside it is a week planned.
     const both = planSlots(
       '- [ ] Thu dinner: [[Fish of the week]]\n- [ ] Fri dinner: [[Chili]]\n',

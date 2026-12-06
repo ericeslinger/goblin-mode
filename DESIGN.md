@@ -2243,9 +2243,12 @@ own at `/settings/<page>`:
   on) and Version, with Check for updates.
   Check for updates does not take the service worker's word for
   there being nothing newer (2026-12-06): the worker answers "no
-  update" both when this is the newest build and when it could not
-  fetch a newer one whole, and Eric's phone sat two deploys behind
-  while the page said it had the latest. The page the server has now
+  update" when this is the newest build, when it could not fetch a
+  newer one whole, and when it fetched one already in the background
+  and only waits to be told to use it, which is how Eric's phone sat
+  two deploys behind while the page said it had the latest. A version
+  waiting is taken first and the page reloads into it. Offline reads
+  as could not check, never as latest. Then the page the server has now
   is read past the worker (`ngsw-bypass`) and its main script set
   beside this page's own; when they differ the page says a newer
   version is out that this device could not fetch, with the worker's

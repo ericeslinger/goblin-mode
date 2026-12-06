@@ -25,7 +25,11 @@ export const servedPage = {
   read: async (): Promise<string | undefined> => {
     try {
       // `ngsw-bypass` is Angular's own way past its worker.
-      const res = await fetch(`/?ngsw-bypass=true&at=${Date.now()}`, { cache: 'no-store' });
+      // Ten seconds at most: a hung connection must not hold the button.
+      const res = await fetch(`/?ngsw-bypass=true&at=${Date.now()}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
       return res.ok ? await res.text() : undefined;
     } catch {
       return undefined;
@@ -37,8 +41,10 @@ export const servedPage = {
  * Looks for a newer version, and does not take the worker's word for
  * there being none: Angular's `checkForUpdate` answers false both when
  * this is the newest build and when a newer one could not be fetched
- * whole, so the page the server has now is read too, and its main
- * script set beside this page's own.
+ * whole, and also when it fetched one already and only waits to be
+ * told to use it. So a version waiting is taken first, and then the
+ * page the server has now is read and its main script set beside this
+ * page's own.
  */
 @Injectable({ providedIn: 'root' })
 export class AppUpdate {
@@ -52,18 +58,27 @@ export class AppUpdate {
     const heard = updates.versionUpdates?.subscribe((e) => {
       if (e.type === 'VERSION_INSTALLATION_FAILED') why = e.error;
     });
-    let threw = false;
     try {
       if (await updates.checkForUpdate()) return { state: 'ready' };
     } catch (err) {
-      threw = true;
       why ??= err instanceof Error ? err.message : String(err);
     } finally {
       heard?.unsubscribe();
     }
+    // A newer build the worker fetched in the background, on its own,
+    // is one it "has": `checkForUpdate` answers false for it, and
+    // nothing switched this page to it (review of #402). Taking it is
+    // the update Eric's phone was waiting for.
+    try {
+      if (await updates.activateUpdate()) return { state: 'ready' };
+    } catch (err) {
+      why ??= err instanceof Error ? err.message : String(err);
+    }
     const served = mainScriptOf((await servedPage.read()) ?? '');
     const own = this.ownMain();
-    if (!served) return threw || why ? { state: 'offline' } : { state: 'latest' };
+    // Not "latest" on the worker's word alone: offline it says "no
+    // update" too.
+    if (!served) return { state: 'offline' };
     if (own && served !== own) return { state: 'stuck', ...(why ? { why } : {}) };
     return { state: 'latest' };
   }

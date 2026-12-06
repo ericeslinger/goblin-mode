@@ -50,13 +50,21 @@ describe('AppUpdate', () => {
 
   it('is the latest when the server names this page’s own script', async () => {
     vi.spyOn(servedPage, 'read').mockResolvedValue(page('main-OLD111.js'));
-    const app = setup({ isEnabled: true, checkForUpdate: async () => false });
+    const app = setup({
+      isEnabled: true,
+      checkForUpdate: async () => false,
+      activateUpdate: async () => false,
+    });
     expect(await app.check()).toEqual({ state: 'latest' });
   });
 
   it('is stuck when the server has a newer build the worker did not take', async () => {
     vi.spyOn(servedPage, 'read').mockResolvedValue(page('main-NEW222.js'));
-    const app = setup({ isEnabled: true, checkForUpdate: async () => false });
+    const app = setup({
+      isEnabled: true,
+      checkForUpdate: async () => false,
+      activateUpdate: async () => false,
+    });
     expect(await app.check()).toEqual({ state: 'stuck' });
   });
 
@@ -74,6 +82,15 @@ describe('AppUpdate', () => {
     expect(await app.check()).toEqual({ state: 'stuck', why: 'Quota exceeded' });
   });
 
+  it('takes a newer version the worker fetched already', async () => {
+    const read = vi.spyOn(servedPage, 'read').mockResolvedValue(page('main-NEW222.js'));
+    const activateUpdate = vi.fn(async () => true);
+    const app = setup({ isEnabled: true, checkForUpdate: async () => false, activateUpdate });
+    expect(await app.check()).toEqual({ state: 'ready' });
+    expect(activateUpdate).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('is offline when the check throws and the server cannot be read', async () => {
     vi.spyOn(servedPage, 'read').mockResolvedValue(undefined);
     const app = setup({
@@ -85,9 +102,13 @@ describe('AppUpdate', () => {
     expect(await app.check()).toEqual({ state: 'offline' });
   });
 
-  it('keeps the latest when the server cannot be read and nothing failed', async () => {
+  it('is offline, never the latest, when the server cannot be read', async () => {
     vi.spyOn(servedPage, 'read').mockResolvedValue(undefined);
-    const app = setup({ isEnabled: true, checkForUpdate: async () => false });
-    expect(await app.check()).toEqual({ state: 'latest' });
+    const app = setup({
+      isEnabled: true,
+      checkForUpdate: async () => false,
+      activateUpdate: async () => false,
+    });
+    expect(await app.check()).toEqual({ state: 'offline' });
   });
 });

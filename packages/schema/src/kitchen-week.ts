@@ -292,6 +292,16 @@ export function weekDishes(
 }
 
 /**
+ * Whether a dish is one Eric planned: not the fish placeholder, by its
+ * name as a plan note links it (in any case) or by its id.
+ */
+function isPlanned(dish: unknown): boolean {
+  const recipe = (dish as { recipe?: unknown } | null)?.recipe;
+  if (typeof recipe !== 'string') return true;
+  return recipe !== FISH_ID && normalizeName(recipe) !== normalizeName(FISH_NAME);
+}
+
+/**
  * The week the Shopping screen shops for: the latest week, from this
  * week on, whose plan has a dish not yet made, else this week's, as the
  * list followed the newest week planned before (#207). The fish
@@ -299,12 +309,6 @@ export function weekDishes(
  * next week's note, made with only it, took Shopping to an empty list
  * while this week's was still to buy.
  */
-/** Whether a dish is one Eric planned: not the fish placeholder, by its name or its id. */
-function isPlanned(dish: unknown): boolean {
-  const recipe = (dish as { recipe?: unknown } | null)?.recipe;
-  return recipe !== FISH_NAME && recipe !== FISH_ID;
-}
-
 export function shoppingWeek(
   today: number,
   weekStart: Weekday,
