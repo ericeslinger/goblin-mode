@@ -110,10 +110,37 @@ describe('planning a recipe', () => {
     const made = planner.plan(body('1 tsp salt'));
     planner.accept(made);
     // Another tab made "onions" meanwhile: "1 onion" is only probably it.
-    planner.refresh([{ id: ingredientId(key, 'onions'), names: ['onions'] }]);
+    // The read comes after the run's commit, so it holds the salt made.
+    const salt = { id: made.creates[0].id, names: made.creates[0].names };
+    planner.refresh([salt, { id: ingredientId(key, 'onions'), names: ['onions'] }]);
     const next = planner.plan(body('1 onion', '2 tsp salt'));
     expect(next.creates).toEqual([]);
     expect(next.counts).toMatchObject({ probably: 1, exact: 1 });
+  });
+
+  // N3 (#392 stage 3, carried from the review of #397): an ingredient
+  // the run made and someone deleted since is gone from the run too, so
+  // no line is tied to its id; the next recipe naming it makes it again.
+  it('drops what it made that a read no longer holds', () => {
+    const planner = new KitchenMigrationPlanner([], {}, keys);
+    const made = planner.plan(body('1 tsp salt'));
+    planner.accept(made);
+    planner.refresh([]);
+    const next = planner.plan(body('2 tsp salt'));
+    expect(next.creates.map((c) => c.id)).toEqual([made.creates[0].id]);
+    expect(next.counts).toMatchObject({ none: 1, exact: 0 });
+    expect(planner.ingredients()).toEqual([]);
+  });
+
+  // N2 (#392 stage 3): the derived id is held by an ingredient that no
+  // longer names the item (renamed), so the line is left to check,
+  // never tied to it by id.
+  it('never ties a line by id to an ingredient that no longer names it', () => {
+    const renamed = { id: ingredientId(key, 'shallots'), names: ['echalion'] };
+    const plan = new KitchenMigrationPlanner([renamed], {}, keys).plan(body('2 shallots'));
+    expect(plan.ties).toEqual({});
+    expect(plan.creates).toEqual([]);
+    expect(plan.counts).toMatchObject({ probably: 1, none: 0 });
   });
 
   it('makes one ingredient for an item many recipes name, once accepted', () => {

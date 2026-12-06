@@ -5,7 +5,8 @@ import { Router, provideRouter } from '@angular/router';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 import { NOW } from '../platform/platform';
 import { RemindersService } from '../reminders/reminders.service';
-import { FakeNotes, noteRecord } from '../testing/fakes';
+import { FakeIngredients, FakeNotes, noteRecord } from '../testing/fakes';
+import { IngredientsService } from './ingredients.service';
 import { GroceryService } from './grocery.service';
 import { MealPlanHeader } from './meal-plan-header';
 
@@ -28,6 +29,7 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
     makeList: vi.fn(() => 'g1'),
     made: vi.fn(() => ['onions']),
     itemKey: signal(matchKey),
+    notShopped: signal(new Set<string>()),
   };
   TestBed.configureTestingModule({
     imports: [MealPlanHeader],
@@ -36,6 +38,7 @@ async function render(body: string, extra: NoteRecord[] = [], periodStart = STAR
       { provide: NotesService, useValue: notes },
       { provide: RemindersService, useValue: reminders },
       { provide: GroceryService, useValue: grocery },
+      { provide: IngredientsService, useValue: new FakeIngredients() },
       { provide: NOW, useValue: () => T },
     ],
   });
@@ -457,8 +460,10 @@ describe('MealPlanHeader (#129)', () => {
       kind: 'recipe',
       title: 'Soup',
     };
-    const pantry: NoteRecord = { ...noteRecord('pantry', '- onions\n'), kind: 'pantry' };
-    const { el, fixture, edits } = await render('- [ ] Mon dinner:\n', [soup, pantry]);
+    const { el, fixture, edits, grocery } = await render('- [ ] Mon dinner:\n', [soup]);
+    // What is on hand comes from GroceryService (the pantry note, or
+    // stock once moved, #392 stage 3).
+    grocery.notShopped.set(new Set(['onions']));
     buttonNamed(el, 'Change Mon dinner, Oct 19: nothing planned').click();
     await fixture.whenStable();
     // Dal has no ingredients written yet, so only Soup is suggested.

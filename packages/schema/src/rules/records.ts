@@ -16,9 +16,12 @@ import {
   type RecordBound,
   type RecordDef,
   type RecordMapDef,
+  fenceKind,
+  fenceOnce,
   fieldOptional,
   isCollectionHome,
   recordDefProblems,
+  recordIdPattern,
 } from '../records/def';
 
 export const RECORDS_BEGIN =
@@ -128,14 +131,27 @@ function matchBlock(def: RecordDef, home: CollectionHome): string {
 
 /** The note rules' part: the fence and the meta kinds. */
 function noteFunctions(records: readonly RecordDef[]): string {
-  const fenced = [...new Set(records.flatMap((d) => d.fences))];
-  const fence = fenced.length
+  const fences = records.flatMap((d) => d.fences);
+  const always = [...new Set(fences.filter((f) => fenceOnce(f) === undefined).map(fenceKind))];
+  const once = fences
+    .filter((f) => fenceOnce(f) !== undefined && !always.includes(fenceKind(f)))
+    .map((f) => ({ kind: fenceKind(f), once: fenceOnce(f)! }));
+  const tests = [
+    ...(always.length ? [`!(kind in ${quote(always)})`] : []),
+    // A gardener's own mark, read only for a note of that kind (2026-12-06).
+    ...once.map(
+      (f) =>
+        `!(kind == '${f.kind}'\n      && exists(/databases/$(database)/documents/users/$(uid)/${f.once}))`,
+    ),
+  ];
+  const fence = tests.length
     ? [
         `// Note kinds now held as records (the cutover fence): no new note`,
         `// of these, nor a note turned into one; old ones read, change and`,
-        `// go to Trash as ever.`,
+        `// go to Trash as ever. A kind fenced once a gardener's move has`,
+        `// run is fenced only while that move's mark exists.`,
         `function isNoteKindOpen(kind) {`,
-        `  return !(kind in ${quote(fenced)});`,
+        `  return ${tests.join('\n    && ')};`,
         `}`,
       ]
     : [
@@ -191,6 +207,20 @@ export function recordsBlock(
   for (const n of names) if (names.indexOf(n) !== names.lastIndexOf(n)) problems.push(`${n} twice`);
   if (records.some((d) => !isCollectionHome(d.home)) && !noteFields.includes('meta')) {
     problems.push('note meta is registered, but Note has no meta field');
+  }
+  // A fence's mark is a registered record's document (2026-12-06).
+  for (const d of records) {
+    for (const f of d.fences) {
+      const once = fenceOnce(f);
+      if (once === undefined) continue;
+      const [collection, id] = once.split('/');
+      const home = records.find(
+        (r) => isCollectionHome(r.home) && r.home.collection === collection,
+      );
+      if (!home || !recordIdPattern(home)!.test(id ?? '')) {
+        problems.push(`${d.name}: fence ${fenceKind(f)} waits for ${once}, no registered record`);
+      }
+    }
   }
   // A definition at odds with itself shapes no rules.
   if (problems.length) return { block: '', problems };

@@ -60,8 +60,8 @@ export interface RecordWriteOpts {
 export interface RecordAccess<T> {
   /** Record `id`, read as the app reads it; undefined when there is none. */
   get(id: string, tx?: Transaction): Promise<RecordRead<T> | undefined>;
-  /** The records `q` finds. */
-  query(q?: RecordQuery): Promise<RecordRead<T>[]>;
+  /** The records `q` finds; in `tx`, read as the transaction's (#392 stage 3). */
+  query(q?: RecordQuery, tx?: Transaction): Promise<RecordRead<T>[]>;
   /**
    * Merges `set` into record `id` and deletes the dotted paths in
    * `remove`, sealed, checked whole, in one transaction with an activity
@@ -293,12 +293,12 @@ export function recordsOf(
         return data === undefined ? undefined : read<T>(def, id, data);
       },
 
-      async query(q = {}) {
+      async query(q = {}, tx) {
         let query: Query = collection;
         for (const [field, op, value] of q.where ?? []) query = query.where(field, op, value);
         if (q.orderBy) query = query.orderBy(q.orderBy[0], q.orderBy[1] ?? 'asc');
         if (q.limit !== undefined) query = query.limit(q.limit);
-        const snap = await query.get();
+        const snap = await (tx ? tx.get(query) : query.get());
         return Promise.all(snap.docs.map((d) => read<T>(def, d.id, d.data())));
       },
 

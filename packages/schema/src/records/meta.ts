@@ -57,7 +57,11 @@ export interface NoteMetaWrite {
  * (2026-12-06, review of #397): a required map a meta must hold with
  * nothing in it (a recipe marked done with no ingredient lines). Only a
  * writer inside a transaction that read the note may name one, so the
- * empty map can wipe no other device's entries.
+ * empty map can wipe no other device's entries. A map `stored` holds
+ * is kept as it is, never emptied; and (2026-12-06, #392 stage 3,
+ * carried from the review of #397) naming a field `stored` holds as
+ * something other than a map, one `set` gives entries, or one that is
+ * not a map the meta must hold throws, rather than send `{}` over it.
  */
 export function noteMetaWrite(
   def: RecordDef,
@@ -68,6 +72,16 @@ export function noteMetaWrite(
 ): NoteMetaWrite {
   if (isCollectionHome(def.home)) throw new RangeError(`${def.name} is not note meta`);
   const kind = def.home.metaOf;
+  for (const field of empty) {
+    const given = set[field];
+    const had = stored?.[field];
+    if ((had !== undefined && !isMap(had)) || (isMap(given) && Object.keys(given).length)) {
+      throw new RangeError(`${def.name}: ${field} is there, so it is never written empty`);
+    }
+    if (!requiredMaps(def).includes(field)) {
+      throw new RangeError(`${def.name}: ${field} is not a map it must hold`);
+    }
+  }
   const dotted = dottedKeys(set);
   if (dotted.length)
     throw new RangeError(`${def.name}: keys cannot hold a dot: ${dotted.join(', ')}`);

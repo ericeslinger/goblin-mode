@@ -118,6 +118,39 @@ describe('recordsBlock', () => {
     );
   });
 
+  // #392 stage 3 (2026-12-06): a kind fenced only once the gardener's
+  // move has run, by its mark, a registered record's document.
+  it('fences a kind once a mark exists, and refuses a mark no record holds', () => {
+    const mark = defineRecord({
+      ...week,
+      name: 'Move',
+      home: { collection: 'moves', id: { pattern: 'pantry' } },
+      example: (now) => ({ ...week.example(now), id: 'pantry' }),
+    });
+    const once = defineRecord({
+      ...week,
+      name: 'Plan',
+      fences: ['mealplan', { kind: 'pantry', once: 'moves/pantry' }],
+    });
+    const { block: out, problems } = block([mark, once]);
+    expect(problems).toEqual([]);
+    expect(out.replace(/\s+/g, ' ')).toContain(
+      "return !(kind in ['mealplan']) && !(kind == 'pantry' && " +
+        'exists(/databases/$(database)/documents/users/$(uid)/moves/pantry));',
+    );
+    expect(block([once]).problems).toContain(
+      'Plan: fence pantry waits for moves/pantry, no registered record',
+    );
+    const wrongId = defineRecord({ ...once, fences: [{ kind: 'pantry', once: 'moves/other' }] });
+    expect(block([mark, wrongId]).problems).toContain(
+      'Plan: fence pantry waits for moves/other, no registered record',
+    );
+    // The committed rules fence the pantry so.
+    expect(rules).toContain(
+      '&& exists(/databases/$(database)/documents/users/$(uid)/kitchenMoves/pantry)',
+    );
+  });
+
   it('holds a note’s meta to the registered kinds, each with a v that never decreases', () => {
     const { block: out, problems } = block([meta]);
     expect(problems).toEqual([]);

@@ -17,9 +17,7 @@ import {
   addDish,
   addSlotNote,
   localDate,
-  PANTRY_ID,
   type Suggestion,
-  onHand,
   suggestRecipes,
   mealLabel,
   normalizeName,
@@ -34,6 +32,7 @@ import { Icon } from '../home/icon';
 import { NOW } from '../platform/platform';
 import { readPlan, weekLabel, wordlessLine } from './kitchen-lines';
 import { GroceryService } from './grocery.service';
+import { IngredientsService } from './ingredients.service';
 import { RemindersService } from '../reminders/reminders.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
 
@@ -534,6 +533,7 @@ export class MealPlanHeader {
 
   private readonly notes = inject(NotesService);
   protected readonly grocery = inject(GroceryService);
+  private readonly ingredients = inject(IngredientsService);
   private readonly router = inject(Router);
   private readonly reminders = inject(RemindersService);
   private readonly now = inject(NOW);
@@ -583,10 +583,12 @@ export class MealPlanHeader {
       .sort((a, b) => a.title.localeCompare(b.title)),
   );
 
-  /** The pantry's items, for suggestions (#132). */
-  private readonly have = computed(() =>
-    onHand(this.notes.find(PANTRY_ID)?.body ?? '', this.grocery.itemKey()),
-  );
+  /**
+   * What is on hand, for suggestions (#132): the pantry's items, or the
+   * ingredients' stock once the pantry has moved (#392 stage 3), and
+   * what is never bought.
+   */
+  private readonly have = computed(() => this.grocery.notShopped());
 
   /** The top three recipes to cook on a slot's day (#132), keyed as the list keys. */
   protected suggestionsFor(s: Slot): Suggestion[] {
@@ -706,6 +708,11 @@ export class MealPlanHeader {
    * on its opening line.
    */
   protected openPantry(): void {
+    // Moved (#392 stage 3), or not heard yet: the tab, never the old note.
+    if (this.ingredients.pantryMoved() !== false) {
+      void this.router.navigate(['/kitchen/pantry']);
+      return;
+    }
     const id = this.notes.ensurePantry();
     void this.router.navigate(id ? ['/n', id] : ['/kitchen/pantry']);
   }

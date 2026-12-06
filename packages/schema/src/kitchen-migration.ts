@@ -21,11 +21,13 @@ import {
   type IngredientNames,
   type NamesIndex,
   type RecipePins,
+  type Stock,
   isPinned,
   namesIndex,
   resolveItem,
 } from './ingredients';
 import { matchKey } from './match';
+import { type StockIngredient, type StockWrite, pantryLines } from './pantry';
 import { ingredients as recipeLines } from './recipes';
 
 /** How a run's recipe lines resolved, by how; never a name. */
@@ -34,7 +36,10 @@ export interface MigrationItemCounts {
   exact: number;
   /** By another of its names. */
   otherName: number;
-  /** Only probably, or by a name two ingredients claim: left for Eric to pin. */
+  /**
+   * Only probably, by a name two ingredients claim, or a name whose id
+   * an ingredient that does not name it holds: left for Eric to pin.
+   */
   probably: number;
   /** Matching nothing: an ingredient is made for each. */
   none: number;
@@ -104,8 +109,6 @@ const copy = (i: IngredientNames): IngredientNames => ({
 export class KitchenMigrationPlanner {
   private readonly known: IngredientNames[];
   private index: NamesIndex;
-  /** Ids this run made, kept across a refresh that does not hold them yet. */
-  private readonly made = new Set<string>();
 
   constructor(
     existing: readonly IngredientNames[],
@@ -119,13 +122,14 @@ export class KitchenMigrationPlanner {
 
   /**
    * Kitchen's ingredients as read again mid-run (another tab, an edit;
-   * 2026-12-06, review of #397): they replace what the run knew, but for
-   * those it made that the read does not hold.
+   * 2026-12-06, review of #397): they replace what the run knew. A read
+   * comes after the commits before it, so it holds every ingredient the
+   * run made that is still there; one deleted meanwhile is gone from the
+   * index too (2026-12-06, #392 stage 3, carried from the review of #397:
+   * before, the run kept it, and tied lines to a gone id).
    */
   refresh(existing: readonly IngredientNames[]): void {
-    const read = new Set(existing.map((i) => i.id));
-    const mine = this.known.filter((i) => this.made.has(i.id) && !read.has(i.id));
-    this.known.splice(0, this.known.length, ...existing.map(copy), ...mine);
+    this.known.splice(0, this.known.length, ...existing.map(copy));
     this.index = namesIndex(this.known);
   }
 
@@ -162,19 +166,25 @@ export class KitchenMigrationPlanner {
         counts.probably++;
         continue;
       }
-      counts.none++;
       const name = this.nameOf(r.item || line.item)
         .replace(/\s+/g, ' ')
         .trim();
       if (!name) continue;
       const id = this.keys.ingredientId(name);
-      if (!creates.has(id) && !local.some((i) => i.id === id)) {
-        const section = this.sections[r.key]?.trim();
-        const names = matchKey(name) === r.key ? [name] : [name, r.item];
-        creates.set(id, { id, name, names, ...(section ? { section } : {}) });
-        local.push({ id, names });
-        index = namesIndex(local);
+      // The id the name derives is held by an ingredient that does not
+      // name the line (one renamed since it was made, its id fixed for
+      // life): never tied to it, left for Eric as a near one is
+      // (2026-12-06, #392 stage 3, carried from the review of #397).
+      if (local.some((i) => i.id === id)) {
+        counts.probably++;
+        continue;
       }
+      counts.none++;
+      const section = this.sections[r.key]?.trim();
+      const names = matchKey(name) === r.key ? [name] : [name, r.item];
+      creates.set(id, { id, name, names, ...(section ? { section } : {}) });
+      local.push({ id, names });
+      index = namesIndex(local);
       ties[k] = id;
     }
     // A pin stands, its line in the text or not; only ties go.
@@ -182,13 +192,129 @@ export class KitchenMigrationPlanner {
     return { ties, stale, creates: [...creates.values()], counts };
   }
 
+  /** The ingredients the run knows now: those read, and those it made or would make. */
+  ingredients(): IngredientNames[] {
+    return this.known.map(copy);
+  }
+
   /** Takes `plan`'s new ingredients into the run, for the recipes after it. */
   accept(plan: RecipeMigration): void {
     if (!plan.creates.length) return;
     for (const c of plan.creates) {
-      this.made.add(c.id);
       if (!this.known.some((i) => i.id === c.id)) this.known.push({ id: c.id, names: c.names });
     }
     this.index = namesIndex(this.known);
   }
+}
+
+// ---------------------------------------------------------------------
+// The pantry part (#392 stage 3, 2026-12-06; DESIGN.md, Kitchen, Moving
+// Kitchen to its new data, The pantry): what the move does to the
+// pantry note's lines, pure, so the dry run and the run count alike.
+
+/** What the pantry's move does or would do, in counts; never a name or a line. */
+export interface PantryMoveCounts {
+  /** Item lines in the pantry. */
+  items: number;
+  /** Items moved into an ingredient Kitchen had, by one of its names, exactly. */
+  matched: number;
+  /** Ingredients made for items none had. */
+  created: number;
+  /** Of those, made for an item only near another ingredient's name ("onion" by "onions"). */
+  near: number;
+  /**
+   * Items not moved: a name two ingredients claim, or one whose id an
+   * ingredient that does not name it holds. They stay in the note.
+   */
+  left: number;
+  /** Lines that are not items, by kind; they stay in the note. */
+  notItems: { headings: number; checkboxes: number; other: number };
+}
+
+export const noPantry = (): PantryMoveCounts => ({
+  items: 0,
+  matched: 0,
+  created: 0,
+  near: 0,
+  left: 0,
+  notItems: { headings: 0, checkboxes: 0, other: 0 },
+});
+
+/**
+ * The pantry's move (design 7.3): each item line becomes its
+ * ingredient's `stock`, `always` where the line says so and `have`
+ * otherwise; its `amount` from after its colon; its `section` from its
+ * heading (Other, the pantry's catch-all, is none), set only on an
+ * ingredient that has none. An item goes into the ingredient that has
+ * its name, as first or other name, exactly; a name two ingredients
+ * claim is left in the note and counted, never put into either; a name
+ * only near another's ("probably") makes an ingredient of its own,
+ * never merged into the near one, unless its derived id is held, when
+ * it is left too. Two lines for one ingredient make one write: always
+ * wins, the first amount is kept. An ingredient already `always` stays
+ * so. `nameOf` reads an item as an ingredient's name (a link's brackets
+ * off); `idOf` derives the id a name makes (`ingredientId` with the key).
+ */
+export function planPantryMove(
+  body: string,
+  existing: readonly StockIngredient[],
+  idOf: (name: string) => string,
+  nameOf: (item: string) => string = (item) => item,
+): { writes: StockWrite[]; counts: PantryMoveCounts } {
+  const read = pantryLines(body);
+  const counts = noPantry();
+  counts.notItems = { headings: read.headings, checkboxes: read.checkboxes, other: read.other };
+  const known: StockIngredient[] = existing.map((i) => ({ ...i, names: [...i.names] }));
+  const had = new Set(known.map((i) => i.id));
+  let index = namesIndex(known);
+  const writes = new Map<string, StockWrite>();
+  for (const p of read.items) {
+    const name = nameOf(p.item).replace(/\s+/g, ' ').trim();
+    if (!name || !matchKey(name)) {
+      counts.notItems.other++;
+      continue;
+    }
+    counts.items++;
+    const heading = nameOf(p.section).replace(/\s+/g, ' ').trim();
+    const section = heading && !/^other$/i.test(heading) ? heading : undefined;
+    const r = resolveItem(name, index);
+    let id: string | undefined;
+    if (r.how === 'exact' || r.how === 'other name') {
+      id = r.ingredient!;
+      if (had.has(id) && !writes.has(id)) counts.matched++;
+    } else if (r.how === 'probably' && index.clashes.has(r.key)) {
+      counts.left++;
+      continue;
+    } else {
+      const made = idOf(name);
+      if (index.canonical.has(made) || known.some((i) => i.id === made)) {
+        counts.left++;
+        continue;
+      }
+      id = made;
+      known.push({ id, names: [name], ...(section ? { section } : {}) });
+      index = namesIndex(known);
+      counts.created++;
+      if (r.how === 'probably') counts.near++;
+      writes.set(id, { id, create: { names: [name], ...(section ? { section } : {}) } });
+    }
+    const ing = known.find((i) => i.id === id)!;
+    const w = writes.get(id) ?? { id };
+    const always = p.always || ing.stock === 'always' || w.stock === 'always';
+    const stock: Stock = always ? 'always' : 'have';
+    const amount = always ? undefined : (w.amount ?? p.amount ?? undefined);
+    writes.set(id, {
+      ...w,
+      stock,
+      ...(amount ? { amount } : {}),
+      ...(!w.create && section && !ing.section && !w.section ? { section } : {}),
+    });
+    if (always) {
+      const w2 = writes.get(id)!;
+      delete w2.amount;
+      // An amount the ingredient had is taken off: always has none.
+      if (ing.amount !== undefined) w2.amount = null;
+    }
+  }
+  return { writes: [...writes.values()], counts };
 }

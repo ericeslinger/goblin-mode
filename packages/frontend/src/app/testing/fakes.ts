@@ -16,10 +16,13 @@ import {
   moduleOn,
   nameIndex,
   namesIndex,
+  neverBought,
   orderAfter,
   orderBefore,
   paths,
   planId,
+  type StockWrite,
+  stockOnHand,
 } from '@mossgoblin/schema';
 import type { User } from 'firebase/auth';
 import { RunsService } from '../agent/runs.service';
@@ -407,6 +410,45 @@ export class FakeIngredients {
   });
   retry = vi.fn((_key: string) => undefined);
   discard = vi.fn((_key: string) => undefined);
+  /** Whether the pantry has moved to stock (#392 stage 3): not, unless a spec says so. */
+  readonly pantryMoved = signal<boolean | undefined>(false);
+  readonly onHand = computed(() => stockOnHand(this.all(), this.index()));
+  readonly never = computed(() => neverBought(this.all(), this.index()));
+  readonly idOf = signal<((name: string) => string) | undefined>(
+    (name: string) =>
+      `i-${matchKey(name)
+        .replace(/[^a-z0-9]/g, '')
+        .padEnd(22, '0')
+        .slice(0, 22)}`,
+  );
+  readonly pinKey = signal<((text: string) => string) | undefined>(undefined);
+  /** Stock writes, laid over the list as the records store would. */
+  applyStock = vi.fn((writes: readonly StockWrite[]): string | undefined => {
+    this.list.update((l) => {
+      let next = [...l];
+      for (const w of writes) {
+        if (w.create && !next.some((i) => i.id === w.id)) {
+          next.push({
+            id: w.id,
+            names: [...w.create.names],
+            ...(w.create.section ? { section: w.create.section } : {}),
+            held: false,
+          } as IngredientRow);
+        }
+        next = next.map((i) => {
+          if (i.id !== w.id) return i;
+          const out = { ...i } as IngredientRow & Record<string, unknown>;
+          if (w.stock) out.stock = w.stock;
+          if (w.amount === null) delete out.amount;
+          else if (w.amount !== undefined) out.amount = w.amount;
+          if (w.section) out.section = w.section;
+          return out;
+        });
+      }
+      return next;
+    });
+    return undefined;
+  });
   readonly losers = computed(() => {
     const out = new Map<string, string>();
     for (const ids of this.index().clashes.values()) {

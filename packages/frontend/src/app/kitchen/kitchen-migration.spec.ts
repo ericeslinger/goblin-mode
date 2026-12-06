@@ -2,11 +2,13 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { NotesService } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
-import { FakeNotes, noteRecord } from '../testing/fakes';
+import { FakeIngredients, FakeNotes, noteRecord } from '../testing/fakes';
+import { type IngredientRow, IngredientsService } from './ingredients.service';
 import {
   KITCHEN_MIGRATION_API,
   KitchenMigration,
   type KitchenMigrationResult,
+  type PantryMove,
   dryRunWords,
   runWords,
 } from './kitchen-migration';
@@ -23,15 +25,31 @@ const result = (over: Partial<KitchenMigrationResult> = {}): KitchenMigrationRes
   ...over,
 });
 
-async function render(opts: { online?: boolean; refused?: string[] } = {}) {
+async function render(
+  opts: { online?: boolean; refused?: string[]; pantry?: PantryMove; moved?: boolean } = {},
+) {
   let online = opts.online ?? true;
   const refused = { count: opts.refused?.length ?? 0, ids: opts.refused ?? [] };
   const api = {
-    count: vi.fn(async () => result({ refused })),
-    run: vi.fn(async () => result({ dryRun: false, runId: 'run1', refused })),
+    count: vi.fn(async () => result({ refused, ...(opts.pantry ? { pantry: opts.pantry } : {}) })),
+    run: vi.fn(async () =>
+      result({
+        dryRun: false,
+        runId: 'run1',
+        refused,
+        ...(opts.pantry ? { pantry: { ...opts.pantry, state: 'now' as const } } : {}),
+      }),
+    ),
   };
   const notes = new FakeNotes();
   notes.signIn([{ ...noteRecord('r9', 'Stew'), kind: 'recipe' }]);
+  const ingredients = new FakeIngredients();
+  ingredients.pantryMoved.set(opts.moved ?? false);
+  ingredients.list.set([
+    { id: 'i-rice', names: ['rice'], stock: 'have', amount: 'a bag', section: 'Dry goods' },
+    { id: 'i-salt', names: ['salt'], stock: 'always' },
+    { id: 'i-limes', names: ['limes'], stock: 'out' },
+  ] as IngredientRow[]);
   await TestBed.configureTestingModule({
     imports: [KitchenMigration],
     providers: [
@@ -39,6 +57,7 @@ async function render(opts: { online?: boolean; refused?: string[] } = {}) {
       { provide: KITCHEN_MIGRATION_API, useValue: api },
       { provide: ONLINE, useValue: () => online },
       { provide: NotesService, useValue: notes },
+      { provide: IngredientsService, useValue: ingredients },
     ],
   }).compileComponents();
   const fixture = TestBed.createComponent(KitchenMigration);
@@ -50,6 +69,7 @@ async function render(opts: { online?: boolean; refused?: string[] } = {}) {
   return {
     el,
     api,
+    notes,
     button,
     status,
     goOffline: () => (online = false),
@@ -161,5 +181,68 @@ describe('the words', () => {
       'Stopped for time with 5 recipes to go: press Move Kitchen to its new data again to go on.',
     );
     expect(runWords(result({ todo: 0 }))[0]).toBe('Nothing needed moving.');
+  });
+});
+
+// The pantry's part (#392 stage 3, 2026-12-06).
+describe('KitchenMigration, the pantry', () => {
+  const counts = {
+    items: 5,
+    matched: 2,
+    created: 2,
+    near: 1,
+    left: 1,
+    notItems: { headings: 1, checkboxes: 2, other: 0 },
+  };
+
+  it('counts the pantry beside the recipes, and moves it with them', async () => {
+    const r = await render({ pantry: { state: 'todo', note: true, counts } });
+    await r.click('Move Kitchen to its new data');
+    expect(r.status()).toContain(
+      'On hand: 5 items to move, 2 into ingredients Kitchen has, adding 2 new ingredients (1 only near another’s name).',
+    );
+    expect(r.status()).toContain('1 item would stay in the note');
+    expect(r.status()).toContain(
+      'Lines that are not items stay in the note: 1 empty heading, 2 checkbox lines.',
+    );
+    expect(r.status()).toContain('its text does not change');
+    await r.click('Move it');
+    expect(r.status()).toContain(
+      'Moved On hand: 4 items, 2 ingredients added; the note is archived.',
+    );
+  });
+
+  it('offers the move when only the pantry is left to move', async () => {
+    const r = await render({ pantry: { state: 'todo', note: true, counts } });
+    r.api.count.mockResolvedValueOnce(
+      result({ recipes: 2, done: 2, todo: 0, pantry: { state: 'todo', note: true, counts } }),
+    );
+    await r.click('Move Kitchen to its new data');
+    expect(r.button('Move it')).toBeDefined();
+  });
+
+  it('writes On hand out as a note, by section, once moved', async () => {
+    const hidden = await render();
+    expect(hidden.button('Write On hand out as a note')).toBeUndefined();
+    TestBed.resetTestingModule();
+    const r = await render({ moved: true });
+    await r.click('Write On hand out as a note');
+    const [id, body, fields] = r.notes.create.mock.calls.at(-1)!;
+    expect(body).toBe('## Dry goods\n\n- rice: a bag\n\n## Other\n\n- salt: always\n');
+    expect(fields).toEqual({ title: 'On hand', titleSource: 'user' });
+    expect(r.el.querySelector(`a[href="/n/${id}"]`)!.textContent).toBe('Open it');
+  });
+
+  it('says plainly when the pantry is moved already, or waits for the recipes', () => {
+    const none = { ...counts, items: 0 };
+    expect(
+      dryRunWords(result({ pantry: { state: 'moved', note: false, counts: none } })),
+    ).toContain('On hand is moved already.');
+    expect(runWords(result({ pantry: { state: 'waiting', note: true, counts: none } }))).toContain(
+      'On hand moves once every recipe has: press Move Kitchen to its new data again.',
+    );
+    expect(dryRunWords(result({ pantry: { state: 'todo', note: false, counts: none } }))).toContain(
+      'There is no On hand note: moving would keep On hand on Kitchen’s ingredients.',
+    );
   });
 });

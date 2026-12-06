@@ -32,6 +32,9 @@ import {
   INGREDIENT_WAS_MAX,
   INGREDIENT_TEXT_STORED_MAX,
   IngredientRecord,
+  KitchenMove,
+  PANTRY_MOVED,
+  PantryMeta,
   RECIPE_ITEMS_MAX,
   RECIPE_RUN_MAX,
   RecipeMeta,
@@ -196,6 +199,10 @@ export const IngredientDef = defineRecord({
     amount: { max: INGREDIENT_TEXT_STORED_MAX },
     agent: { min: 1, max: 100 },
   },
+  // The pantry moves to `stock` (#392 stage 3, 2026-12-06): a gardener
+  // whose pantry has moved can make no pantry note again; one whose has
+  // not makes it as before.
+  fences: [{ kind: 'pantry', once: `kitchenMoves/${PANTRY_MOVED}` }],
   example: (now) => ({
     id: EXAMPLE_INGREDIENT,
     data: {
@@ -286,8 +293,59 @@ export const RecipeMetaDef = defineRecord({
   },
 });
 
+/**
+ * The mark a part of Kitchen's move writes (#392 stage 3, 2026-12-06;
+ * ingredients.ts): `kitchenMoves/pantry` once the pantry is stock. The
+ * fence on pantry notes waits for it; the app and the tools read stock
+ * with it and the note without it. Only the move writes it.
+ */
+export const KitchenMoveDef = defineRecord({
+  name: 'KitchenMove',
+  module: 'kitchen',
+  home: { collection: 'kitchenMoves', id: { pattern: PANTRY_MOVED } },
+  schema: KitchenMove,
+  version: 1,
+  upgrade: { 0: (old) => old },
+  bounds: { run: { min: 1, max: RECIPE_RUN_MAX } },
+  example: (now) => ({
+    id: PANTRY_MOVED,
+    data: { v: 1, run: 'run1', movedAt: now(), updatedAt: now() },
+  }),
+  worstCase: (now) => ({
+    id: PANTRY_MOVED,
+    writes: [{ v: 1, run: 'm'.repeat(RECIPE_RUN_MAX), movedAt: now(), updatedAt: now() }],
+  }),
+});
+
+/**
+ * The pantry note's meta once its items moved (#392 stage 3,
+ * 2026-12-06; ingredients.ts): the run that moved them. Written with the
+ * note by the move (`noteMetaWrite`), never by a RecordStore.
+ */
+export const PantryMetaDef = defineRecord({
+  name: 'PantryMeta',
+  module: 'kitchen',
+  home: { metaOf: 'pantry' },
+  schema: PantryMeta,
+  version: 1,
+  upgrade: { 0: (old) => old },
+  bounds: { migrated: { min: 1, max: RECIPE_RUN_MAX } },
+  example: () => ({ id: 'pantry', data: { v: 1, migrated: 'run1' } }),
+  worstCase: () => ({
+    id: 'pantry',
+    writes: [{ v: 1, migrated: 'm'.repeat(RECIPE_RUN_MAX) }],
+  }),
+});
+
 /** Every registered record, in the order the rules give them. */
-export const RECORDS: readonly RecordDef[] = [HabitDef, HabitLogDef, IngredientDef, RecipeMetaDef];
+export const RECORDS: readonly RecordDef[] = [
+  HabitDef,
+  HabitLogDef,
+  IngredientDef,
+  RecipeMetaDef,
+  KitchenMoveDef,
+  PantryMetaDef,
+];
 
 /** The registered record kept in `collection`, if any. */
 export function recordOfCollection(collection: string): RecordDef | undefined {

@@ -7,17 +7,24 @@ import {
   type IngredientChange,
   IngredientDef,
   type IngredientValue,
+  KitchenMoveDef,
+  PANTRY_MOVED,
+  type StockWrite,
   cleanNames,
   ingredientId,
+  recipeItemKey,
   ingredientSections,
   ingredientWrite,
   itemKeyer,
   matchKey,
   namesIndex,
+  neverBought,
+  stockOnHand,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
 import {
   type RecordBatchWrite,
+  type RecordDocQuery,
   type RecordQuery,
   type RecordWrite,
   RecordStores,
@@ -55,20 +62,43 @@ export class IngredientsService {
   private readonly keys = inject(NoteKeyService);
   private readonly modules = inject(ModulesService);
   private readonly store = this.stores.of(IngredientDef);
+  private readonly moves = this.stores.of(KitchenMoveDef);
   private readonly live = signal<RecordQuery<IngredientValue> | undefined>(undefined);
+  private readonly mark = signal<RecordDocQuery<unknown> | undefined>(undefined);
 
   constructor() {
     effect((onCleanup) => {
       const uid = this.auth.user()?.uid;
       if (!uid || !this.modules.kitchen()) return;
       const query = untracked(() => this.store.listen(uid));
+      // The pantry's move mark (#392 stage 3), live through the cache.
+      const moved = untracked(() => this.moves.listenDoc(uid, PANTRY_MOVED));
       this.live.set(query);
+      this.mark.set(moved);
       onCleanup(() => {
         query.stop();
+        moved.stop();
         this.live.set(undefined);
+        this.mark.set(undefined);
       });
     });
   }
+
+  /**
+   * Whether this gardener's pantry has moved to the ingredients' stock
+   * (#392 stage 3, 2026-12-06): the mark `kitchenMoves/pantry`, which
+   * the move writes in the same commit as the stock and the note's
+   * archiving. Undefined until the cache or the server has answered: a
+   * reader of on hand then waits, rather than read the note of a moved
+   * gardener or the stock of one not moved. True, On hand is stock and
+   * the pantry note is never read or written; false, the note, exactly
+   * as before.
+   */
+  readonly pantryMoved = computed<boolean | undefined>(() => {
+    const mark = this.mark();
+    if (!mark?.heard()) return undefined;
+    return mark.read() !== undefined;
+  });
 
   /** Every ingredient read, a held write laid over it. */
   readonly reads = computed(() => this.live()?.reads() ?? []);
@@ -88,6 +118,10 @@ export class IngredientsService {
   readonly itemKey = computed(() => itemKeyer(this.index()));
   /** Where each ingredient with a section files, by key. */
   readonly sections = computed(() => ingredientSections(this.index(), this.all()));
+  /** What is on hand by stock (have or always), keyed as the list keys lines (#392 stage 3). */
+  readonly onHand = computed(() => stockOnHand(this.all(), this.index()));
+  /** What is never bought, keyed as the list keys lines: never put on the list. */
+  readonly never = computed(() => neverBought(this.all(), this.index()));
   /** Writes set aside on this device (refused, or held too long): never their text. */
   readonly failed = computed(() =>
     this.stores.failed().filter((f) => f.collection === 'ingredients'),
@@ -238,6 +272,62 @@ export class IngredientsService {
     }
     return undefined;
   }
+
+  /**
+   * Stock changes (`StockWrite`s, the schema's pantry rules, #392 stage
+   * 3): each a merge of the fields it changes, those that make an
+   * ingredient checked whole, in one batch through the records store,
+   * all or none, never awaited. Held for the key as one batch when it
+   * must be. Gives why not, or undefined.
+   */
+  applyStock(writes: readonly StockWrite[]): Refusal {
+    const uid = this.auth.user()?.uid;
+    if (!uid) return 'One moment: you are not signed in yet.';
+    if (!writes.length) return undefined;
+    const now = new Date();
+    const stamp = { updatedAt: now, updatedBy: 'user' };
+    const batch: RecordBatchWrite[] = writes.map((w) => ({
+      def: IngredientDef,
+      id: w.id,
+      set: {
+        ...(w.create
+          ? {
+              names: w.create.names.slice(0, INGREDIENT_NAMES_MAX),
+              ...(w.create.section ? { section: w.create.section } : {}),
+              createdAt: now,
+            }
+          : {}),
+        ...(w.stock ? { stock: w.stock } : {}),
+        ...(typeof w.amount === 'string' ? { amount: w.amount } : {}),
+        ...(w.section ? { section: w.section } : {}),
+        ...stamp,
+      },
+      ...(w.amount === null ? { remove: ['amount'] } : {}),
+      ...(w.create ? { create: true } : {}),
+    }));
+    try {
+      this.report(this.stores.batch(uid, batch));
+    } catch (err) {
+      console.warn('stock not written', err);
+      return 'Not saved: try again in a moment.';
+    }
+    return undefined;
+  }
+
+  /**
+   * The id a new ingredient called `name` gets on this device, or
+   * undefined before the key is here (a derived id needs it).
+   */
+  readonly idOf = computed(() => {
+    const key = this.keys.key();
+    return key ? (name: string) => ingredientId(key, name) : undefined;
+  });
+
+  /** How a recipe's line keys in its meta (`recipeItemKey`), or undefined before the key is here. */
+  readonly pinKey = computed(() => {
+    const key = this.keys.key();
+    return key ? (text: string) => recipeItemKey(key, text) : undefined;
+  });
 
   /** Tries a set-aside write again: Eric's act, from the notice. */
   retry(key: string): void {

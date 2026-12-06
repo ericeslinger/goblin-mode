@@ -82,11 +82,19 @@ export const INSTRUCTIONS = [
     'for a delivery what ' +
     'it was and from where, and save his answer with log_meal; he may say to ask later, ' +
     'then create_reminder to ask again.',
-  'What Eric has on hand (Kitchen) is the note with id pantry, a line per item: get_pantry ' +
-    'reads it, update_pantry changes it. Done shopping adds what he bought, a dinner ticked ' +
-    'made (check_item on the plan) takes off what its recipe used except items marked always, ' +
-    'and plan_meal does not put on the grocery list what is on hand. When Eric asks what to ' +
-    'cook, suggest_recipes ranks his recipes by what is on hand and how long since made.',
+  // On hand as stock (#392 stage 3, 2026-12-06): the note until Eric's
+  // move, the ingredients after; the tools ask which, never both.
+  'What Eric has on hand (Kitchen): get_pantry reads it, update_pantry changes it. Until ' +
+    'he moves Kitchen to its new data it is the note with id pantry, a line per item; once ' +
+    "moved (get_pantry says moved), it is each ingredient's stock: have, always (a staple " +
+    'never used up) or out, with an amount in his words, and the old note is archived and ' +
+    'never read. Done shopping puts on hand what he bought, a dinner ticked made (check_item ' +
+    'on the plan) uses up what its recipe surely used (taken off the note, or marked out) ' +
+    'except items marked always, and plan_meal does not put on the grocery list what is on ' +
+    "hand, nor what is never bought. In the app, the Shopping tab shows what this week's " +
+    'dinners want that he has but may not have enough of; you cannot change that group. ' +
+    'When Eric asks what to cook, suggest_recipes ranks his recipes by what is on hand and ' +
+    'how long since made.',
   // Ingredients (#392 stage 2b, Eric, 2026-12-05): Kitchen's own records,
   // read by the list, the pantry, use-up and suggestions.
   'Kitchen knows his ingredients: each has names (one shown, the rest Also called, as EVOO ' +
@@ -527,7 +535,9 @@ export function buildServer(
       description:
         'What Eric has on hand (Kitchen): each item as written, its amount if he wrote one, ' +
         'whether it is marked always (staples never used up), its store section, and also, ' +
-        'the other names its ingredient knows it by.',
+        'the other names its ingredient knows it by. Once Kitchen is moved to its new data ' +
+        '(moved: true), the items are the ingredients he has, each with its stock (have or ' +
+        'always), and out names those he has run out of.',
       inputSchema: {},
       annotations: read,
     },
@@ -555,7 +565,10 @@ export function buildServer(
       description:
         'Adds items to what is on hand (with a section, an amount or always), removes items, ' +
         'or marks items always, changing only the lines named. Makes the pantry note if ' +
-        'missing. Done shopping in the app and a dinner ticked made already add and take ' +
+        "missing. Once Kitchen is moved to its new data it changes each named ingredient's " +
+        'stock instead: add makes it have (or always), remove marks it out, always marks it ' +
+        'always; an item no ingredient has is made one, and a name two ingredients share is ' +
+        'refused. Done shopping in the app and a dinner ticked made already add and take ' +
         'off; use this when Eric says what he has. also gives an item other names (its ' +
         'ingredient, made if none has the name), so "EVOO" on a recipe counts as his olive ' +
         'oil. Kitchen only.',

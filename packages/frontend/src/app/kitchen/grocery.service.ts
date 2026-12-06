@@ -26,6 +26,12 @@ import {
   mealLabel,
   normalizeName,
   replanGrocery,
+  boughtStock,
+  checkEnough,
+  type CheckEnoughRow,
+  FROM_RECIPES,
+  insertUnder,
+  usedStock,
 } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
 import { NotesService, type NoteRecord } from '../notes/notes.service';
@@ -58,6 +64,25 @@ export class GroceryService {
 
   /** How lines key: through the names index, `matchKey` where no ingredient knows one. */
   readonly itemKey = computed(() => this.ingredients.itemKey());
+
+  /**
+   * What a planned dinner does not shop for, by key (#131; #392 stage 3,
+   * 2026-12-06): what is on hand, from the ingredients' stock once the
+   * pantry has moved and from the pantry note before, never both; and
+   * what is never bought (water), moved or not. While the move's mark is
+   * not heard yet, what is never bought only.
+   */
+  readonly notShopped = computed(() => {
+    const moved = this.ingredients.pantryMoved();
+    const have =
+      moved === true
+        ? new Set(this.ingredients.onHand())
+        : moved === false
+          ? onHand(this.notes.find(PANTRY_ID)?.body ?? '', this.itemKey())
+          : new Set<string>();
+    for (const k of this.ingredients.never()) have.add(k);
+    return have;
+  });
 
   /** The template the list is made from, if there is one. */
   private readonly template = computed(() =>
@@ -118,6 +143,43 @@ export class GroceryService {
           .flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal)))
       : [];
     return { start, items: listSources(note.body, dinners, this.itemKey()) };
+  }
+
+  /**
+   * Check you have enough (#392 stage 3, 2026-12-06): once the pantry
+   * is stock, what the list's week's dinners not yet made want that is
+   * `have` (not always, not never bought) and is not on the list, each
+   * with what each dish wants of it. Computed from the plan, the
+   * recipes and the stock; nothing is stored. Empty before the move.
+   */
+  checkEnough(note: NoteRecord, body = note.body): CheckEnoughRow[] {
+    if (this.ingredients.pantryMoved() !== true) return [];
+    const start = note.periodStart ?? this.thisWeek();
+    const plan = this.notes
+      .notes()
+      .find((n) => n.kind === 'mealplan' && !n.archived && n.periodStart === start);
+    if (!plan) return [];
+    const dishes = planSlots(plan.body, start)
+      .filter((s) => !s.made)
+      .flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal)))
+      .map((d) => ({
+        recipe: d.recipe,
+        body: d.recipeBody,
+        ...(d.ratio !== undefined ? { ratio: d.ratio } : {}),
+      }));
+    return checkEnough(dishes, this.ingredients.all(), body);
+  }
+
+  /**
+   * The list's text with `row`'s ingredient put on it, unticked, by its
+   * first name, under its section (or From recipes): Eric's act, from
+   * Check you have enough. A line as he would type it, so it stays until
+   * he ticks it, and the row leaves the group.
+   */
+  putOn(body: string, row: CheckEnoughRow): string {
+    const lines = body.split('\n');
+    insertUnder(lines, row.section ?? FROM_RECIPES, [`- [ ] ${row.name}`]);
+    return lines.join('\n');
   }
 
   /** The first day of this week's plan, as /kitchen opens it. */
@@ -195,8 +257,8 @@ export class GroceryService {
     const rest = others.flatMap((s) => this.dishes(s, mealLabel(s.day, s.meal), start));
     // The list's own sections, then the ingredient's, then what Kitchen learned.
     const remembered = { ...config.sections, ...this.ingredients.sections(), ...sections };
-    // What is on hand is not shopped for (#131).
-    const have = onHand(this.notes.find(PANTRY_ID)?.body ?? '', key);
+    // What is on hand, or never bought, is not shopped for (#131; #392 stage 3).
+    const have = this.notShopped();
     const next = replanGrocery(list.body, from, to, remembered, have, rest, config.wrote, key);
     if (make !== undefined) {
       this.templates.makeShoppingListNote(make, { start, id: list.id, body: next.body });
@@ -250,6 +312,20 @@ export class GroceryService {
       s.items.filter((i) => i.done).map((i) => ({ text: i.text, section: s.heading })),
     );
     if (!ticked.length) return [];
+    const moved = this.ingredients.pantryMoved();
+    // Moved (#392 stage 3): each bought item's ingredient goes to have,
+    // made if none has it; an item it cannot tell from another is left.
+    if (moved) {
+      const idOf = this.ingredients.idOf();
+      // Before the ingredients are read, a made one could land on one
+      // that is there: nothing is put on hand rather than that.
+      if (!idOf || !this.ingredients.heard()) return [];
+      const plan = boughtStock(ticked, this.ingredients.all(), idOf);
+      this.ingredients.applyStock(plan.writes);
+      return plan.added;
+    }
+    // Not heard yet: neither is touched rather than the wrong one.
+    if (moved === undefined) return [];
     const key = this.itemKey();
     return this.editPantry((body) => addBought(body, ticked, key)) ?? [];
   }
@@ -261,6 +337,11 @@ export class GroceryService {
   made(slot: Slot): string[] {
     const dishes = this.dishes(slot, slot.day);
     if (!dishes.length) return [];
+    const moved = this.ingredients.pantryMoved();
+    // Moved (#392 stage 3): each `have` ingredient its recipes surely use
+    // (pinned, tied, or by a name) goes out; `always` stays.
+    if (moved) return this.usedUp(slot);
+    if (moved === undefined) return [];
     const key = this.itemKey();
     const keys = new Set(dishes.flatMap((d) => [...recipeKeys(d.recipeBody, key)]));
     return (
@@ -269,6 +350,33 @@ export class GroceryService {
         return { body: next.body, added: next.used };
       }) ?? []
     );
+  }
+
+  /** A made slot's recipes, with their pins, marking out what they surely used. */
+  private usedUp(slot: Slot): string[] {
+    const pinKey = this.ingredients.pinKey();
+    const recipes = slot.dishes.flatMap((dish) => {
+      const id = this.notes.names().get(normalizeName(dish.recipe));
+      const recipe = id === undefined ? undefined : this.notes.find(id);
+      if (recipe?.kind !== 'recipe' || recipe.locked) return [];
+      return [
+        {
+          body: recipe.body,
+          ...(recipe.recipeMeta ? { pins: recipe.recipeMeta } : {}),
+          ...(pinKey ? { pinKey } : {}),
+        },
+      ];
+    });
+    const all = this.ingredients.all();
+    const used = usedStock(recipes, all);
+    this.ingredients.applyStock(
+      used.ids.map((id) => ({
+        id,
+        stock: 'out' as const,
+        ...(all.find((i) => i.id === id)?.amount !== undefined ? { amount: null } : {}),
+      })),
+    );
+    return used.names;
   }
 
   /** Edits the pantry, made first if missing; returns what changed. */

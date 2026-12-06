@@ -226,7 +226,13 @@ From each entry, with no hand work per record:
   note turned into one, of a kind a record replaces (none yet), and a
   note's `meta` holding only registered kinds, each a map with a whole
   `v` up to its version that never decreases, its maps capped and its
-  strings and lists bounded (`recipe` since #392 stage 2b, 2026-12-05).
+  strings and lists bounded (`recipe` since #392 stage 2b, 2026-12-05;
+  `pantry` since stage 3, 2026-12-06). Since #392 stage 3 (2026-12-06)
+  a fence may wait for a mark: `fences: [{ kind, once }]`, `once` a
+  registered record's document under the user (Ingredient's is
+  `kitchenMoves/pantry`), fences that kind only while the mark exists,
+  through `exists()` in `isNoteKindOpen`, read only for a note of that
+  kind. The generator refuses a mark no registered record holds.
   Note meta holds no sealed text until `sealed-note.ts` learns its
   paths; the registry refuses one that does.
 - **Rules tests.** `packages/rules-tests/src/records.rules.spec.ts`
@@ -235,8 +241,9 @@ From each entry, with no hand work per record:
   id, an unknown field, a key outside a map's list, a map over its size,
   too many changed entries and a string or list past its bound are
   refused; the worst-case writes pass; the fence holds. No registered
-  record fences a kind yet, and none is past version 1, so (review of
-  #395) the same table also runs in a second environment whose rules
+  record fences a kind always (Ingredient's fence waits for a mark,
+  with cases of its own since 2026-12-06), and none is past version
+  1, so (review of #395) the same table also runs in a second environment whose rules
   are firestore.rules with both regions made again from the registry
   plus a test-only record at version 2 that fences a kind and, since
   #392 stage 2b (2026-12-05), a test-only note meta at version 2
@@ -3209,7 +3216,10 @@ nothing back. A planned dinner does not put on the grocery list what
 is on hand. Amounts are kept as written and not counted; counting
 comes with #133. The rules are `packages/schema/src/pantry.ts`.
 Claude reads it with `get_pantry` and changes it with `update_pantry`,
-which changes only the lines it names.
+which changes only the lines it names. Since #392 stage 3 (2026-12-06)
+this holds for a gardener whose pantry has not moved; once it has, On
+hand is the ingredients' stock (On hand as stock, below) and this note
+is archived, its text as it was.
 
 One matcher (2026-12-05, #392 stage 1, #391 step 2). Matching is one
 function, `matchKey` (`packages/schema/src/match.ts`), for feeding the
@@ -3572,7 +3582,105 @@ note deleted or archived are later stages.
   new data) counts, read only, recipes by meta version and done,
   ingredients by version, the pantry, plan and list notes, and
   Kitchen's `wrote` and `sections` keys; it exits 0 when every recipe
-  is done, so it is run before and after.
+  is done, so it is run before and after. Since stage 3 (2026-12-06)
+  it also counts pantries moved and not (by the mark's existence
+  only) and a pantry note live after its move, and exits 0 only when
+  every pantry is moved and none is.
+
+**On hand as stock (#392 stage 3, Eric, 2026-12-05; built
+2026-12-06).** The pantry moves from its note to each ingredient's
+`stock` (`have`, `always`, `out`), `amount` and `section`. The week
+record, the computed list and deleting any note are later stages.
+
+- *Which is the truth, and how it is known.* A gardener's pantry has
+  moved when the mark `users/{uid}/kitchenMoves/pantry` exists
+  (`KitchenMoveDef`, a registered record: `v`, the run id, when). Only
+  the move writes it, in one transaction with every stock write and
+  the note's archiving, so there is no moment when both or neither is
+  the truth: before the commit everything reads the note, after it
+  everything reads stock. The rules read it to fence new pantry notes;
+  the tools read it per call (`pantryMoved`); the app listens to it
+  (`IngredientsService.pantryMoved`), which is undefined until the
+  cache or the server answers, and while it is undefined nothing reads
+  or writes on hand at all (Done shopping and a made dinner put
+  nothing on hand or out; the On hand tab stays on its opening line),
+  rather than touch the wrong truth. A mark on the note was rejected,
+  as the Trash sweep can delete the note; one in `settings/modules`,
+  as older builds write that document whole.
+- *The fence.* Once moved, a note of kind `pantry` cannot be made, nor
+  a note turned into one (Ingredient's `fences`, generated, with rules
+  tests in `records.rules.spec.ts`); the old note reads, changes,
+  archives and goes to Trash as ever. A gardener not moved makes one
+  exactly as today.
+- *On hand* (`kitchen/on-hand.ts`, on the tab once moved): the
+  ingredients `have` or `always`, by section A to Z, those with none
+  under Other, then those out with Have it. Add takes "limes", "rice:
+  half a bag" or "salt: always" and a section (a list of the sections
+  ingredients have); an item no ingredient has is made at its derived
+  id. On an item opened: Out, Always on hand (pressed, and again to
+  take it off), How much is left, and Also called. A name two
+  ingredients claim, or one whose derived id another ingredient holds,
+  is refused by name, never put into the wrong one. Each act is one
+  records-store batch, never waited on.
+- *What reads it.* The list's feed and suggestions skip what stock has
+  on hand (`stockOnHand`, keyed as the list keys lines) and, moved or
+  not, what is never bought (`never`; before, only `suggest_recipes`
+  read it, so for a gardener not moved this is a change: an ingredient
+  marked never bought is never put on the list).
+- *Done shopping* sets each ticked item's ingredient to `have`, its
+  amount taken off, named from the line's item (`boughtName`, never
+  the recipe wording or the dinners after it), made at its derived id
+  under the list's section when none has the name; an `always` one is
+  left as it is. It waits for the ingredients to be read.
+- *A dinner made* sets `out` each `have` ingredient its recipes surely
+  use: a pinned or tied line, or one naming it exactly or by another
+  of its names. A line only probably an ingredient, a name two claim
+  and an `always` ingredient mark nothing. On the server this is
+  `check_item` on the plan, through the records seam, one activity
+  entry naming no ingredient.
+- *Check you have enough* (the Shopping tab, under the list, moved
+  only): each ingredient `have` (never `always` or never bought) that
+  this week's dinners not yet made want, with each line and dish ("500
+  ml buttermilk ×2 (Waffles)"), and Put on the list, which adds it
+  unticked under its section as a line Eric typed. Computed each time,
+  nothing stored (Eric, after shopping on 2026-12-05, when the
+  waffles' buttermilk vanished from the list because the pantry named
+  it). It needs no stage 4: the list still leaves those lines off, and
+  this group says so.
+- *The tools.* `get_pantry` and `update_pantry` keep their names and
+  shapes. Moved, `get_pantry` adds `moved: true`, each item's `stock`
+  and `out` (the names out), and `update_pantry`'s add, remove and
+  always write stock, `also` as before; its activity entry gives
+  counts, never names. Not moved, both are as before.
+- *The move* is the pantry part of Moving Kitchen, run by the same
+  press after every recipe is done (a run stopped for time, or with
+  recipes left, answers `waiting`): one transaction reads the mark,
+  the note and every ingredient, plans (`planPantryMove`), and writes
+  each item as its ingredient's stock (`always` or `have`), its amount
+  and, where the ingredient has none, its section from the heading
+  (none for Other). An item merges into an ingredient only on an
+  exact names-index match (its first name or another); a name two
+  claim is left in the note and counted; a near match ("onions" by
+  "onion") makes a new ingredient and is counted as near; an item
+  whose derived id another ingredient holds is left. Lines that are
+  not items stay and are counted by kind (empty headings, checkboxes,
+  other). The note is archived with `meta.pantry` (`PantryMetaDef`:
+  `v`, `migrated` the run id), its body, title and section text never
+  in the write; with no pantry note, the mark alone is written. A note
+  that will not open or does not read, or an ingredient that will not
+  open, refuses the pantry part by id, writing nothing of it; more
+  than 450 writes refuses it too. A second run finds the mark and does
+  nothing. The dry run counts items to move, matched, new, near, left
+  and not items, writing nothing; Settings says them beside the
+  recipes' counts.
+- *The way back.* Settings, Modules, Kitchen, Write On hand out as a
+  note makes a new plain note "On hand" of what is on hand, by
+  section, as the pantry wrote its lines; it moves nothing back.
+- *Known limits.* A device offline since before the move reads the
+  note until it hears the mark, and an edit it made meanwhile lands on
+  the archived note. The mark is an owner record like any, so a client
+  could delete it; nothing in the app does. The rail still marks
+  Kitchen current on the archived note (it does not read the mark).
 
 **Planning the week in a chat (#115, 2026-11-16; epic #125).** Eric
 asked (2026-10-10) to say "time for meal planning" in a Claude chat
@@ -7642,8 +7750,8 @@ it, one backticked tool name per row.
 | `get_meal_plan` | A week's slots (day, date, meal, what is planned, made, ratio, notes under it) for a date, each with its `dishes`, every recipe it plans with its `recipeId` and own ratio (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
 | `plan_meal` | Exactly one of: `slot`, setting one slot to a recipe link, several joined by ` + ` each with its own ratio (every one must name a recipe; #389, 2026-12-05), delivery, out, free text (kind `other`, such as leftovers, feeding no list; 2026-11-17) or empty, replacing what it held; `add`, one recipe added after what the slot holds; `remove`, one recipe taken out, the rest kept as written (#389, 2026-12-05). Makes the week's plan if missing (not to remove from), returns the slot after with its `dishes`, and `replaced` when `slot` took out a recipe it held; feeds the grocery list by dish (a recipe planned into a newer week starts its own list, #207); Kitchen only | Meal plan (#129), Grocery list (#130), Several recipes in a slot (#389) |
 | `log_meal` | Eric's words on how a meal went, under its slot and in each of its recipes' Notes (`recipeIds`, #389), or with `recipe` in that one dish's only (#389, 2026-12-05); Kitchen only | Meal plan (#129), Several recipes in a slot (#389) |
-| `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); Kitchen only | On hand (#131), Ingredients |
-| `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); Kitchen only | On hand (#131), Ingredients |
+| `get_pantry` | What is on hand: each item, its amount as written, always, its section, and `also`, the other names its ingredient knows it by (#392 stage 2b, 2026-12-05); once the pantry has moved, from the ingredients' stock, with `moved`, each item's `stock` and `out` (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
+| `update_pantry` | Adds, removes or marks items always on hand, changing only those lines; `also` gives an item's ingredient other names, made if none has the name (#392 stage 2b, 2026-12-05); once the pantry has moved, writes the ingredients' stock instead (#392 stage 3, 2026-12-06); Kitchen only | On hand (#131), Ingredients |
 | `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05); Kitchen only | Ingredients |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |
 | `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |

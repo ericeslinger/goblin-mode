@@ -47,7 +47,8 @@ export const MIGRATE_BUDGET_MS = 420_000;
 
 /**
  * Move Kitchen to its new data, the recipes part (#392 stage 2c, Eric,
- * 2026-12-05; DESIGN.md, Kitchen, Moving Kitchen to its new data). Eric
+ * 2026-12-05) and, once every recipe is done, the pantry (stage 3,
+ * 2026-12-06; DESIGN.md, Kitchen, Moving Kitchen to its new data). Eric
  * starts it from Settings, Kitchen: a dry run by default, which counts
  * and writes nothing, then `run: true` once he has read the counts. The
  * signed-in uid's own data only. A run stops before the next recipe once
@@ -95,6 +96,10 @@ export async function migrateKitchenFor(
       created: result.created,
       refused: result.refused.count,
       left: result.left,
+      // The pantry part (#392 stage 3): its state and counts, never a name.
+      pantry: result.pantry.state,
+      pantryItems: result.pantry.counts.items,
+      pantryLeft: result.pantry.counts.left,
     });
     return result;
   } catch (err) {

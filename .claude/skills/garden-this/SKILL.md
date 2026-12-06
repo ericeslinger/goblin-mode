@@ -60,8 +60,10 @@ Follow them; they are not repeated here.
   a side goes on with `add` and comes off with `remove`, the rest
   kept), how one went with `log_meal` (`recipe` for one dish of the
   slot), and what Eric
-  has on hand with `update_pantry`, not `capture`. For what to cook,
-  `suggest_recipes`.
+  has on hand with `update_pantry`, not `capture` (once his pantry
+  has moved to Kitchen's ingredients, #392 stage 3, 2026-12-06, it
+  writes their stock; never make a note of kind pantry). For what to
+  cook, `suggest_recipes`.
 - Kitchen's ingredients (#392 stage 2b, 2026-12-05) are not gardened
   either: another name for one ("EVOO is olive oil") is
   `update_pantry` `also` or `update_ingredient` `also`; how one is

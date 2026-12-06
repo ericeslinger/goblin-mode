@@ -1,6 +1,6 @@
-import { matchKey, FISH_ID, PANTRY_ID } from '@mossgoblin/schema';
+import { type CheckEnoughRow, matchKey, FISH_ID, PANTRY_ID } from '@mossgoblin/schema';
 import { FakeIngredients, FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
-import { IngredientsService } from './ingredients.service';
+import { type IngredientRow, IngredientsService } from './ingredients.service';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
@@ -12,6 +12,7 @@ import { KitchenPantry } from './kitchen-pantry';
 import { KitchenRecipes } from './kitchen-recipes';
 import { KitchenShopping } from './kitchen-shopping';
 import { KitchenWeek } from './kitchen-week';
+import { kitchenTabOf } from './kitchen-tabs';
 
 const LIST = 'Shopping list\n\n## Produce\n- [ ] limes\n- [x] onions\n\n## Dry goods\n- [ ] rice';
 
@@ -26,16 +27,20 @@ function setup(notes: NoteRecord[], listId?: string) {
     remember: vi.fn(),
     bought: vi.fn(() => []),
     itemKey: signal(matchKey),
+    checkEnough: vi.fn((): CheckEnoughRow[] => []),
+    putOn: vi.fn((body: string, row: CheckEnoughRow) => `${body}\n- [ ] ${row.name}`),
   };
+  const ingredients = new FakeIngredients();
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
       { provide: NotesService, useValue: fake },
       { provide: ModulesService, useValue: modules },
       { provide: GroceryService, useValue: grocery },
+      { provide: IngredientsService, useValue: ingredients },
     ],
   });
-  return { fake, grocery };
+  return { fake, grocery, ingredients };
 }
 
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim();
@@ -161,32 +166,33 @@ describe('Kitchen tabs (#220)', () => {
   });
 });
 
+// Wednesday, Nov 11, 2026: its week starts Monday the 9th.
+const WED = Date.parse('2026-11-11T12:00:00Z');
+
+function trashed(notes: NoteRecord[]) {
+  const fake = new FakeNotes();
+  const ingredients = new FakeIngredients();
+  const modules = new FakeModules();
+  modules.set('kitchen', true);
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: NotesService, useValue: fake },
+      { provide: ModulesService, useValue: modules },
+      { provide: NOW, useValue: () => WED },
+      { provide: IngredientsService, useValue: ingredients },
+    ],
+  });
+  const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+  fake.trash.set(notes.map((n) => ({ ...n, deletedAt: WED })));
+  fake.signIn([]);
+  return { fake, navigate, ingredients };
+}
+
 // A plan or the pantry in Trash is never made again over it (2026-12-02,
 // #364). The tab then stays on its opening line, as before the notes are
 // here: the notice with Restore was cut (Eric, 2026-12-02).
 describe('Kitchen with its note in Trash (#364)', () => {
-  // Wednesday, Nov 11, 2026: its week starts Monday the 9th.
-  const WED = Date.parse('2026-11-11T12:00:00Z');
-
-  function trashed(notes: NoteRecord[]) {
-    const fake = new FakeNotes();
-    const modules = new FakeModules();
-    modules.set('kitchen', true);
-    TestBed.configureTestingModule({
-      providers: [
-        provideRouter([]),
-        { provide: NotesService, useValue: fake },
-        { provide: ModulesService, useValue: modules },
-        { provide: NOW, useValue: () => WED },
-        { provide: IngredientsService, useValue: new FakeIngredients() },
-      ],
-    });
-    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
-    fake.trash.set(notes.map((n) => ({ ...n, deletedAt: WED })));
-    fake.signIn([]);
-    return { fake, navigate };
-  }
-
   it('stays on Opening the week while this week’s plan is in Trash, writing nothing', async () => {
     const plan: NoteRecord = {
       ...noteRecord('meals-2026-11-09', '## Week of Nov 9\n\n- [ ] Mon dinner: [[Dal]]'),
@@ -226,5 +232,69 @@ describe('Kitchen with its note in Trash (#364)', () => {
     const fixture = TestBed.createComponent(KitchenPantry);
     await fixture.whenStable();
     expect(navigate).toHaveBeenCalledWith(['/n', PANTRY_ID], { replaceUrl: true });
+  });
+});
+
+// Once the pantry has moved (#392 stage 3, 2026-12-06): On hand is the
+// ingredients' stock, drawn on the tab; the old note is a note like any;
+// Shopping says what is had that the week wants.
+describe('Kitchen once the pantry has moved (#392 stage 3)', () => {
+  it('draws On hand from stock, and never opens or makes the note', async () => {
+    const { ingredients } = trashed([]);
+    ingredients.pantryMoved.set(true);
+    ingredients.list.set([
+      { id: 'i-rice', names: ['rice'], stock: 'have', section: 'Dry goods', held: false },
+    ] as IngredientRow[]);
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('app-on-hand')).not.toBeNull();
+    expect(text(el.querySelector('ul[aria-label="Dry goods"]'))).toBe('rice');
+    expect(TestBed.inject(NotesService).ensurePantry).not.toHaveBeenCalled();
+  });
+
+  it('waits, opening nothing, until it knows whether the pantry has moved', async () => {
+    const { ingredients, navigate } = trashed([]);
+    ingredients.pantryMoved.set(undefined);
+    const fixture = TestBed.createComponent(KitchenPantry);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(navigate).not.toHaveBeenCalled();
+    expect(text(el.querySelector('[role="status"]'))).toBe('Opening what is on hand…');
+  });
+
+  it('makes the old pantry note no Kitchen tab once moved', () => {
+    const pantry: NoteRecord = { ...noteRecord(PANTRY_ID, ''), kind: 'pantry' };
+    expect(kitchenTabOf(pantry, true, () => false)).toBe('pantry');
+    expect(kitchenTabOf(pantry, true, () => false, true)).toBeUndefined();
+  });
+
+  it('lists what to check you have enough of, and puts one on the list', () => {
+    const { fake, grocery } = setup(
+      [{ ...noteRecord('list', LIST), title: 'Week of Nov 9' }],
+      'list',
+    );
+    grocery.checkEnough.mockImplementation(() => [
+      {
+        id: 'i-milk',
+        name: 'buttermilk',
+        section: 'Dairy',
+        wants: ['500 ml buttermilk (Waffles)'],
+      },
+    ]);
+    const fixture = TestBed.createComponent(KitchenShopping);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const group = el.querySelector('section[aria-labelledby="enough-head"]')!;
+    expect(text(group.querySelector('h2'))).toBe('Check you have enough');
+    expect(text(group.querySelector('li'))).toContain('500 ml buttermilk (Waffles)');
+    group
+      .querySelector<HTMLButtonElement>('button[aria-label="Put buttermilk on the list"]')!
+      .click();
+    expect(grocery.putOn).toHaveBeenCalledWith(
+      LIST,
+      expect.objectContaining({ name: 'buttermilk' }),
+    );
+    expect(fake.save).toHaveBeenCalledWith('list', `${LIST}\n- [ ] buttermilk`, { base: LIST });
   });
 });

@@ -16,6 +16,18 @@ const answer: MigrateResult = {
   created: 0,
   refused: { count: 0, ids: [] },
   left: 0,
+  pantry: {
+    state: 'todo',
+    note: true,
+    counts: {
+      items: 0,
+      matched: 0,
+      created: 0,
+      near: 0,
+      left: 0,
+      notItems: { headings: 0, checkboxes: 0, other: 0 },
+    },
+  },
 };
 
 describe('migrateKitchenFor', () => {

@@ -20,6 +20,7 @@ export * from './match';
 export * from './kitchen-migration';
 export * from './grocery';
 export * from './pantry';
+export * from './sections';
 export * from './habits';
 export * from './habit-notice';
 export * from './habit-answer';

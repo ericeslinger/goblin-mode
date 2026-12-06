@@ -16,6 +16,8 @@ import {
   SEALED_STAND_IN,
   Timestamp,
   defineRecord,
+  fenceKind,
+  fenceOnce,
   isCollectionHome,
   sealedText,
 } from '@mossgoblin/schema';
@@ -93,7 +95,10 @@ const shelf = defineRecord({
   }),
 });
 
-/** A test-only note meta at version 2, on pantry notes: a map, a list, a string. */
+/**
+ * A test-only note meta at version 2, on context notes (on pantry notes
+ * until #392 stage 3 registered the pantry's own): a map, a list, a string.
+ */
 const Pouch = z.object({
   v: z.literal(2),
   bins: z.record(RecordMapKey, z.string()),
@@ -104,7 +109,7 @@ const Pouch = z.object({
 const pouch = defineRecord({
   name: 'Pouch',
   module: 'kitchen',
-  home: { metaOf: 'pantry' },
+  home: { metaOf: 'context' },
   schema: Pouch,
   version: 2,
   upgrade: { 0: (old) => old, 1: (old) => old },
@@ -327,7 +332,12 @@ function describeNoteRules(
   where: string,
 ) {
   const { owner, seed } = within(env);
-  const fenced = [...new Set(records.flatMap((d) => d.fences))];
+  // Fenced always; a fence that waits for a gardener's mark has its own cases.
+  const fenced = [
+    ...new Set(
+      records.flatMap((d) => d.fences.filter((f) => fenceOnce(f) === undefined).map(fenceKind)),
+    ),
+  ];
 
   describe(`the cutover fence and note meta, ${where}`, () => {
     it.runIf(fenced.length > 0)(
@@ -350,6 +360,7 @@ function describeNoteRules(
     it('lets every other kind be made', async () => {
       for (const kind of ['text', 'recipe', 'mealplan', 'pantry'].filter(
         (k) => !fenced.includes(k as never),
+        // A kind fenced once moved is open to a gardener not moved.
       )) {
         await assertSucceeds(owner().doc(`users/owner/notes/${kind}`).set(note(kind)));
       }
@@ -462,6 +473,46 @@ function describeNoteRules(
 }
 
 describeNoteRules(RECORDS, () => registry, 'from the registry');
+
+// The pantry's fence (#392 stage 3, 2026-12-06): a pantry note may be
+// made only while the gardener's own mark, kitchenMoves/pantry, which
+// the move writes with the stock in one transaction, is not there. Old
+// pantry notes read, change and go to Trash as ever.
+describe('the pantry fence, once the pantry has moved', () => {
+  const { owner, seed } = within(() => registry);
+  const MARK = 'users/owner/kitchenMoves/pantry';
+  const mark = () => ({ v: 1, run: 'run-1', movedAt: now(), updatedAt: now() });
+
+  it('lets a gardener not moved make a pantry note, as today', async () => {
+    await assertSucceeds(owner().doc('users/owner/notes/pantry').set(note('pantry')));
+    // Another gardener's mark fences only that gardener.
+    await seed('users/someone/kitchenMoves/pantry', mark());
+    await assertSucceeds(owner().doc('users/owner/notes/p2').set(note('pantry')));
+  });
+
+  it('refuses a new pantry note, or a note made one, once moved', async () => {
+    await seed(MARK, mark());
+    await assertFails(owner().doc('users/owner/notes/pantry').set(note('pantry')));
+    await seed('users/owner/notes/n2', note('text'));
+    await assertFails(owner().doc('users/owner/notes/n2').set(note('pantry')));
+    await assertFails(owner().doc('users/owner/notes/n2').set({ kind: 'pantry' }, { merge: true }));
+    // Every other kind is made as ever.
+    await assertSucceeds(owner().doc('users/owner/notes/n3').set(note('text')));
+  });
+
+  it('reads, edits, archives and deletes the old pantry note once moved', async () => {
+    await seed('users/owner/notes/pantry', note('pantry'));
+    await seed(MARK, mark());
+    const ref = owner().doc('users/owner/notes/pantry');
+    await assertSucceeds(ref.get());
+    await assertSucceeds(ref.set({ body: 'y', updatedAt: now() }, { merge: true }));
+    await assertSucceeds(
+      ref.set({ archived: true, meta: { pantry: { v: 1, migrated: 'run-1' } } }, { merge: true }),
+    );
+    await assertSucceeds(ref.set({ deletedAt: now() }, { merge: true }));
+    await assertSucceeds(ref.delete());
+  });
+});
 describeNoteRules([...RECORDS, shelf, pouch], () => fixture, 'with test-only records');
 
 // A recipe's meta as #392 stage 2c (2026-12-05) writes it: a recipe the

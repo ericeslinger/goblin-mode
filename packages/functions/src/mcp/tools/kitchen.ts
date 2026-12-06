@@ -10,7 +10,12 @@
 //
 // Since #392 stage 2b (2026-12-05) their matching reads Kitchen's
 // ingredients (tools/ingredient.ts): a line keys as the ingredient that
-// knows it by any name, else as `matchKey` did before.
+// knows it by any name, else as `matchKey` did before. Since stage 3
+// (2026-12-06) what is on hand is the ingredients' `stock` once the
+// gardener's pantry has moved (`pantryMoved`), and the pantry note
+// before: get_pantry, update_pantry, use-up, suggestions and the list's
+// feed each ask, and never read both. An ingredient never bought (water)
+// is never put on the list, moved or not.
 import {
   Note,
   FISH_BODY,
@@ -69,6 +74,16 @@ import {
   resolveLinks,
   SEALED_FORMS,
   millisOf as millis,
+  RecipeMetaDef,
+  type RecipeMetaValue,
+  type UsedRecipe,
+  editStock,
+  ingredientId,
+  neverBought,
+  recipeItemKey,
+  stockItems,
+  stockOnHand,
+  usedStock,
 } from '@mossgoblin/schema';
 import * as schema from '@mossgoblin/schema';
 import { type DocumentReference, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -77,7 +92,14 @@ import { screenRecipe } from '../../kitchen/screen';
 import type { NoteSnap } from '../note-text';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
-import { addAlso, alsoOf, ingredientsOf } from './ingredient';
+import {
+  type Ingredients,
+  addAlso,
+  alsoOf,
+  ingredientsOf,
+  pantryMoved,
+  writeStock,
+} from './ingredient';
 import {
   type Data,
   MAX_NAME,
@@ -879,8 +901,9 @@ async function replanGrocery(
   let wrote: Record<string, string[]> = config.wrote;
   // The week's key (its first day), not the module's `week` function.
   let week = listStart;
-  // What is on hand is not shopped for (#131).
-  const [pantry, ings] = await Promise.all([pantryBody(ctx), ingredientsOf(ctx)]);
+  // What is on hand, or never bought, is not shopped for (#131; #392 stage 3).
+  const ings = await ingredientsOf(ctx);
+  const have = await notShopped(ctx, ings);
   await ctx.editBody(list, 'plan_meal', (body, title) => {
     sections = listSections(body, ings.key);
     // An ingredient's own section first, then where the list files it.
@@ -891,7 +914,7 @@ async function replanGrocery(
       from,
       to,
       remembered,
-      onHand(pantry, ings.key),
+      have,
       planned,
       config.wrote,
       ings.key,
@@ -978,6 +1001,7 @@ export async function logMeal(
  * of each (#389); `always` stays.
  */
 export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
+  if (await pantryMoved(ctx)) return useUpStock(ctx, made);
   const dinners = (await Promise.all(made.map((s) => dishesOf(ctx, s, s.day)))).flat();
   const ings = await ingredientsOf(ctx);
   const keys = new Set(dinners.flatMap((d) => [...recipeKeys(d.recipeBody, ings.key)]));
@@ -991,6 +1015,66 @@ export async function useUp(ctx: ToolsContext, made: readonly Slot[]): Promise<s
     return { body: next.body, summary: `Took ${next.used.join(', ')} off what is on hand` };
   });
   return used;
+}
+
+/**
+ * A dinner made, once the pantry is stock (#392 stage 3, 2026-12-06):
+ * each `have` ingredient its recipes surely use (pinned, tied, or by one
+ * of its names) goes `out`; an `always` one stays, and a line only
+ * probably an ingredient marks nothing. One write, its summary naming
+ * no ingredient. Gives the first names of those marked out.
+ */
+async function useUpStock(ctx: ToolsContext, made: readonly Slot[]): Promise<string[]> {
+  const names = await ctx.names();
+  const ids = [
+    ...new Set(
+      made.flatMap((s) => s.dishes.flatMap((d) => names.get(normalizeName(d.recipe)) ?? [])),
+    ),
+  ];
+  if (!ids.length) return [];
+  const pinKey = await ctx.codec
+    .keyed('recipe', (key) => (text: string) => recipeItemKey(key, text))
+    .catch(() => undefined);
+  const recipes: UsedRecipe[] = [];
+  for (const id of ids) {
+    const doc = await ctx.readNote(id);
+    if (!doc.exists || doc.locked || doc.get('kind') !== 'recipe') continue;
+    const raw = (doc.get('meta') as Record<string, unknown> | undefined)?.['recipe'];
+    const parsed = raw === undefined ? undefined : RecipeMetaDef.schema.safeParse(raw);
+    recipes.push({
+      body: String(doc.get('body') ?? ''),
+      ...(parsed?.success ? { pins: parsed.data as RecipeMetaValue } : {}),
+      ...(pinKey ? { pinKey } : {}),
+    });
+  }
+  const ings = await ingredientsOf(ctx);
+  const used = usedStock(recipes, ings.list);
+  await writeStock(
+    ctx,
+    used.ids.map((id) => ({
+      id,
+      stock: 'out' as const,
+      ...(ings.list.find((i) => i.id === id)?.amount !== undefined ? { amount: null } : {}),
+    })),
+    {
+      tool: 'check_item',
+      summary: `Marked ${plural(used.ids.length, 'ingredient')} out, used by a dinner made`,
+    },
+  );
+  return used.names;
+}
+
+/**
+ * What a planned dinner does not shop for (#131; #392 stage 3): what is
+ * on hand, from stock once the pantry has moved and from the pantry note
+ * before, and what is never bought.
+ */
+async function notShopped(ctx: ToolsContext, ings: Ingredients): Promise<Set<string>> {
+  const have = (await pantryMoved(ctx))
+    ? stockOnHand(ings.list, ings.index)
+    : onHand(await pantryBody(ctx), ings.key);
+  for (const k of neverBought(ings.list, ings.index)) have.add(k);
+  return have;
 }
 
 /** The pantry's text, or '' while there is none. */
@@ -1045,12 +1129,12 @@ async function ensurePantry(ctx: ToolsContext): Promise<boolean> {
 export async function suggestRecipes(ctx: ToolsContext, args: { date: string; limit?: number }) {
   await ctx.requireModule('kitchen', 'suggesting recipes');
   if (!isIsoDate(args.date)) throw new ToolError('date must be a calendar date, YYYY-MM-DD');
-  const [recipes, plans, pantry, ings] = await Promise.all([
+  const [recipes, plans, ings] = await Promise.all([
     ctx.queryNotes(ctx.notes().where('kind', '==', 'recipe')),
     ctx.queryNotes(ctx.notes().where('kind', '==', 'mealplan')),
-    pantryBody(ctx),
     ingredientsOf(ctx),
   ]);
+  const have = await notShopped(ctx, ings);
   const live = (d: NoteSnap) => d.get('archived') !== true && d.get('deletedAt') === undefined;
   // Sealed recipes and plans that do not open are left out, and counted.
   const skipped = [...recipes, ...plans].filter((d) => live(d) && d.locked).length;
@@ -1068,7 +1152,7 @@ export async function suggestRecipes(ctx: ToolsContext, args: { date: string; li
       body: String(d.get('body') ?? ''),
     })),
     made,
-    onHand(pantry, ings.key),
+    have,
     args.date,
     Math.min(Math.max(1, args.limit ?? 5), 20),
     ings.key,
@@ -1083,6 +1167,20 @@ export async function suggestRecipes(ctx: ToolsContext, args: { date: string; li
  */
 export async function getPantry(ctx: ToolsContext, _args: object = {}) {
   await ctx.requireModule('kitchen', 'reading what is on hand');
+  // Moved (#392 stage 3): the ingredients on hand, each with its stock,
+  // and those out by name; the shape as before, plus `stock` and `out`.
+  if (await pantryMoved(ctx)) {
+    const ings = await ingredientsOf(ctx);
+    return {
+      id: PANTRY_ID,
+      exists: true,
+      moved: true,
+      items: stockItems(ings.list).map(({ id: _, also, ...p }) =>
+        also.length ? { ...p, also } : p,
+      ),
+      out: ings.list.filter((i) => i.stock === 'out').map((i) => i.names[0]),
+    };
+  }
   const [body, ings] = await Promise.all([pantryBody(ctx), ingredientsOf(ctx)]);
   return {
     id: PANTRY_ID,
@@ -1118,6 +1216,27 @@ export async function updatePantry(
   await addAlso(ctx, also);
   if (!lines.add?.length && !lines.remove?.length && !lines.always?.length) {
     return { changed: true, ...(await getPantry(ctx)) };
+  }
+  // Moved (#392 stage 3): the ingredients' stock, never the old note.
+  if (await pantryMoved(ctx)) {
+    const ings = await ingredientsOf(ctx);
+    const idOf = await ctx.codec.keyed(
+      'ingredient',
+      (key) => (name: string) => ingredientId(key, name),
+    );
+    const plan = editStock(lines, ings.list, idOf);
+    if ('refused' in plan) throw new ToolError(plan.refused);
+    const parts = [
+      lines.add?.length && `added ${plural(lines.add.length, 'item')}`,
+      lines.remove?.length && `took off ${plural(lines.remove.length, 'item')}`,
+      lines.always?.length && `marked ${plural(lines.always.length, 'item')} always`,
+    ].filter(Boolean);
+    // Counts, never names: an ingredient's names are sealed.
+    await writeStock(ctx, plan.writes, {
+      tool: 'update_pantry',
+      summary: `On hand: ${parts.join('; ')}`,
+    });
+    return { changed: plan.writes.length > 0 || also.length > 0, ...(await getPantry(ctx)) };
   }
   const made = await ensurePantry(ctx);
   const ings = await ingredientsOf(ctx);

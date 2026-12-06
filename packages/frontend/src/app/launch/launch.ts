@@ -35,6 +35,7 @@ import { NoteList } from '../browse/note-list';
 import { ConceptHeader } from '../links/concept-header';
 import { NoteBack } from '../back/note-back';
 import { GroceryService } from '../kitchen/grocery.service';
+import { IngredientsService } from '../kitchen/ingredients.service';
 import { type KitchenTab, KitchenTabs, kitchenTabOf } from '../kitchen/kitchen-tabs';
 import { HomeLink } from '../home/home-link';
 import { Icon } from '../home/icon';
@@ -124,6 +125,7 @@ export class Launch {
   protected readonly notes = inject(NotesService);
   private readonly router = inject(Router);
   private readonly grocery = inject(GroceryService);
+  private readonly ingredients = inject(IngredientsService);
   private readonly route = inject(ActivatedRoute);
   protected readonly modes = inject(EditorModeService);
   protected readonly online = signal(navigator.onLine);
@@ -223,7 +225,13 @@ export class Launch {
   protected readonly modules = inject(ModulesService);
   /** Kitchen's tabs (#220) over a week's plan, the pantry and the grocery list. */
   protected readonly kitchenTab = computed<KitchenTab | undefined>(() =>
-    kitchenTabOf(this.record(), this.modules.kitchen(), (note) => this.grocery.isList(note)),
+    kitchenTabOf(
+      this.record(),
+      this.modules.kitchen(),
+      (note) => this.grocery.isList(note),
+      // The old pantry note, once moved, reads as a note (#392 stage 3).
+      this.ingredients.pantryMoved() === true,
+    ),
   );
   /**
    * Meals or On hand (#288, 2026-11-15): Kitchen's header and tabs in

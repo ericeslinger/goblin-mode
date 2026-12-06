@@ -100,6 +100,22 @@ export interface MetaHome {
 export type RecordHome = CollectionHome | MetaHome;
 
 /**
+ * A fenced note kind (DESIGN.md, The cutover fence): fenced for every
+ * gardener, or, with `once`, only for one whose document at `once`
+ * (`<collection>/<id>` under `users/{uid}`) exists, the mark a move
+ * writes when it has moved that gardener's notes (2026-12-06, #392
+ * stage 3: the pantry, once `kitchenMoves/pantry` is there).
+ */
+export type NoteFence = NoteKind | { readonly kind: NoteKind; readonly once: string };
+
+/** The kind a fence names. */
+export const fenceKind = (f: NoteFence): NoteKind => (typeof f === 'string' ? f : f.kind);
+
+/** The document a fence waits for, if it waits for one. */
+export const fenceOnce = (f: NoteFence): string | undefined =>
+  typeof f === 'string' ? undefined : f.once;
+
+/**
  * The bound of a top-level string or list field (2026-12-05, review of
  * #395): its size at least `min` and at most `max`, generated into the
  * rules, or `by` the hand-written check (one of `rules.checks`) that
@@ -170,9 +186,13 @@ export interface RecordDef<S extends z.ZodObject = z.ZodObject> {
    * The cutover fence (DESIGN.md, The cutover fence): note kinds this
    * record replaces, which the rules no longer let be made as notes.
    * Set in the deploy that moves a thing from notes to records; empty
-   * until then.
+   * until then. A kind alone is fenced for every gardener from that
+   * deploy on; a kind with `once` (2026-12-06, #392 stage 3) only for a
+   * gardener whose own document `once` names exists (a path under
+   * `users/{uid}`, `<collection>/<id>`, of a registered record), so a
+   * gardener whose move has not run keeps making the note as before.
    */
-  readonly fences: readonly NoteKind[];
+  readonly fences: readonly NoteFence[];
   /**
    * A valid document, for the rules tests and the specs; `now` gives a
    * stored time in whatever SDK the test runs.
@@ -398,6 +418,12 @@ export function recordDefProblems(def: RecordDef): string[] {
     // own aad (sealed-note.ts); not built until a meta kind needs one.
     if (def.sealed.length) say('note meta holds no sealed text yet');
     if (def.fences.length) say('a fence belongs to a collection record');
+  }
+  for (const f of def.fences) {
+    const once = fenceOnce(f);
+    if (once !== undefined && !/^[a-z][A-Za-z0-9]*\/[A-Za-z0-9_-]+$/.test(once)) {
+      say(`fence ${fenceKind(f)} waits for ${once}, which is not <collection>/<id>`);
+    }
   }
   if (out.length) return out;
   // The example: whole, at an id it may have, and with room for each

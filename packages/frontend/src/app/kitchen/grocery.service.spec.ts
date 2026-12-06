@@ -1,5 +1,5 @@
 import { FakeIngredients, FakeModules, FakeNotes, noteRecord } from '../testing/fakes';
-import { IngredientsService } from './ingredients.service';
+import { type IngredientRow, IngredientsService } from './ingredients.service';
 import { TestBed } from '@angular/core/testing';
 import { addDish, planSlots, removeDish } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
@@ -405,5 +405,99 @@ describe('GroceryService (#130)', () => {
         { item: 'limes', dinners: ['Shakshuka (Mon)'] },
       ],
     });
+  });
+});
+
+// Once the pantry has moved (#392 stage 3, 2026-12-06), on hand is the
+// ingredients' stock: Done shopping, a made dinner and the list's feed
+// read and write it, and the pantry note is never read, made or saved.
+describe('GroceryService, on hand as stock (#392 stage 3)', () => {
+  const template: NoteRecord = {
+    ...noteRecord('t1', 'Shopping list\n'),
+    kind: 'template',
+    title: 'Shopping list',
+    templateMode: 'living',
+  };
+  const list: NoteRecord = { ...noteRecord('g1', LIST), fromTemplate: 't1' };
+  const recipe: NoteRecord = { ...noteRecord('r1', SHAKSHUKA), kind: 'recipe', title: 'Shakshuka' };
+  const pantry: NoteRecord = {
+    ...noteRecord('pantry', '## Produce\n\n- limes\n'),
+    kind: 'pantry',
+    title: 'On hand',
+  };
+
+  function moved(notes: NoteRecord[], stock: Partial<IngredientRow>[] = []) {
+    const s = setup(notes);
+    const ingredients = TestBed.inject(IngredientsService) as unknown as FakeIngredients;
+    ingredients.pantryMoved.set(true);
+    ingredients.list.set(stock.map((i) => ({ held: false, ...i }) as IngredientRow));
+    return { ...s, ingredients };
+  }
+
+  it('puts what was bought on hand as stock, named from the item, never the note', () => {
+    const { grocery, notes, ingredients } = moved(
+      [list, template, recipe, pantry],
+      [{ id: 'i-salt', names: ['salt'], stock: 'always' }],
+    );
+    const shopped =
+      'Shopping list\n\n## Produce\n\n- [x] 2 limes (Shakshuka, Mon)\n- [x] salt\n- [ ] onions\n';
+    expect(grocery.bought(shopped)).toEqual(['limes']);
+    const limes = ingredients.idOf()!('limes');
+    expect(ingredients.applyStock).toHaveBeenCalledWith([
+      { id: limes, create: { names: ['limes'], section: 'Produce' }, stock: 'have' },
+    ]);
+    expect(ingredients.find('i-salt')?.stock).toBe('always');
+    expect(notes.save).not.toHaveBeenCalled();
+    expect(notes.ensurePantry).not.toHaveBeenCalled();
+  });
+
+  it('skips what stock has on hand and what is never bought, and uses up what was had', () => {
+    const { grocery, notes, ingredients } = moved(
+      [{ ...list, body: 'Shopping list\n' }, template, recipe, pantry],
+      [
+        { id: 'i-limes', names: ['limes'], stock: 'have' },
+        { id: 'i-onions', names: ['onions'], never: true },
+      ],
+    );
+    // Limes are had and onions never bought: nothing goes on the list,
+    // whatever the old note says.
+    expect(grocery.replan(W, slot(''), slot('[[Shakshuka]]'), 'Mon')).toMatchObject({ added: 0 });
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual(['limes']);
+    expect(ingredients.find('i-limes')?.stock).toBe('out');
+    expect(notes.save.mock.calls.some(([id]) => id === 'pantry')).toBe(false);
+  });
+
+  it('touches neither the note nor stock until it knows which is on hand', () => {
+    const { grocery, notes, ingredients } = moved([list, template, recipe, pantry]);
+    ingredients.pantryMoved.set(undefined);
+    expect(grocery.bought('Shopping list\n\n## Produce\n\n- [x] limes\n')).toEqual([]);
+    expect(grocery.made(slot('[[Shakshuka]]'))).toEqual([]);
+    expect(ingredients.applyStock).not.toHaveBeenCalled();
+    expect(notes.save).not.toHaveBeenCalled();
+  });
+
+  it('says what this week wants that is had, and puts one on the list', () => {
+    const plan: NoteRecord = {
+      ...noteRecord('meals-2026-10-19', '- [ ] Mon dinner: [[Shakshuka]]\n'),
+      kind: 'mealplan',
+      periodStart: W,
+    };
+    const week: NoteRecord = { ...noteRecord('g1', 'Shopping list\n'), periodStart: W };
+    const { grocery } = moved(
+      [week, template, recipe, plan],
+      [
+        { id: 'i-limes', names: ['limes'], stock: 'have', section: 'Produce' },
+        { id: 'i-onions', names: ['onions'], stock: 'always' },
+      ],
+    );
+    const rows = grocery.checkEnough(week);
+    expect(rows).toEqual([
+      { id: 'i-limes', name: 'limes', section: 'Produce', wants: ['limes (Shakshuka)'] },
+    ]);
+    const body = grocery.putOn(week.body, rows[0]);
+    expect(body).toContain('## Produce');
+    expect(body).toContain('- [ ] limes');
+    // On the list now, so no longer in the group.
+    expect(grocery.checkEnough(week, body)).toEqual([]);
   });
 });

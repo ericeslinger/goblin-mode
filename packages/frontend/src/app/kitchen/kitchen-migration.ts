@@ -9,10 +9,12 @@ import {
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { stockBody } from '@mossgoblin/schema';
 import { httpsCallable } from 'firebase/functions';
 import { FIREBASE } from '../firebase';
 import { NotesService } from '../notes/notes.service';
 import { ONLINE } from '../platform/platform';
+import { IngredientsService } from './ingredients.service';
 
 /** How a run's recipe lines resolved, by how (the server's MigrationItemCounts). */
 export interface MigrationItems {
@@ -21,6 +23,24 @@ export interface MigrationItems {
   probably: number;
   none: number;
   pinned: number;
+}
+
+/** What the pantry's move would do or did (the server's PantryMoveCounts, #392 stage 3). */
+export interface PantryMoveCounts {
+  items: number;
+  matched: number;
+  created: number;
+  near: number;
+  left: number;
+  notItems: { headings: number; checkboxes: number; other: number };
+}
+
+/** The pantry's part of an answer (the server's PantryMoveResult): counts, never a name. */
+export interface PantryMove {
+  state: 'moved' | 'todo' | 'now' | 'waiting' | 'refused';
+  note: boolean;
+  counts: PantryMoveCounts;
+  refused?: string;
 }
 
 /** What the migrateKitchen callable answers: counts and recipe ids, never a name or a line. */
@@ -34,6 +54,8 @@ export interface KitchenMigrationResult {
   created: number;
   refused: { count: number; ids: string[] };
   left: number;
+  /** Absent from a server older than stage 3. */
+  pantry?: PantryMove;
 }
 
 /** The dry run and the run (onCall), as a seam for unit specs. */
@@ -66,10 +88,81 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** Lines tied to an ingredient: those Kitchen knew, and those it makes one for. */
 const tied = (i: MigrationItems) => i.exact + i.otherName + i.none;
 
+/** Lines in the pantry note that are not items, in words, or undefined for none. */
+function notItemWords(n: PantryMoveCounts['notItems']): string | undefined {
+  const parts = [
+    n.headings ? plural(n.headings, 'empty heading') : '',
+    n.checkboxes ? plural(n.checkboxes, 'checkbox line') : '',
+    n.other ? plural(n.other, 'other line') : '',
+  ].filter(Boolean);
+  return parts.length ? parts.join(', ') : undefined;
+}
+
+/** The pantry's part of the dry run, in plain words (#392 stage 3). */
+export function pantryDryWords(p: PantryMove | undefined): string[] {
+  if (!p) return [];
+  switch (p.state) {
+    case 'moved':
+      return ['On hand is moved already.'];
+    case 'waiting':
+      return ['On hand moves once every recipe has.'];
+    case 'refused':
+      return ['Your On hand note could not be read here and would be left as it is.'];
+    default:
+      break;
+  }
+  if (!p.note) {
+    return ['There is no On hand note: moving would keep On hand on Kitchen’s ingredients.'];
+  }
+  const c = p.counts;
+  const out = [
+    `On hand: ${plural(c.items, 'item')} to move, ${c.matched} into ingredients Kitchen has, ` +
+      `adding ${plural(c.created, 'new ingredient')}` +
+      (c.near ? ` (${c.near} only near another’s name).` : '.'),
+  ];
+  if (c.left) {
+    out.push(
+      `${plural(c.left, 'item')} would stay in the note: a name two ingredients share, or ` +
+        'one Kitchen cannot tell apart.',
+    );
+  }
+  const not = notItemWords(c.notItems);
+  if (not) out.push(`Lines that are not items stay in the note: ${not}.`);
+  out.push('The On hand note is archived as it is; its text does not change.');
+  return out;
+}
+
+/** What the run did to the pantry, in plain words. */
+export function pantryRunWords(p: PantryMove | undefined): string[] {
+  if (!p) return [];
+  switch (p.state) {
+    case 'moved':
+      return ['On hand was moved already.'];
+    case 'waiting':
+      return ['On hand moves once every recipe has: press Move Kitchen to its new data again.'];
+    case 'refused':
+      return ['Your On hand note could not be read and was left as it was.'];
+    case 'todo':
+      return [];
+    default:
+      break;
+  }
+  if (!p.note) return ['On hand is kept on Kitchen’s ingredients from now on.'];
+  const c = p.counts;
+  return [
+    `Moved On hand: ${plural(c.items - c.left, 'item')}, ${plural(c.created, 'ingredient')} added; ` +
+      'the note is archived.',
+    ...(c.left ? [`${plural(c.left, 'item')} stayed in the archived note.`] : []),
+  ];
+}
+
+/** Whether a dry run found anything to move. */
+export const hasWork = (r: KitchenMigrationResult) => !!r.todo || r.pantry?.state === 'todo';
+
 /** The dry run's counts, in plain words. */
 export function dryRunWords(r: KitchenMigrationResult): string[] {
   const out: string[] = [];
-  if (!r.recipes) return ['There are no recipes to move.'];
+  if (!r.recipes) return ['There are no recipes to move.', ...pantryDryWords(r.pantry)];
   if (!r.todo) {
     out.push(
       r.done === 1
@@ -100,6 +193,7 @@ export function dryRunWords(r: KitchenMigrationResult): string[] {
     );
   }
   out.push('Nothing in a recipe’s text changes.');
+  out.push(...pantryDryWords(r.pantry));
   return out;
 }
 
@@ -126,6 +220,7 @@ export function runWords(r: KitchenMigrationResult): string[] {
   if (r.refused.count) {
     out.push(`${plural(r.refused.count, 'recipe')} could not be read and were left as they were.`);
   }
+  out.push(...pantryRunWords(r.pantry));
   return out;
 }
 
@@ -145,14 +240,20 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
  * goes to the one in its place (review of #397, 2026-12-06): Move it
  * after the count, the first button again after the move or Not now.
  * A button stays focusable while it waits (`aria-disabled`).
+ *
+ * Since #392 stage 3 (2026-12-06) the move also moves On hand, once
+ * every recipe has: each item of the pantry note becomes its
+ * ingredient's stock and the note is archived, its text as it was; the
+ * counts say how many of each. Once moved, Write On hand out as a note
+ * makes a plain note of what is on hand, by section, the way back.
  */
 @Component({
   selector: 'app-kitchen-migration',
   imports: [RouterLink],
   template: `
     <p class="muted" id="kitchen-migration-about">
-      Ties each recipe's ingredient lines to Kitchen's ingredients, adding those it lacks. You see
-      what it would do first.
+      Ties each recipe's ingredient lines to Kitchen's ingredients, adding those it lacks, then
+      moves On hand onto them. You see what it would do first.
     </p>
     @if (stage() === 'counted' || stage() === 'running') {
       <div class="actions">
@@ -198,6 +299,17 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
     @if (stage() === 'ran') {
       <a routerLink="/kitchen/ingredients">Ingredients</a>
     }
+    @if (ingredients.pantryMoved()) {
+      <button type="button" aria-describedby="kitchen-pantry-out-about" (click)="writeOut()">
+        Write On hand out as a note
+      </button>
+      <p class="muted" id="kitchen-pantry-out-about">
+        A new note of what is on hand, by section, to keep or go back to.
+        @if (written(); as id) {
+          <a [routerLink]="['/n', id]">Open it</a>.
+        }
+      </p>
+    }
   `,
   styles: `
     :host {
@@ -235,6 +347,7 @@ export class KitchenMigration {
   private readonly api = inject(KITCHEN_MIGRATION_API);
   private readonly online = inject(ONLINE);
   private readonly notes = inject(NotesService);
+  protected readonly ingredients = inject(IngredientsService);
   private readonly injector = inject(Injector);
   private readonly start = viewChild<ElementRef<HTMLButtonElement>>('start');
   private readonly confirm = viewChild<ElementRef<HTMLButtonElement>>('confirm');
@@ -242,6 +355,8 @@ export class KitchenMigration {
   protected readonly stage = signal<Stage>('idle');
   protected readonly said = signal<string[]>([]);
   protected readonly refused = signal<{ id: string; title: string }[]>([]);
+  /** The note Write On hand out as a note made last. */
+  protected readonly written = signal<string | undefined>(undefined);
   protected readonly busy = () => this.stage() === 'counting' || this.stage() === 'running';
 
   /** Moves focus, once drawn, to the button now in the place of the one pressed. */
@@ -279,8 +394,8 @@ export class KitchenMigration {
       const r = await this.api.count();
       this.said.set(dryRunWords(r));
       this.showRefused(r);
-      this.stage.set(r.todo ? 'counted' : 'ran');
-      if (r.todo) this.focus('confirm');
+      this.stage.set(hasWork(r) ? 'counted' : 'ran');
+      if (hasWork(r)) this.focus('confirm');
     } catch (err) {
       this.failed(err);
     }
@@ -300,6 +415,20 @@ export class KitchenMigration {
     } catch (err) {
       this.failed(err);
     }
+  }
+
+  /**
+   * Write On hand out as a note: a plain note, Eric's own, of what is on
+   * hand by section, made through the cache like any note.
+   */
+  protected writeOut(): void {
+    const id = this.notes.newId();
+    this.notes.create(id, stockBody(this.ingredients.all()), {
+      title: 'On hand',
+      titleSource: 'user',
+    });
+    this.written.set(id);
+    this.said.set(['On hand is written out as a note.']);
   }
 
   protected reset(): void {

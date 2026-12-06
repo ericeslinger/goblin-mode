@@ -259,6 +259,23 @@ describe('the stored shapes', () => {
       ['items'],
     );
     expect(kept.set).toEqual({ meta: { recipe: { migrated: 'run1', v: 1 } } });
+    // N1 (#392 stage 3): never `{}` over something that is not a map,
+    // nor beside entries given, nor for a field the meta need not hold.
+    expect(() =>
+      noteMetaWrite(RecipeMetaDef, { v: 1, items: 'x' }, { migrated: 'run1' }, [], ['items']),
+    ).toThrow(/items is there/);
+    expect(() =>
+      noteMetaWrite(
+        RecipeMetaDef,
+        undefined,
+        { migrated: 'run1', items: { k1: 'i-' + 'A'.repeat(22) } },
+        [],
+        ['items'],
+      ),
+    ).toThrow(/items is there/);
+    expect(() =>
+      noteMetaWrite(RecipeMetaDef, undefined, { migrated: 'run1' }, [], ['pins']),
+    ).toThrow(/not a map it must hold/);
     expect(RecipeMeta.safeParse({ v: 1, migrated: 'run1' }).success).toBe(false);
     expect(
       RecipeMeta.safeParse({ v: 1, items: { k1: 'i-' + 'A'.repeat(22) }, pinned: ['k1'] }).success,

@@ -148,6 +148,46 @@ export const RecipeMeta = z.object({
 });
 export type RecipeMetaValue = z.infer<typeof RecipeMeta>;
 
+/** A move run's id, as `migrated` holds it. */
+const RunId = z
+  .string()
+  .min(1)
+  .max(RECIPE_RUN_MAX)
+  .regex(/^[A-Za-z0-9_-]+$/);
+
+/** The id of the mark the pantry's move writes (`kitchenMoves/pantry`). */
+export const PANTRY_MOVED = 'pantry';
+
+/**
+ * The mark a part of Kitchen's move writes when it has moved a
+ * gardener's notes to records (2026-12-06, #392 stage 3), at
+ * `users/{uid}/kitchenMoves/{part}`: `pantry` once the pantry's items
+ * are ingredients' `stock`. It is how the rules, the app and the tools
+ * know which is the truth: with it, On hand is stock and a new
+ * `kind: 'pantry'` note is refused (the fence); without it, the pantry
+ * note, exactly as before. Written by the move alone, in the same
+ * transaction as the stock and the note's archiving.
+ */
+export const KitchenMove = z.object({
+  v: z.literal(1),
+  /** The run that moved it, as its activity entry and the note's meta carry it. */
+  run: RunId,
+  movedAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type KitchenMoveValue = z.infer<typeof KitchenMove>;
+
+/**
+ * The pantry note's meta once moved (`Note.meta.pantry`, 2026-12-06,
+ * #392 stage 3): the run that moved its items, so the note itself says
+ * so beside the mark. Its text is never touched.
+ */
+export const PantryMeta = z.object({
+  v: z.literal(1),
+  migrated: RunId,
+});
+export type PantryMetaValue = z.infer<typeof PantryMeta>;
+
 /** 22 base64url characters of a keyed digest of `parts`. */
 function digestId(key: DataKey, parts: readonly string[]): string {
   return toBase64Url(keyedDigest(key, parts)).slice(0, 22);
@@ -362,9 +402,35 @@ export function itemKeyer(index: NamesIndex): ItemKey {
   if (!index.byKey.size) return matchKey;
   return (text) => {
     const key = matchKey(text);
+    // A name two ingredients claim is itself, never either of them
+    // (2026-12-06, #392 stage 3, carried from the review of #397): read
+    // as one, a line for the other would be left off the list as on
+    // hand, and an extra line is the cheaper mistake.
+    if (index.clashes.has(key)) return key;
     const id = index.byKey.get(key);
-    return id === undefined ? key : (index.canonical.get(id) ?? key);
+    if (id === undefined) return key;
+    const canonical = index.canonical.get(id) ?? key;
+    // An ingredient whose first name is claimed twice: its every name
+    // keys as itself, so none meets the claimed name's lines.
+    return index.clashes.has(canonical) ? key : canonical;
   };
+}
+
+/**
+ * The keys an ingredient's lines key as (`itemKeyer`), but for a name
+ * two ingredients claim, which keys as itself and is neither's: what
+ * on hand, never bought and use-up match by, so a claimed name never
+ * leaves a line off the list (2026-12-06, #392 stage 3).
+ */
+export function ingredientKeys(index: NamesIndex, ing: IngredientNames): string[] {
+  const keyer = itemKeyer(index);
+  const out = new Set<string>();
+  for (const n of ing.names) {
+    const k = matchKey(n);
+    if (!k || index.clashes.has(k) || index.byKey.get(k) !== ing.id) continue;
+    out.add(keyer(n));
+  }
+  return [...out];
 }
 
 /**
@@ -379,7 +445,8 @@ export function ingredientSections(
   const out: Record<string, string> = {};
   for (const ing of list) {
     const key = index.canonical.get(ing.id);
-    if (key && ing.section?.trim()) out[key] = ing.section.trim();
+    // A first name two claim files as neither's (`itemKeyer`).
+    if (key && !index.clashes.has(key) && ing.section?.trim()) out[key] = ing.section.trim();
   }
   return out;
 }

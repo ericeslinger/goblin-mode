@@ -357,6 +357,37 @@ describe('the grocery list a dinner feeds (replanGrocery)', () => {
   });
 });
 
+// Once the pantry has moved (#392 stage 3, 2026-12-06): a planned
+// dinner skips what stock has on hand, a made one marks what it had
+// out, never what is always there, and the old note is never written.
+describe('on hand as stock', () => {
+  it('skips what is on hand, and uses up what was had, never what is always there', async () => {
+    kitchenOn();
+    template();
+    put('g1', 'Shopping list\n', { fromTemplate: 't1', periodStart: '2026-10-19' });
+    const pantryText = '## Pantry\n\n- baking soda\n- rice\n- salt: always\n';
+    put('pantry', pantryText, { kind: 'pantry', title: 'On hand', titleSource: 'user' });
+    recipe('soda', 'Soda bread', ['1/2 teaspoon salt', '1/4 teaspoon baking soda', '2 cups flour']);
+    const t = ticking();
+    expect((await t.migrateKitchen({ run: true })).pantry.state).toBe('now');
+    const planned = await t.planMeal({ date: '2026-10-19', slot: '[[Soda bread]]' });
+    expect(planned.grocery).toEqual({ list: 'g1', added: 1, removed: 0 });
+    expect(read('g1')['body']).toContain('flour');
+    expect(read('g1')['body']).not.toMatch(/salt|baking soda/);
+    const made = await t.checkItem({ id: 'meals-2026-10-19', item: 'Mon dinner' });
+    expect(made).toMatchObject({ usedUp: ['baking soda'] });
+    const pantry = await t.getPantry();
+    expect(pantry).toMatchObject({ moved: true, out: ['baking soda'] });
+    expect(pantry.items.map((i) => [i.item, 'stock' in i ? i.stock : undefined])).toEqual([
+      ['rice', 'have'],
+      ['salt', 'always'],
+    ]);
+    expect(read('pantry')['body']).toBe(pantryText);
+    expect(summaries()).toContain('Marked 1 ingredient out, used by a dinner made');
+    expect(summaries().join(' ')).not.toMatch(/baking soda/);
+  });
+});
+
 describe('several recipes in a slot (#389, 2026-12-05)', () => {
   const chiliAndCornbread = '[[Chili, Texan-ish]] + [[Golden Northern Cornbread]]';
   const kitchenWithList = () => {
