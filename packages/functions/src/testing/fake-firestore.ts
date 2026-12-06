@@ -239,8 +239,14 @@ class Tx extends Writes {
     return target.get();
   }
   getAll(...refs: Ref[]) {
-    return Promise.all(refs.map((r) => r.get()));
+    return getAll(refs);
   }
+}
+
+/** As Firestore's `getAll`: it refuses to be asked for no documents. */
+function getAll(refs: Ref[]) {
+  if (!refs.length) throw new Error('Function "getAll()" requires at least 1 argument.');
+  return Promise.all(refs.map((r) => r.get()));
 }
 
 /**
@@ -253,7 +259,7 @@ export function fakeDb(store: Store): Firestore {
     collection: (path: string) => new Coll(store, path),
     doc: (path: string) => new Ref(store, path),
     batch: () => new Writes(),
-    getAll: (...refs: Ref[]) => Promise.all(refs.map((r) => r.get())),
+    getAll: (...refs: Ref[]) => getAll(refs),
     async runTransaction<R>(fn: (tx: Tx) => Promise<R>): Promise<R> {
       const tx = new Tx();
       const out = await fn(tx);

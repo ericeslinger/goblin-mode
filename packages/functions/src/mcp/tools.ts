@@ -358,6 +358,8 @@ export class NotesTools {
 
   /** Notes `ids` in `tx`, in order, their text opened. */
   private async readNotes(ids: readonly string[], tx: Transaction): Promise<NoteSnap[]> {
+    // Firestore's getAll refuses to be asked for no documents.
+    if (!ids.length) return [];
     const snaps = await tx.getAll(...ids.map((id) => this.notes().doc(id)));
     return Promise.all(snaps.map(async (s) => this.seen(await NoteSnap.open(this.codec, s))));
   }

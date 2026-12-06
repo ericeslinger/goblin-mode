@@ -929,6 +929,10 @@ async function movePlan(ctx: ToolsContext, runId: string): Promise<PlanMoveResul
     if (planned.weeks.size > PLAN_WEEKS_MAX) {
       return { state: 'refused', counts: planned.counts, refused: 'too many weeks for one move' };
     }
+    // Read before any write: an update of settings that are not there
+    // would fail the whole move.
+    const modules = ctx.db.doc(paths.modules(ctx.uid));
+    const hasModules = (await tx.get(modules)).exists;
     const settings = await ctx.records(KitchenSettingsDef).get(KITCHEN_SETTINGS_ID, tx);
     const hasOrder = !!(settings?.value as { sectionOrder?: unknown[] } | undefined)?.sectionOrder
       ?.length;
@@ -960,13 +964,12 @@ async function movePlan(ctx: ToolsContext, runId: string): Promise<PlanMoveResul
       "Moved the plan to Kitchen's weeks",
     );
     // What the plan notes needed and nothing reads now (design 5.5).
-    const modules = ctx.db.doc(paths.modules(ctx.uid));
     const gone = {
       'kitchen.config.wrote': FieldValue.delete(),
       'kitchen.config.sections': FieldValue.delete(),
       'kitchen.config.groceryList': FieldValue.delete(),
     };
-    tx.update(modules, gone);
+    if (hasModules) tx.update(modules, gone);
     made.commit();
     return { state: 'now', counts: planned.counts };
   });
