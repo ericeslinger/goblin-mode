@@ -88,7 +88,33 @@ describe('KitchenMigration', () => {
     await r.click('Move Kitchen to its new data');
     await r.click('Not now');
     expect(r.api.run).not.toHaveBeenCalled();
-    expect(r.status()).toBeUndefined();
+    expect(r.status()!.trim()).toBe('');
+    expect(document.activeElement).toBe(r.button('Move Kitchen to its new data'));
+  });
+
+  // Review of #397 (2026-12-06): announced, and focus never lost.
+  it('has its status region from the start, and moves focus to the button in place', async () => {
+    const r = await render();
+    expect(r.el.querySelector('[role="status"]')).not.toBeNull();
+    expect(r.status()!.trim()).toBe('');
+    r.button('Move Kitchen to its new data')!.focus();
+    await r.click('Move Kitchen to its new data');
+    expect(document.activeElement).toBe(r.button('Move it'));
+    await r.click('Move it');
+    expect(document.activeElement).toBe(r.button('Move Kitchen to its new data'));
+  });
+
+  it('keeps a pressed button focusable while it waits, and ignores another press', async () => {
+    let answer!: (v: KitchenMigrationResult) => void;
+    const r = await render();
+    r.api.count.mockReturnValueOnce(new Promise((res) => (answer = res)));
+    await r.click('Move Kitchen to its new data');
+    const start = r.button('Move Kitchen to its new data')!;
+    expect(start.disabled).toBe(false);
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    await r.click('Move Kitchen to its new data');
+    expect(r.api.count).toHaveBeenCalledTimes(1);
+    answer(result());
   });
 
   it('says it needs the network offline, and calls nothing', async () => {

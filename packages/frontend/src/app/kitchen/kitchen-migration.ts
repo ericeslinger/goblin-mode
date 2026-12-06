@@ -1,4 +1,13 @@
-import { Component, InjectionToken, inject, signal } from '@angular/core';
+import {
+  Component,
+  type ElementRef,
+  InjectionToken,
+  Injector,
+  afterNextRender,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { httpsCallable } from 'firebase/functions';
 import { FIREBASE } from '../firebase';
@@ -130,6 +139,12 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
  * making those it lacks, and says what is left to check. Safe to press
  * again: a recipe moved already is skipped. It needs the network, unlike
  * everything else here, and says so offline; nothing else waits on it.
+ *
+ * Its status region is there from the start, empty, so what it says is
+ * announced; and when the button pressed gives way to another, focus
+ * goes to the one in its place (review of #397, 2026-12-06): Move it
+ * after the count, the first button again after the move or Not now.
+ * A button stays focusable while it waits (`aria-disabled`).
  */
 @Component({
   selector: 'app-kitchen-migration',
@@ -139,35 +154,38 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
       Ties each recipe's ingredient lines to Kitchen's ingredients, adding those it lacks. You see
       what it would do first.
     </p>
-    @if (stage() === 'counted') {
+    @if (stage() === 'counted' || stage() === 'running') {
       <div class="actions">
         <button
+          #confirm
           type="button"
           class="primary"
           aria-describedby="kitchen-migration-said"
+          [attr.aria-disabled]="busy() ? 'true' : null"
           (click)="move()"
         >
           Move it
         </button>
-        <button type="button" (click)="reset()">Not now</button>
+        @if (!busy()) {
+          <button type="button" (click)="reset()">Not now</button>
+        }
       </div>
     } @else {
       <button
+        #start
         type="button"
         aria-describedby="kitchen-migration-about"
-        [disabled]="busy()"
+        [attr.aria-disabled]="busy() ? 'true' : null"
         (click)="count()"
       >
         Move Kitchen to its new data
       </button>
     }
-    @if (said().length) {
-      <div role="status" id="kitchen-migration-said">
-        @for (line of said(); track $index) {
-          <p>{{ line }}</p>
-        }
-      </div>
-    }
+    <div role="status" id="kitchen-migration-said">
+      @for (line of said(); track $index) {
+        <p>{{ line }}</p>
+      }
+    </div>
     @if (refused().length) {
       <ul class="refused" aria-label="Recipes left as they were">
         @for (r of refused(); track r.id) {
@@ -194,6 +212,10 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
       display: grid;
       gap: var(--space-1);
     }
+    [aria-disabled='true'] {
+      opacity: 0.6;
+      cursor: default;
+    }
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -213,15 +235,35 @@ export class KitchenMigration {
   private readonly api = inject(KITCHEN_MIGRATION_API);
   private readonly online = inject(ONLINE);
   private readonly notes = inject(NotesService);
+  private readonly injector = inject(Injector);
+  private readonly start = viewChild<ElementRef<HTMLButtonElement>>('start');
+  private readonly confirm = viewChild<ElementRef<HTMLButtonElement>>('confirm');
 
   protected readonly stage = signal<Stage>('idle');
   protected readonly said = signal<string[]>([]);
   protected readonly refused = signal<{ id: string; title: string }[]>([]);
   protected readonly busy = () => this.stage() === 'counting' || this.stage() === 'running';
 
+  /** Moves focus, once drawn, to the button now in the place of the one pressed. */
+  private focus(which: 'start' | 'confirm'): void {
+    afterNextRender(
+      () => (which === 'start' ? this.start() : this.confirm())?.nativeElement.focus(),
+      {
+        injector: this.injector,
+      },
+    );
+  }
+
+  /** Back to the first button, focus on it if the one pressed is gone. */
+  private toStart(stage: Stage): void {
+    const moved = this.stage() === 'counted' || this.stage() === 'running';
+    this.stage.set(stage);
+    if (moved) this.focus('start');
+  }
+
   private offline(): boolean {
     if (this.online()) return false;
-    this.stage.set('idle');
+    this.toStart('idle');
     this.refused.set([]);
     this.said.set(['Moving Kitchen needs the network; try again when you are online.']);
     return true;
@@ -238,6 +280,7 @@ export class KitchenMigration {
       this.said.set(dryRunWords(r));
       this.showRefused(r);
       this.stage.set(r.todo ? 'counted' : 'ran');
+      if (r.todo) this.focus('confirm');
     } catch (err) {
       this.failed(err);
     }
@@ -253,14 +296,14 @@ export class KitchenMigration {
       const r = await this.api.run();
       this.said.set(runWords(r));
       this.showRefused(r);
-      this.stage.set('ran');
+      this.toStart('ran');
     } catch (err) {
       this.failed(err);
     }
   }
 
   protected reset(): void {
-    this.stage.set('idle');
+    this.toStart('idle');
     this.said.set([]);
     this.refused.set([]);
   }
@@ -272,7 +315,7 @@ export class KitchenMigration {
   }
 
   private failed(err: unknown): void {
-    this.stage.set('idle');
+    this.toStart('idle');
     this.said.set([`Could not move Kitchen: ${(err as Error).message}`]);
   }
 }

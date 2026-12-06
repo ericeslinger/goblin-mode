@@ -6,7 +6,9 @@ import { newDataKey } from './sealed';
 // The migration's recipes part, decided (#392 stage 2c, 2026-12-05):
 // pins left, sure matches tied, a line no ingredient knows given one
 // named as the parser reads it and filed where Kitchen learned it, a
-// "probably" never tied; what one recipe makes known to the next.
+// "probably" never tied; what one recipe makes known to the next. And
+// since the review of #397 (2026-12-06): a name two claim never tied,
+// "onion" and "onions" never two ingredients, a stale tie dropped.
 
 const key = newDataKey();
 const keys = {
@@ -34,13 +36,15 @@ describe('planning a recipe', () => {
       ),
       { v: 1, items: { [pinnedKey]: basil.id }, pins: { [pinnedKey]: true } } as never,
     );
-    expect(plan.counts).toEqual({ exact: 1, otherName: 1, probably: 1, none: 3, pinned: 1 });
+    // "3 onions" meets the onions "2 onions" made, by its first name.
+    expect(plan.counts).toEqual({ exact: 2, otherName: 1, probably: 1, none: 2, pinned: 1 });
     const onions = ingredientId(key, 'onions');
     const flour = ingredientId(key, 'flour');
     expect(plan.creates).toEqual([
-      { id: onions, name: 'onions', section: 'Produce' },
-      { id: flour, name: 'flour' },
+      { id: onions, name: 'onions', names: ['onions'], section: 'Produce' },
+      { id: flour, name: 'flour', names: ['flour'] },
     ]);
+    expect(plan.stale).toEqual([]);
     expect(plan.ties).toEqual({
       [keys.lineKey('2 tbsp olive oil')]: olive.id,
       [keys.lineKey('1 tbsp EVOO')]: olive.id,
@@ -60,13 +64,63 @@ describe('planning a recipe', () => {
     expect(old.ties).toEqual({});
     const tie = planner.plan(body('olive oil'), { items: { [k]: basil.id } });
     expect(tie.ties).toEqual({ [k]: olive.id });
+    expect(tie.stale).toEqual([]);
+  });
+
+  it('drops a tie the names no longer make, and keeps a pin', () => {
+    const planner = new KitchenMigrationPlanner([olive, basil], {}, keys);
+    const fresh = keys.lineKey('1 bunch fresh basil');
+    const oil = keys.lineKey('1 tbsp olive oil');
+    const gone = keys.lineKey('a line taken out');
+    const plan = planner.plan(body('1 bunch fresh basil', '1 tbsp olive oil'), {
+      items: { [fresh]: basil.id, [oil]: basil.id, [gone]: olive.id },
+      pins: { [oil]: true },
+    });
+    // Fresh basil is only probably basil now; the pin stands; the line
+    // no longer in the recipe goes.
+    expect(plan.ties).toEqual({});
+    expect(plan.stale.sort()).toEqual([fresh, gone].sort());
+    expect(plan.counts).toMatchObject({ probably: 1, pinned: 1 });
+  });
+
+  it('never ties a name two ingredients claim', () => {
+    const black = { id: 'i-' + 'a'.repeat(22), names: ['black pepper', 'pepper'] };
+    const bell = { id: 'i-' + 'b'.repeat(22), names: ['bell pepper', 'pepper'] };
+    const plan = new KitchenMigrationPlanner([black, bell], {}, keys).plan(
+      body('1 tsp pepper', '1 bell pepper'),
+    );
+    expect(plan.ties).toEqual({ [keys.lineKey('1 bell pepper')]: bell.id });
+    expect(plan.counts).toMatchObject({ exact: 1, probably: 1, none: 0 });
+    expect(plan.creates).toEqual([]);
+  });
+
+  it('makes one ingredient for onion and onions in one recipe, the second only probably it', () => {
+    const planner = new KitchenMigrationPlanner([], {}, keys);
+    const plan = planner.plan(body('1 onion', '2 onions, sliced'));
+    expect(plan.creates.map((c) => c.name)).toEqual(['onion']);
+    expect(plan.counts).toMatchObject({ none: 1, probably: 1 });
+    expect(Object.keys(plan.ties)).toEqual([keys.lineKey('1 onion')]);
+    // And across recipes the same.
+    planner.accept(plan);
+    expect(planner.plan(body('3 onions')).creates).toEqual([]);
+  });
+
+  it('takes ingredients read again mid-run, keeping those it made', () => {
+    const planner = new KitchenMigrationPlanner([], {}, keys);
+    const made = planner.plan(body('1 tsp salt'));
+    planner.accept(made);
+    // Another tab made "onions" meanwhile: "1 onion" is only probably it.
+    planner.refresh([{ id: ingredientId(key, 'onions'), names: ['onions'] }]);
+    const next = planner.plan(body('1 onion', '2 tsp salt'));
+    expect(next.creates).toEqual([]);
+    expect(next.counts).toMatchObject({ probably: 1, exact: 1 });
   });
 
   it('makes one ingredient for an item many recipes name, once accepted', () => {
     const planner = new KitchenMigrationPlanner([], {}, keys);
     const first = planner.plan(body('1 tsp salt', 'salt, to taste'));
     expect(first.creates).toHaveLength(1);
-    expect(first.counts.none).toBe(2);
+    expect(first.counts).toMatchObject({ none: 1, exact: 1 });
     planner.accept(first);
     const second = planner.plan(body('2 tsp salt', '1 bunch fresh salt'));
     expect(second.creates).toEqual([]);
@@ -76,16 +130,19 @@ describe('planning a recipe', () => {
   it('names a new ingredient as the item reads in plain text, never guessing more', () => {
     const planner = new KitchenMigrationPlanner([], {}, keys, (item) => item.replace(/[[\]]/g, ''));
     const plan = planner.plan(body('2 [[shallots]], minced'));
-    expect(plan.creates).toEqual([{ id: ingredientId(key, 'shallots'), name: 'shallots' }]);
+    // The item as written is its other name, so the names say the tie.
+    expect(plan.creates).toEqual([
+      { id: ingredientId(key, 'shallots'), name: 'shallots', names: ['shallots', '[[shallots]]'] },
+    ]);
     // What the app's resolver says of the line once it is made: tied.
-    const index = namesIndex([{ id: plan.creates[0].id, names: ['shallots'] }]);
+    const index = namesIndex([{ id: plan.creates[0].id, names: plan.creates[0].names }]);
     const k = keys.lineKey('2 [[shallots]], minced');
     expect(resolveItem('2 [[shallots]], minced', index, { items: plan.ties }, k).how).toBe('tied');
   });
 
   it('plans nothing for a recipe with no ingredient lines', () => {
     const plan = new KitchenMigrationPlanner([olive], {}, keys).plan('## Method\n\n1. Wait.\n');
-    expect(plan).toEqual({ ties: {}, creates: [], counts: noItems() });
+    expect(plan).toEqual({ ties: {}, stale: [], creates: [], counts: noItems() });
   });
 
   it('adds counts field by field', () => {

@@ -10,6 +10,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { NotesTools, ToolError } from '../mcp/tools';
+import type { MigrateArgs, MigrateResult } from '../mcp/tools/migrate-kitchen';
 import { recipeExtractor } from './reader';
 import { MAX_PASTED_CHARS, readPastedRecipe } from './recipe-import';
 
@@ -55,16 +56,34 @@ export const MIGRATE_BUDGET_MS = 420_000;
  * transaction of its own. No trigger and no retry: nothing runs it but
  * Eric's press.
  */
-export const migrateKitchen = onCall({ memory: '512MiB', timeoutSeconds: 540 }, async (request) => {
+export const migrateKitchen = onCall({ memory: '512MiB', timeoutSeconds: 540 }, (request) =>
+  migrateKitchenFor(request, (uid) => new NotesTools(getFirestore(), uid)),
+);
+
+/** What migrateKitchenFor needs of NotesTools: the move itself. */
+export interface Migrator {
+  migrateKitchen(args: MigrateArgs): Promise<MigrateResult>;
+}
+
+/**
+ * The callable's handler, apart so a spec can call it (review of #397,
+ * 2026-12-06): no uid, nothing is made or read; a dry run unless `run`
+ * is true; a ToolError said as `failed-precondition`.
+ */
+export async function migrateKitchenFor(
+  request: { auth?: { uid: string } | undefined; data: unknown },
+  tools: (uid: string) => Migrator,
+  clock: () => number = Date.now,
+): Promise<MigrateResult> {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in first.');
   const data = request.data as { run?: unknown; dryRun?: unknown; force?: unknown } | null;
   const run = data?.run === true && data?.dryRun !== true;
-  const started = Date.now();
+  const started = clock();
   try {
-    const result = await new NotesTools(getFirestore(), request.auth.uid).migrateKitchen({
+    const result = await tools(request.auth.uid).migrateKitchen({
       run,
       force: data?.force === true,
-      stop: () => Date.now() - started > MIGRATE_BUDGET_MS,
+      stop: () => clock() - started > MIGRATE_BUDGET_MS,
     });
     // Counts and ids only, as the answer holds.
     logger.info('migrateKitchen', {
@@ -82,4 +101,4 @@ export const migrateKitchen = onCall({ memory: '512MiB', timeoutSeconds: 540 }, 
     if (err instanceof ToolError) throw new HttpsError('failed-precondition', err.message);
     throw err;
   }
-});
+}

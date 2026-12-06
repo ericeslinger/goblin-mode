@@ -217,7 +217,7 @@ service cloud.firestore {
 
     function isValidIngredient(data) {
       return data.keys().hasAll(['names', 'createdAt', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['v', 'names', 'section', 'stock', 'amount', 'weekly', 'never', 'sold', 'from', 'createdAt', 'updatedAt', 'updatedBy', 'agent'])
+        && data.keys().hasOnly(['v', 'names', 'section', 'stock', 'amount', 'weekly', 'never', 'sold', 'from', 'was', 'createdAt', 'updatedAt', 'updatedBy', 'agent'])
         && (!('v' in data) || (data.v is int && data.v >= 0 && data.v <= 1))
         && data.names is list
         && (!('section' in data) || data.section is string)
@@ -227,6 +227,7 @@ service cloud.firestore {
         && (!('never' in data) || data.never is bool)
         && (!('sold' in data) || data.sold is map)
         && (!('from' in data) || data.from is map)
+        && (!('was' in data) || data.was is list)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (data.updatedBy is string && data.updatedBy in ['user', 'claude'])
@@ -506,7 +507,7 @@ service cloud.firestore {
         return !('meta' in next) || (next.meta is map
           && next.meta.keys().hasOnly(['recipe'])
           && (!('recipe' in next.meta) || (next.meta.recipe is map && next.meta.recipe.v is int && next.meta.recipe.v <= 1
-              && (!('items' in next.meta.recipe) || (next.meta.recipe.items is map && next.meta.recipe.items.size() <= 200))
+              && next.meta.recipe.items is map && next.meta.recipe.items.size() <= 200
               && (!('pins' in next.meta.recipe) || (next.meta.recipe.pins is map && next.meta.recipe.pins.size() <= 200))
               && (!('pinned' in next.meta.recipe) || (next.meta.recipe.pinned.size() <= 200))
               && (!('migrated' in next.meta.recipe) || (next.meta.recipe.migrated.size() >= 1 && next.meta.recipe.migrated.size() <= 64))
@@ -588,6 +589,7 @@ service cloud.firestore {
           && (!('sold' in data) || (data.sold is map && data.sold.keys().hasOnly(['word', 'size', 'unit'])))
           && (!('from' in data) || (data.from is map && data.from.keys().hasOnly(['id', 'per', 'unit'])))
           && data.names.size() >= 1 && data.names.size() <= 20
+          && (!('was' in data) || (data.was.size() <= 100))
           && (!('section' in data) || (data.section.size() <= 1000))
           && (!('amount' in data) || (data.amount.size() <= 1000))
           && (!('agent' in data) || (data.agent.size() >= 1 && data.agent.size() <= 100));

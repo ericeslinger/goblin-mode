@@ -1,6 +1,7 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import {
   INGREDIENT_NAMES_MAX,
+  INGREDIENT_WAS_MAX,
   INGREDIENT_NAME_MAX,
   type RecordData,
   type IngredientChange,
@@ -182,9 +183,13 @@ export class IngredientsService {
    * first, and each fact it lacks from `gone`; an ingredient bought as
    * `gone` is bought as `keep`; and `gone` is removed, in one batch
    * through the records store, all or none. Never held: it needs the key
-   * and nothing of either waiting on this device. A recipe pinned or tied
-   * to `gone` resolves through the names `keep` now holds. Gives why
-   * not, or undefined.
+   * and nothing of either waiting on this device. `keep` answers for
+   * `gone` from then on (`was`, 2026-12-06, review of #397), so a
+   * recipe's pin to `gone` stands as a pin to `keep`, and its tie stands
+   * while the line names `keep`. `names` is written whole from what this
+   * device holds: a name another device added to either and this one has
+   * not heard yet is lost (DESIGN.md, Merging two ingredients). Gives
+   * why not, or undefined.
    */
   merge(keep: string, gone: string): Refusal {
     const uid = this.auth.user()?.uid;
@@ -198,7 +203,13 @@ export class IngredientsService {
     if (names.length > INGREDIENT_NAMES_MAX) {
       return `Together they have more than ${INGREDIENT_NAMES_MAX} names; remove some first.`;
     }
-    const set: RecordData = { names, updatedAt: new Date(), updatedBy: 'user' };
+    const was = [...new Set([...(k.was ?? []), gone, ...(g.was ?? [])])].filter(
+      (id) => id !== keep,
+    );
+    if (was.length > INGREDIENT_WAS_MAX) {
+      return `${k.names[0]} has had too many merged into it already.`;
+    }
+    const set: RecordData = { names, was, updatedAt: new Date(), updatedBy: 'user' };
     // Each fact `keep` lacks, from `gone`; neither bought as the other.
     const from =
       k.from && k.from.id !== gone ? k.from : g.from && g.from.id !== keep ? g.from : undefined;

@@ -329,6 +329,10 @@ writers are the callers below:
   entry of a map, never a whole meta and never an empty map), stamped
   with `v` and brought forward as a record is, the dotted paths to
   delete from the note's root, and the meta after it, checked whole.
+  Since 2026-12-06 (review of #397) a caller may name a map to make
+  empty where the meta has none (`empty`); only Kitchen's move does,
+  inside the transaction that read the note (Kitchen, Ingredients,
+  Items stay required).
 - **In the app**, a NotesService method beside `updateRecipe`
   (`pinRecipeItem`, a recipe item pinned to an ingredient) takes
   the stored meta from `storedDoc(id)` (the cache's view, as
@@ -3372,14 +3376,38 @@ other's. `pinned` is replaced by `pins`, a map of the same keys to
 (`meta.recipe.pins.<key>`) in both writers. The old list is still read
 (`isPinned` takes a key from either), never written, and no version
 step is needed: the change only adds an optional field, and a pin
-already stored in `pinned` reads as before. `items` became optional the
-same day, so a recipe with no ingredient lines can be marked done, and
-a `migrated` string (1 to 64 characters, `[A-Za-z0-9_-]`) holds the
-run id of the move that tied it (below). Done is that mark, not `v`
-alone, since a pin also writes `v` 1. `resolveItem` now answers
-`tied` for a line in `items` that is not a pin, and leaves out a pin
-or tie whose ingredient is gone (merged away), so the line resolves by
-name again.
+already stored in `pinned` reads as before. A `migrated` string (1 to
+64 characters, `[A-Za-z0-9_-]`) holds the run id of the move that
+tied it (below). Done is that mark, not `v` alone, since a pin also
+writes `v` 1. `resolveItem` answers `tied` for a line in `items` that
+is not a pin.
+
+*Items stay required (changed 2026-12-06, review of #397).* `items`
+was made optional on 2026-12-05 so a recipe with no ingredient lines
+could be marked done without one. That loosened a required field with
+no version step, and a build of #396, which needs `items`, would have
+dropped the meta of such a recipe. `items` is required again, as #396
+has it, in zod and in the rules, and the move writes it empty for a
+recipe with no lines: `noteMetaWrite` names an empty map only when its
+caller asks (`empty`), and the only caller that asks is the move,
+inside the transaction that read the note, so the empty map can wipe
+nothing another device wrote. A version 2 was weighed and not taken: a
+#396 build reads a meta at a newer version as not understood and would
+drop every moved recipe's meta, not only those with no lines.
+
+*A tie is trusted only while the names say it (2026-12-06, review of
+#397).* A pin is Eric's act and stands while its ingredient is held
+(or the one it was merged into, below). A tie is the move's record of
+a sure match, and the names can change after it: an alias removed, an
+ingredient made again, a name claimed by a second ingredient.
+`resolveItem` honours a tie only while the line's key names that same
+ingredient in the index and no other; otherwise the line resolves by
+name as if it had no tie, so it shows again under Ingredients to check
+and nothing downstream (the computed list, stage 4) leaves off an item
+on the strength of a stale tie. A name two ingredients claim resolves
+only as "probably" the lower id's, tied or not, so the recipe front
+lists it to pin. The first rule, from 2026-12-05, answered `tied` for
+any entry whose ingredient was still held.
 
 *Merging two ingredients (review of #396, 2026-12-05).* When two
 ingredients claim one name, the index gives it to the lower id; the
@@ -3391,9 +3419,23 @@ every other ingredient's `from` that named the removed one repointed,
 and the removed one deleted (`RecordStores.batch` takes deletes since
 this change; the rules let the owner delete). A merge is never held
 for the key: without the key, or while either ingredient has a held
-write, it is refused and says to wait a moment. A recipe pinned to
-the removed id resolves through the names index, where its names now
-lead to the keeper.
+write, it is refused and says to wait a moment.
+
+Changed 2026-12-06 (review of #397): the paragraph above said a
+recipe pinned to the removed id resolved through the names index.
+That was not true of a pin, which exists because the line did not
+match by name. The keeper now records the ids merged into it, `was`
+(ids only, plain, at most 100), and `resolveItem` reads a pin or tie
+to one of them as the keeper (`heldIngredient`), so a pin stands and
+a tie stands while the line names the keeper; no recipe is rewritten.
+An id held again (made anew from the same name) answers for itself.
+What a merge can lose: `names` is written whole, from this device's
+view of both ingredients, because each name is sealed on its own and
+the store cannot add to a list of sealed names without reading it. A
+name another device added to either ingredient, that this device has
+not heard when Merge is pressed, is lost; the merge happens on the
+device Eric is looking at, after both rows are shown, so the window is
+a name added elsewhere in the seconds before.
 
 *Seen only from the server (review of #396, 2026-12-05).* A
 whole-collection listen marks the collection `listed`, the mark that
@@ -3423,9 +3465,14 @@ note deleted or archived are later stages.
 - *Who starts it.* Eric, from Settings, Modules, Kitchen ("Move
   Kitchen to its new data", `app-kitchen-migration`), through the
   `migrateKitchen` callable (`kitchen/callables.ts`), on the signed-in
-  uid's own data only. It is not an MCP tool and no tool starts it. No
-  trigger runs it and it has no retry policy. It needs the network and
-  says so offline; nothing else in the app waits on it.
+  uid's own data only; a call with no one signed in is refused before
+  anything is read (`callables.spec.ts`). It is not an MCP tool and no
+  tool starts it. No trigger runs it and it has no retry policy. It
+  needs the network and says so offline; nothing else in the app
+  waits on it. Its status region is on the page from the start, so
+  what it says is announced, and focus goes to Move it after the count
+  and back to the first button after the move (2026-12-06, review of
+  #397).
 - *The dry run first.* The default call writes nothing and answers
   counts only, never a name or a line: recipes (Trash left out), those
   done before, those to move, their lines by how they resolve (exact,
@@ -3438,28 +3485,53 @@ note deleted or archived are later stages.
   the run count alike): a line Eric pinned stays as pinned; a sure
   match (first name or another) is tied in `meta.recipe.items`; a line
   no ingredient knows gets an ingredient made for it, its id derived
-  from its name, its one name the parser's item as plain text, its
-  section the one Kitchen learned for it (`kitchen.config.sections`)
-  when there is one, nothing else guessed, and is tied to it; a
-  "probably" match is never tied, only counted, and is left on the
-  recipe's Ingredients to check. Ingredients made for one recipe are
-  known to the next, so "salt" in forty recipes makes one. The recipe
-  is marked done with `migrated`, the run id. Its body, title and
-  source are never in a write (`tools.migrate-kitchen.spec.ts` checks
-  the stored text after a run).
+  from its name, its name the parser's item as plain text (and, since
+  2026-12-06, the item as written as its other name when that keys
+  differently, as markup does, so the names say the tie), its section
+  the one Kitchen learned for it (`kitchen.config.sections`) when
+  there is one, nothing else guessed, and is tied to it; a "probably"
+  match is never tied, only counted, and is left on the recipe's
+  Ingredients to check, and since 2026-12-06 (review of #397) so is a
+  name two ingredients claim. Ingredients made for one line are known
+  to the next line and the next recipe, so "salt" in forty recipes
+  makes one, and "2 onions" after "1 onion", in one recipe or another,
+  is only probably the onion made, never a second ingredient (matching
+  is not widened: a plural is "probably" everywhere). The recipe's
+  `items` ends as its pins and the ties this plan makes, and no other:
+  a tie the names no longer make is removed (2026-12-06; before, a
+  forced run kept it). The recipe is marked done with `migrated`, the
+  run id. Its body, title and source are never in a write
+  (`tools.migrate-kitchen.spec.ts` checks the stored text after a
+  run).
 - *One recipe, one transaction* (`mcp/tools/migrate-kitchen.ts`): the
   note read again, the plan made from its text as it is then, the new
   ingredients made only where none is stored (`ctx.recordsIn` with
   `absent`, so an ingredient another device made meanwhile is kept),
   the ties and the mark merged through `noteMetaWrite` as dotted
-  fields (another device's pins stay) with the note's `updatedAt`,
-  `updatedBy` claude and agent `migration`, written through
-  `writeNote`, and one activity entry: tool `migrate_kitchen`, agent
-  `migration`, `migration` the run id, a summary that names no
-  ingredient ("Tied a recipe's ingredients and added 2 ingredients to
-  Kitchen"), and no notes, so Put back, which cannot undo meta, is not
-  offered. A move is undone, if ever needed, by its run id: each recipe
-  it tied carries it in `migrated`, each of its entries in `migration`.
+  fields (another device's pins stay), a stale tie deleted, with the
+  note's `updatedAt`, `updatedBy` claude and agent `migration`,
+  written through `writeNote`.
+- *One activity entry a run (changed 2026-12-06, review of #397).*
+  The first build wrote one entry a recipe, hundreds of the same line
+  in What assistants changed, and nothing there needs them one by one:
+  an entry names no note (below), so it offers nothing per recipe. The
+  run now writes one entry at its end, also when it stops for time or
+  fails after some recipes: tool `migrate_kitchen`, agent `migration`,
+  `migration` the run id, a summary of its counts that names no
+  ingredient ("Moved 40 recipes to Kitchen's new data: tied 312
+  ingredient lines, added 85 ingredients"), and no notes, so Put back,
+  which cannot undo meta, is not offered. If the function is killed
+  mid-run no entry is written, and the recipes it moved still carry
+  the run id. A move is undone, if ever needed, by that id: each
+  recipe it tied carries it in `migrated`, its entry in `migration`.
+  Refusals stay in the answer, by id.
+- *What Eric sees on a moved recipe (review of #397, 2026-12-06).*
+  The stamp is the truth: the recipe's meta was written by the
+  migration, so its back says so, and History is not touched, as the
+  body is the same. But every moved recipe's `updatedAt` is the run's
+  time, so each jumps to the top of an ordering by last change
+  (Recents, Browse by updated), and a later edit of his shows History
+  against "migration's version" only once its body changes.
 - *Refused, the rest go on.* A recipe that will not open on the server
   (locked), does not read as a note, or whose meta does not parse is
   written nothing and named by id in the answer; the app links it by
@@ -3467,19 +3539,35 @@ note deleted or archived are later stages.
   way.
 - *Again, and forced.* A recipe done is skipped, so a second press
   changes nothing. `force` (the callable's, not offered in the app)
-  ties a done recipe again from the names as they are, its pins kept.
+  ties a done recipe again from the names as they are, its pins kept
+  and a tie the names no longer make removed.
+- *Ingredients read again (2026-12-06, review of #397).* The run reads
+  Kitchen's ingredients again every 10 recipes it moves
+  (`MIGRATE_REFRESH_EVERY`), one read of the collection each time, so
+  an ingredient another tab makes or renames meanwhile is known to the
+  recipes after. What remains possible: within those 10 recipes, the
+  run can make an ingredient another tab made under a near name
+  ("onion" against its "onions"), a near-duplicate for Eric to merge;
+  never two at one id (ids are derived, and `absent` keeps the one
+  there), and never a wrong tie that is trusted, since a tie stands
+  only while the names say it. A second press while a run goes on
+  skips each recipe the first has marked (the check is inside each
+  transaction), so the harm is near-duplicates only.
 - *A few hundred recipes.* A transaction writes at most 200 new
-  ingredients (a recipe's lines are capped at 200), the note and one
-  activity entry: at most 202 writes, under Firestore's 500. Each is
+  ingredients (a recipe's lines are capped at 200) and the note: at
+  most 201 writes, under Firestore's 500. Each is
   small, so a few hundred recipes take a minute or two. The callable
   allows 540 s and 512 MiB; the run stops before the next recipe once
-  420 s have gone and answers how many are left ("press again to go
-  on"), and the app waits 560 s for the answer. Every recipe done
+  420 s have gone and answers how many are left to do, not counting
+  those done or refused ("press again to go on"), and the app waits
+  560 s for the answer. Every recipe done
   before the stop stays done, so a stopped or failed run resumes where
   it was. Reads are one query of the recipes, the ingredients and the
-  settings, then each recipe again in its transaction: about two reads
-  a recipe. A recipe Eric edits during the run makes its transaction
-  retry on the new text, which is planned again.
+  settings, then each recipe again in its transaction, and the
+  ingredients again every 10 recipes: about two reads a recipe, plus
+  a tenth of the ingredients. A recipe Eric edits during the run makes
+  its transaction retry on the new text, which is planned again (a
+  spec pins that the plan comes from the text the transaction read).
 - *The census.* `npm run count:kitchen` (README, Moving Kitchen to its
   new data) counts, read only, recipes by meta version and done,
   ingredients by version, the pantry, plan and list notes, and

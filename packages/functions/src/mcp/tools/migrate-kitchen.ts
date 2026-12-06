@@ -10,19 +10,21 @@
 // (schema, kitchen-migration.ts) decides: each recipe in a transaction of
 // its own, so a stopped run resumes from the recipes not yet done. In it,
 // the ingredients made for that recipe through the records seam
-// (`ctx.recordsIn`, made only where none is there: ids are derived), the
-// ties merged into its meta through `noteMetaWrite` and `writeNote`, as
-// update_note writes pins, and one activity entry naming the run, its
-// agent `migration`. A recipe's body, title and source are never in a
-// write. A pin is never overwritten, nor a "probably" tied.
+// (`ctx.recordsIn`, made only where none is there: ids are derived), and
+// its meta through `noteMetaWrite` and `writeNote`, as update_note writes
+// pins: its pins as they are, the ties the names make now and no other
+// (a stale one removed), and the run's mark. A recipe's body, title and
+// source are never in a write. A pin is never overwritten, nor a
+// "probably" tied. The run ends with one activity entry, its counts and
+// its id, agent `migration` (review of #397, 2026-12-06).
 import {
+  IngredientDef,
   KitchenMigrationPlanner,
   type MigrationItemCounts,
   Note,
-  type RecipeMetaValue,
-  RecipeMetaDef,
-  IngredientDef,
   RECIPE_ITEMS_MAX,
+  RecipeMetaDef,
+  type RecipeMetaValue,
   type RecordData,
   addCounts,
   ingredientId,
@@ -33,32 +35,42 @@ import {
   recipeItemKey,
 } from '@mossgoblin/schema';
 import { plainText } from '@mossgoblin/editor/grammar';
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { ToolError } from '../tool-error';
 import type { ToolsContext } from './context';
 import { ingredientsOf } from './ingredient';
 import { type Data, inTrash, newId, plural, withoutDeletes } from './shared';
 
-/** The tool name the run's activity entries carry. */
+/** The tool name the run's activity entry carries. */
 export const MIGRATE_TOOL = 'migrate_kitchen';
 
 /** The agent the run writes as. */
 export const MIGRATION_AGENT = 'migration';
 
+/**
+ * How many recipes a run moves between reads of Kitchen's ingredients
+ * (review of #397, 2026-12-06): an ingredient another tab makes or
+ * renames meanwhile is seen within this many, at one read of the
+ * collection each time.
+ */
+export const MIGRATE_REFRESH_EVERY = 10;
+
 /** What Eric asked for. */
 export interface MigrateArgs {
   /** Write; without it, count only (the dry run). */
   run?: boolean;
-  /** Tie again a recipe already done (its pins kept). */
+  /** Tie again a recipe already done (its pins kept, stale ties removed). */
   force?: boolean;
   /** Whether to stop before the next recipe (the callable's time budget). */
   stop?: () => boolean;
+  /** Recipes between reads of the ingredients; MIGRATE_REFRESH_EVERY unless a spec says. */
+  refreshEvery?: number;
 }
 
 /** What a dry run or a run answers: counts and ids only, never a name or a line. */
 export interface MigrateResult {
   dryRun: boolean;
-  /** The run's id, which its activity entries and each recipe it did carry. */
+  /** The run's id, which its activity entry and each recipe it did carry. */
   runId?: string;
   /** Recipes found, not in Trash. */
   recipes: number;
@@ -72,7 +84,7 @@ export interface MigrateResult {
   created: number;
   /** Recipes it could not open or read: written nothing, named by id. */
   refused: { count: number; ids: string[] };
-  /** Recipes left when it stopped for time: press again to go on. */
+  /** Recipes still to do when it stopped for time: press again to go on. */
   left: number;
 }
 
@@ -83,12 +95,16 @@ function storedMeta(meta: unknown): RecordData | undefined {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as RecordData) : undefined;
 }
 
-/** `data` as dotted update paths under `prefix`, a map's entries one by one. */
+/**
+ * `data` as dotted update paths under `prefix`, a map's entries one by
+ * one; an empty map, which noteMetaWrite names only when asked, as itself.
+ */
 function dotted(data: RecordData, prefix: string): Data {
   const out: Data = {};
   for (const [k, v] of Object.entries(data)) {
     if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Timestamp)) {
-      Object.assign(out, dotted(v as RecordData, `${prefix}${k}.`));
+      if (Object.keys(v).length) Object.assign(out, dotted(v as RecordData, `${prefix}${k}.`));
+      else out[`${prefix}${k}`] = {};
     } else out[`${prefix}${k}`] = v;
   }
   return out;
@@ -104,6 +120,9 @@ function refusal(known: Data | undefined, locked: boolean): string | undefined {
   }
   return undefined;
 }
+
+/** Lines tied: by a name Kitchen knew, or to an ingredient made for them. */
+const tied = (i: MigrationItemCounts) => i.exact + i.otherName + i.none;
 
 /**
  * The dry run or the run (`args.run`). Refuses without Kitchen or
@@ -152,52 +171,87 @@ export async function migrateKitchen(
     result.refused.count++;
     result.refused.ids.push(id);
   };
-
-  for (const [i, snap] of recipes.entries()) {
+  /** Whether a recipe as first read would be written: readable, and not done unless forced. */
+  const toDo = (snap: (typeof recipes)[number]) => {
     const known = snap.known();
-    const why = refusal(known, snap.locked);
-    if (why) {
-      refuse(snap.id);
-      continue;
-    }
-    const meta = storedMeta(known!['meta']) as RecipeMetaValue | undefined;
-    if (meta?.migrated && !args.force) {
-      result.done++;
-      continue;
-    }
-    if (args.run && args.stop?.()) {
-      result.left = recipes.length - i;
-      break;
-    }
-    if (!args.run) {
-      const plan = planner.plan(String(known!['body'] ?? ''), meta);
-      planner.accept(plan);
-      result.todo++;
-      addCounts(result.items, plan.counts);
-      result.created += plan.creates.length;
-      continue;
-    }
-    try {
-      const did = await migrateRecipe(ctx, snap.id, planner, runId!, args.force === true);
-      if (did === 'done') result.done++;
-      else {
-        result.todo++;
-        addCounts(result.items, did.counts);
-        result.created += did.created;
+    if (refusal(known, snap.locked)) return false;
+    return !(storedMeta(known!['meta']) as RecipeMetaValue | undefined)?.migrated || !!args.force;
+  };
+  const every = Math.max(1, args.refreshEvery ?? MIGRATE_REFRESH_EVERY);
+  let sinceRead = 0;
+
+  try {
+    for (const [i, snap] of recipes.entries()) {
+      const known = snap.known();
+      const why = refusal(known, snap.locked);
+      if (why) {
+        refuse(snap.id);
+        continue;
       }
-    } catch (err) {
-      if (!(err instanceof ToolError)) throw err;
-      refuse(snap.id);
+      const meta = storedMeta(known!['meta']) as RecipeMetaValue | undefined;
+      if (meta?.migrated && !args.force) {
+        result.done++;
+        continue;
+      }
+      if (args.run && args.stop?.()) {
+        // Only those it would still write: not those done or refused.
+        result.left = recipes.slice(i).filter(toDo).length;
+        break;
+      }
+      if (!args.run) {
+        const plan = planner.plan(String(known!['body'] ?? ''), meta);
+        planner.accept(plan);
+        result.todo++;
+        addCounts(result.items, plan.counts);
+        result.created += plan.creates.length;
+        continue;
+      }
+      if (sinceRead >= every) {
+        planner.refresh((await ingredientsOf(ctx)).list);
+        sinceRead = 0;
+      }
+      sinceRead++;
+      try {
+        const did = await migrateRecipe(ctx, snap.id, planner, runId!, args.force === true);
+        if (did === 'done') result.done++;
+        else {
+          result.todo++;
+          addCounts(result.items, did.counts);
+          result.created += did.created;
+        }
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        refuse(snap.id);
+      }
     }
+  } finally {
+    // One entry for the run, for what it did, even when it failed after
+    // some recipes: each of those carries the run id too.
+    if (runId && result.todo) await runEntry(ctx, runId, result);
   }
   return result;
 }
 
 /**
+ * The run's one activity entry (review of #397, 2026-12-06): its counts,
+ * never a name, the run id in `migration`, agent `migration`, no notes
+ * (Put back cannot undo meta, so none is offered).
+ */
+async function runEntry(ctx: ToolsContext, runId: string, r: MigrateResult): Promise<void> {
+  const summary =
+    `Moved ${plural(r.todo, 'recipe')} to Kitchen's new data: tied ` +
+    `${plural(tied(r.items), 'ingredient line')}, added ${plural(r.created, 'ingredient')}`;
+  await ctx.db.runTransaction(async (tx) => {
+    tx.set(...ctx.activity(MIGRATE_TOOL, summary, [], [], { migration: runId }));
+  });
+}
+
+/**
  * One recipe, in a transaction of its own: read again, planned from its
- * text as it is now, its new ingredients made and its ties merged into
- * its meta, with one activity entry. 'done' when another run did it
- * meanwhile. Throws a ToolError, writing nothing, when it is refused.
+ * text as it is now, its new ingredients made, and its meta made of its
+ * pins and the ties planned (a tie no longer made removed) with the
+ * run's mark. 'done' when another run did it meanwhile. Throws a
+ * ToolError, writing nothing, when it is refused.
  */
 async function migrateRecipe(
   ctx: ToolsContext,
@@ -219,14 +273,11 @@ async function migrateRecipe(
     const meta = stored as RecipeMetaValue | undefined;
     if (meta?.migrated && !force) return 'done' as const;
     const plan = planner.plan(String(known['body'] ?? ''), meta);
-    const items = { ...(meta?.items ?? {}), ...plan.ties };
-    if (Object.keys(items).length > RECIPE_ITEMS_MAX) {
+    const kept = Object.keys(meta?.items ?? {}).filter((k) => !plan.stale.includes(k));
+    if (new Set([...kept, ...Object.keys(plan.ties)]).size > RECIPE_ITEMS_MAX) {
       throw new ToolError(`${id} has more than ${RECIPE_ITEMS_MAX} ingredient lines`);
     }
     const now = Timestamp.fromMillis(ctx.now());
-    const summary = plan.creates.length
-      ? `Tied a recipe's ingredients and added ${plural(plan.creates.length, 'ingredient')} to Kitchen`
-      : "Tied a recipe's ingredients";
     // Every read before any write: the ingredients' reads happen here.
     const made = await ctx.recordsIn(
       tx,
@@ -234,7 +285,7 @@ async function migrateRecipe(
         def: IngredientDef,
         id: c.id,
         set: {
-          names: [c.name],
+          names: c.names,
           ...(c.section ? { section: c.section } : {}),
           createdAt: now,
           updatedAt: now,
@@ -243,22 +294,29 @@ async function migrateRecipe(
         },
         absent: true,
       })),
-      summary,
+      "Added a recipe's ingredients to Kitchen",
     );
     let write: ReturnType<typeof noteMetaWrite>;
     try {
-      write = noteMetaWrite(RecipeMetaDef, stored, {
-        ...(Object.keys(plan.ties).length ? { items: plan.ties } : {}),
-        migrated: runId,
-      });
+      // `items` named empty when the meta has none: inside this
+      // transaction, which read the note, nothing of another device's can
+      // be wiped, and a build of #396, which needs `items`, reads it.
+      write = noteMetaWrite(
+        RecipeMetaDef,
+        stored,
+        { ...(Object.keys(plan.ties).length ? { items: plan.ties } : {}), migrated: runId },
+        plan.stale.map((k) => `items.${k}`),
+        ['items'],
+      );
     } catch (err) {
       throw new ToolError(
         `${id}: ${err instanceof Error ? err.message : 'its meta would not be whole'}`,
       );
     }
-    // The meta's own fields only, merged key by key, and who wrote it:
-    // never the body, the title or the source.
+    // The meta's own fields only, merged key by key, a stale tie deleted,
+    // and who wrote it: never the body, the title or the source.
     const update: Data = { ...dotted(write.set, ''), ...ctx.stamp() };
+    for (const path of write.remove) update[path] = FieldValue.delete();
     const was = known['meta'];
     const whole = {
       ...known,
@@ -270,7 +328,6 @@ async function migrateRecipe(
     }
     made.commit();
     await ctx.writeNote(tx, 'update', ref, update);
-    tx.set(...ctx.activity(MIGRATE_TOOL, summary, [], [], { migration: runId }));
     return { counts: plan.counts, created: made.writes, plan };
   });
   if (out === 'done') return out;

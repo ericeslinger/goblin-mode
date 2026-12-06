@@ -184,6 +184,7 @@ describe('ingredientWrite', () => {
     const kept = ingredients.find(keep)!;
     expect(new Set(kept.names)).toEqual(new Set(['salt', 'kosher salt']));
     expect(kept.section).toBe('Spices');
+    expect(kept.was).toEqual([gone]);
     expect(ingredients.find((c as { id: string }).id)!.from).toEqual({ id: keep, per: 2 });
     expect(ingredients.losers().size).toBe(0);
   });

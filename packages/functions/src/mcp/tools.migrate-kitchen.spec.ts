@@ -7,6 +7,7 @@ import {
   newDataKey,
   readRecord,
   recipeItemKey,
+  sealRecord,
   sealText,
 } from '@mossgoblin/schema';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -67,6 +68,21 @@ function put(id: string, body: string, over: Data = {}) {
     deviceId: 'phone',
     ...over,
   });
+}
+
+/** An ingredient stored as the app stores one, at `id`, with `names`; for cases no tool makes. */
+function putIngredient(id: string, names: string[], over: Data = {}) {
+  store.set(
+    ingPath(id),
+    sealRecord(IngredientDef, TEST_KEY, UID, id, {
+      v: 1,
+      names,
+      createdAt: Timestamp.fromMillis(T),
+      updatedAt: Timestamp.fromMillis(T),
+      updatedBy: 'user',
+      ...over,
+    }),
+  );
 }
 
 const body = (...lines: string[]) =>
@@ -182,17 +198,18 @@ describe('the run', () => {
       items: { [keyOf('1 tbsp EVOO')]: idOf('olive oil'), [keyOf('1 cup flour')]: idOf('flour') },
     });
 
-    // One entry a recipe, naming the run and no ingredient, as `migration`.
+    // One entry for the run (review of #397, 2026-12-06), its counts,
+    // naming the run and no ingredient, as `migration`.
     const entries = activity().filter((a) => a['tool'] === 'migrate_kitchen');
-    expect(entries).toHaveLength(2);
-    for (const a of entries) {
-      expect(a).toMatchObject({ agent: 'migration', migration: runId, notes: [] });
-      expect(String(a['summary'])).not.toMatch(WORDS);
-    }
-    expect(entries.map((a) => a['summary']).sort()).toEqual([
-      "Tied a recipe's ingredients and added 1 ingredient to Kitchen",
-      "Tied a recipe's ingredients and added 2 ingredients to Kitchen",
-    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      agent: 'migration',
+      migration: runId,
+      notes: [],
+      summary:
+        "Moved 2 recipes to Kitchen's new data: tied 5 ingredient lines, added 3 ingredients",
+    });
+    expect(String(entries[0]['summary'])).not.toMatch(WORDS);
     // The recipe says who wrote its meta.
     expect(store.get(notePath('r1'))).toMatchObject({
       updatedBy: 'claude',
@@ -236,11 +253,89 @@ describe('the run', () => {
     expect(r1['pins']).toEqual({ [keyOf('3 cloves garlic')]: true });
     expect((meta('r2')!['items'] as Data)[keyOf('1 cup flour')]).toBe(idOf('flour'));
 
+    // A tie the names no longer make (EVOO taken off olive oil, which
+    // is made again with its one name): a forced run removes it, and
+    // keeps the pin.
+    store.delete(ingPath(idOf('olive oil')));
+    await t.updateIngredient({ name: 'olive oil' });
     const forced = await tools().migrateKitchen({ run: true, force: true });
-    expect(forced).toMatchObject({ done: 0, todo: 2, created: 0 });
+    expect(forced).toMatchObject({ done: 0, todo: 2 });
     expect((meta('r1')!['items'] as Data)[keyOf('3 cloves garlic')]).toBe(idOf('basil'));
     expect(meta('r1')!['pins']).toEqual({ [keyOf('3 cloves garlic')]: true });
     expect(meta('r1')!['migrated']).toBe(forced.runId);
+    // EVOO is new again: made an ingredient of its own and tied to it.
+    expect((meta('r2')!['items'] as Data)[keyOf('1 tbsp EVOO')]).toBe(idOf('EVOO'));
+  });
+
+  it('removes on a forced run a tie the names no longer make, leaving the line to check', async () => {
+    const t = await garden();
+    await tools().migrateKitchen({ run: true });
+    expect(
+      ((await t.getNote({ id: 'r2' })) as { ingredients: { how?: string }[] }).ingredients[0].how,
+    ).toBe('tied');
+    // Olive oil made again without EVOO, and "EVOO" now claimed by two,
+    // so the line is only probably either and no tie of it is trusted.
+    store.delete(ingPath(idOf('olive oil')));
+    await t.updateIngredient({ name: 'olive oil' });
+    putIngredient('i-' + 'a'.repeat(22), ['oil', 'EVOO']);
+    putIngredient('i-' + 'b'.repeat(22), ['grapeseed oil', 'EVOO']);
+    const read = (await t.getNote({ id: 'r2' })) as { ingredients: { how?: string }[] };
+    expect(read.ingredients[0].how).toBe('probably');
+    const forced = await tools().migrateKitchen({ run: true, force: true });
+    expect(forced.items.probably).toBeGreaterThan(0);
+    expect(meta('r2')!['items'] as Data).not.toHaveProperty(keyOf('1 tbsp EVOO'));
+    expect(meta('r2')!['migrated']).toBe(forced.runId);
+  });
+
+  it('never ties a name two ingredients claim', async () => {
+    putIngredient('i-' + 'a'.repeat(22), ['black pepper', 'pepper']);
+    putIngredient('i-' + 'b'.repeat(22), ['bell pepper', 'pepper']);
+    put('r1', body('1 tsp pepper', '1 bell pepper'));
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result).toMatchObject({ created: 0, items: { probably: 1, exact: 1 } });
+    expect(meta('r1')!['items']).toEqual({ [keyOf('1 bell pepper')]: 'i-' + 'b'.repeat(22) });
+  });
+
+  it('makes one ingredient for onion and onions in one recipe', async () => {
+    put('r1', body('1 onion', '2 onions, sliced'));
+    const result = await tools().migrateKitchen({ run: true });
+    expect(result).toMatchObject({ created: 1, items: { none: 1, probably: 1 } });
+    expect(ingredientPaths()).toEqual([ingPath(idOf('onion'))]);
+  });
+
+  it('plans a recipe from the text its transaction read, not the one first listed', async () => {
+    await garden();
+    // r2 is rewritten after the run has listed the recipes, before its turn.
+    let turn = 0;
+    const result = await tools().migrateKitchen({
+      run: true,
+      stop: () => {
+        if (turn++ === 1) put('r2', body('1 lemon'));
+        return false;
+      },
+    });
+    expect(result.todo).toBe(2);
+    expect(meta('r2')!['items']).toEqual({ [keyOf('1 lemon')]: idOf('lemon') });
+    expect(ingredient('flour')).toBeUndefined();
+    expect(ingredient('lemon')).toMatchObject({ names: ['lemon'] });
+  });
+
+  it("reads the ingredients again mid-run, so another tab's are known", async () => {
+    put('r1', body('1 tsp salt'));
+    put('r2', body('1 onion'));
+    let turn = 0;
+    const result = await tools().migrateKitchen({
+      run: true,
+      refreshEvery: 1,
+      stop: () => {
+        // Another tab makes "onions" while r1 is being moved.
+        if (turn++ === 1) putIngredient(idOf('onions'), ['onions']);
+        return false;
+      },
+    });
+    // "1 onion" is only probably the other tab's onions: no second one.
+    expect(result).toMatchObject({ created: 1, items: { none: 1, probably: 1 } });
+    expect(ingredient('onion')).toBeUndefined();
   });
 
   it('refuses a recipe that will not open or does not read, by id, and does the rest', async () => {
@@ -262,22 +357,27 @@ describe('the run', () => {
   it('stops for time before the next recipe, says how many are left, and resumes', async () => {
     await garden();
     let calls = 0;
+    // r3 refused and r0 done already: neither is left to do.
+    put('r0', body('1 lemon'), { meta: { recipe: { v: 1, items: {}, migrated: 'old' } } });
+    put('r3', sealText(newDataKey(), aadFor(UID, 'r3', 'body'), body('1 lemon')));
     const first = await tools().migrateKitchen({ run: true, stop: () => calls++ > 0 });
-    expect(first).toMatchObject({ todo: 1, left: 1 });
+    expect(first).toMatchObject({ done: 1, todo: 1, left: 1 });
     expect(meta('r1')!['migrated']).toBe(first.runId);
     expect(meta('r2')).toBeUndefined();
     const rest = await tools().migrateKitchen({ run: true });
-    expect(rest).toMatchObject({ done: 1, todo: 1, left: 0 });
+    expect(rest).toMatchObject({ done: 2, todo: 1, left: 0, refused: { count: 1 } });
     expect(meta('r2')!['migrated']).toBe(rest.runId);
     expect(ingredientPaths()).toHaveLength(5);
   });
 
-  it('marks a recipe with no ingredient lines done, with no items', async () => {
+  it('marks a recipe with no ingredient lines done, items empty so #396 reads it', async () => {
     put('r1', '## Ingredients\n\n## Method\n\n## Notes\n\nThe weekly fish.\n');
     const result = await tools().migrateKitchen({ run: true });
     expect(result).toMatchObject({ todo: 1, created: 0 });
-    expect(meta('r1')).toEqual({ v: 1, migrated: result.runId });
-    expect(activity().map((a) => a['summary'])).toEqual(["Tied a recipe's ingredients"]);
+    expect(meta('r1')).toEqual({ v: 1, items: {}, migrated: result.runId });
+    expect(activity().map((a) => a['summary'])).toEqual([
+      "Moved 1 recipe to Kitchen's new data: tied 0 ingredient lines, added 0 ingredients",
+    ]);
   });
 
   it('leaves a recipe in Trash alone', async () => {

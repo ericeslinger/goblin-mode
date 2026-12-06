@@ -19,9 +19,10 @@ import { RecipeIngredients } from './recipe-ingredients';
 
 const basil = 'i-' + 'B'.repeat(22);
 const oil = 'i-' + 'O'.repeat(22);
+const garlic = 'i-' + 'G'.repeat(22);
 const BODY = '## Ingredients\n\n- 2 tbsp EVOO\n- 1 bunch fresh basil\n- 3 cloves garlic\n';
 
-async function render(note: NoteRecord, kitchen = true, empty = false) {
+async function render(note: NoteRecord, kitchen = true, empty = false, more: IngredientRow[] = []) {
   const notes = new FakeNotes();
   notes.signIn([note]);
   const ingredients = new FakeIngredients();
@@ -29,6 +30,7 @@ async function render(note: NoteRecord, kitchen = true, empty = false) {
     ingredients.list.set([
       { id: oil, names: ['olive oil', 'EVOO'], held: false } as IngredientRow,
       { id: basil, names: ['basil'], held: false } as IngredientRow,
+      ...more,
     ]);
   }
   const modules = new FakeModules();
@@ -98,9 +100,34 @@ describe('RecipeIngredients (#392 stage 2b)', () => {
     expect([...el.querySelectorAll('li .what')].map(text)).toEqual(['garlic: new']);
     TestBed.resetTestingModule();
     const old = await render(
-      recipe({ recipeMeta: { v: 1, items: { [k]: basil, [g]: oil }, pinned: [k] } }),
+      recipe({
+        recipeMeta: { v: 1, items: { [k]: basil, [g]: garlic }, pinned: [k] },
+      }),
+      true,
+      false,
+      [{ id: garlic, names: ['garlic'], held: false } as IngredientRow],
     );
     expect(old.el.querySelector('section')).toBeNull();
+  });
+
+  // Review of #397 (2026-12-06): a tie stands only while the names say it.
+  it('lists again a line whose tie the names no longer make, or a name two claim', async () => {
+    const g = recipeItemKey(TEST_NOTE_KEY, '3 cloves garlic');
+    const e = recipeItemKey(TEST_NOTE_KEY, '2 tbsp EVOO');
+    const { el } = await render(recipe({ recipeMeta: { v: 1, items: { [g]: oil, [e]: oil } } }));
+    // Garlic tied to olive oil by a name it no longer has: new again.
+    expect([...el.querySelectorAll('li .what')].map(text)).toEqual([
+      'fresh basil: probably basil',
+      'garlic: new',
+    ]);
+    TestBed.resetTestingModule();
+    const both = await render(recipe({ recipeMeta: { v: 1, items: { [e]: oil } } }));
+    both.ingredients.list.update((l) => [
+      ...l,
+      { id: 'i-' + 'A'.repeat(22), names: ['oil', 'EVOO'], held: false } as IngredientRow,
+    ]);
+    await both.fixture.whenStable();
+    expect([...both.el.querySelectorAll('li .what')].map(text)[0]).toMatch(/^EVOO: probably/);
   });
 
   // Carried from the review of #396 (#392 stage 2c, 2026-12-05).

@@ -7,6 +7,7 @@ import {
   cleanNames,
   ingredientId,
   ingredientSections,
+  heldIngredient,
   isPinned,
   itemKeyer,
   namesIndex,
@@ -74,11 +75,11 @@ describe('the names index and the resolver', () => {
     expect(
       resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-a' }, pinned: ['k1'] }, 'k1'),
     ).toMatchObject({ ingredient: 'i-a', how: 'pinned' });
-    expect(resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-a' } }, 'k1')).toMatchObject({
-      ingredient: 'i-a',
+    expect(resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-b' } }, 'k1')).toMatchObject({
+      ingredient: 'i-b',
       how: 'tied',
     });
-    // A pin to an ingredient no longer there (merged away) is passed over.
+    // A pin to an ingredient no longer there (and not merged) is passed over.
     expect(
       resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-gone' }, pins: { k1: true } }, 'k1'),
     ).toMatchObject({ ingredient: 'i-b', how: 'other name' });
@@ -102,6 +103,59 @@ describe('the names index and the resolver', () => {
       key: 'flour (130 g)',
       item: 'flour (130 g)',
     });
+  });
+
+  // Review of #397 (2026-12-06): a tie stands only while the names say it.
+  it('trusts a tie only while the line still names that ingredient', () => {
+    const tied = { items: { k1: 'i-b' } };
+    // EVOO was olive oil's other name when the run tied it; taken off, the
+    // line is new again, and on salt it would be salt.
+    const without = namesIndex([{ id: 'i-b', names: ['olive oil'] }, salt]);
+    expect(resolveItem('1 tbsp EVOO', without, tied, 'k1')).toEqual({ key: 'evoo', item: 'EVOO' });
+    const moved = namesIndex([
+      { id: 'i-b', names: ['olive oil'] },
+      { ...salt, names: ['EVOO'] },
+    ]);
+    expect(resolveItem('1 tbsp EVOO', moved, tied, 'k1')).toMatchObject({
+      ingredient: 'i-a',
+      how: 'exact',
+    });
+    // A tie to the wrong ingredient is never trusted; a pin is.
+    expect(resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-a' } }, 'k1').how).toBe(
+      'other name',
+    );
+    expect(
+      resolveItem('1 tbsp EVOO', without, { items: { k1: 'i-a' }, pins: { k1: true } }, 'k1'),
+    ).toMatchObject({ ingredient: 'i-a', how: 'pinned' });
+  });
+
+  it('calls a name two ingredients claim only probably, tied or not', () => {
+    const both = namesIndex([olive, { id: 'i-0', names: ['oil', 'EVOO'] }]);
+    expect(resolveItem('1 tbsp EVOO', both)).toMatchObject({ ingredient: 'i-0', how: 'probably' });
+    expect(resolveItem('1 tbsp EVOO', both, { items: { k1: 'i-0' } }, 'k1').how).toBe('probably');
+    expect(
+      resolveItem('1 tbsp EVOO', both, { items: { k1: 'i-b' }, pins: { k1: true } }, 'k1'),
+    ).toMatchObject({ ingredient: 'i-b', how: 'pinned' });
+  });
+
+  it('reads a pin or tie to a merged-away ingredient as the one it went into', () => {
+    const merged = namesIndex([{ ...olive, names: [...olive.names, 'oil'], was: ['i-0'] }, salt]);
+    expect(merged.merged.get('i-0')).toBe('i-b');
+    expect(heldIngredient(merged, 'i-0')).toBe('i-b');
+    expect(heldIngredient(merged, 'i-b')).toBe('i-b');
+    expect(heldIngredient(merged, 'i-9')).toBeUndefined();
+    const pin = { items: { k1: 'i-0' }, pins: { k1: true as const } };
+    expect(resolveItem('2 tsp chili oil', merged, pin, 'k1')).toMatchObject({
+      ingredient: 'i-b',
+      how: 'pinned',
+    });
+    expect(resolveItem('1 tbsp oil', merged, { items: { k1: 'i-0' } }, 'k1')).toMatchObject({
+      ingredient: 'i-b',
+      how: 'tied',
+    });
+    // An id held again answers for itself.
+    const back = namesIndex([...[{ ...olive, was: ['i-a'] }], salt]);
+    expect(back.merged.has('i-a')).toBe(false);
   });
 
   it('folds plurals, a parenthetical and a modifier, never giving the key back', () => {
@@ -182,13 +236,30 @@ describe('the stored shapes', () => {
     );
   });
 
-  // #392 stage 2c (2026-12-05): a recipe with nothing to tie is marked
-  // done without `items`, no empty map is ever written, and #396's
-  // `pinned` list still reads.
-  it('marks a recipe done with no items, never writing an empty map', () => {
-    const done = noteMetaWrite(RecipeMetaDef, undefined, { items: {}, migrated: 'run1' });
-    expect(done.set).toEqual({ meta: { recipe: { migrated: 'run1', v: 1 } } });
-    expect(RecipeMeta.safeParse(done.after).success).toBe(true);
+  // #392 stage 2c: a recipe with nothing to tie is marked done with
+  // `items` empty, named on purpose (review of #397, 2026-12-06), so a
+  // build of #396, which needs `items`, reads it; never by accident; and
+  // #396's `pinned` list still reads.
+  it('marks a recipe done with items empty only when asked, and #396 reads it', () => {
+    expect(() => noteMetaWrite(RecipeMetaDef, undefined, { items: {}, migrated: 'run1' })).toThrow(
+      /items/,
+    );
+    const done = noteMetaWrite(RecipeMetaDef, undefined, { migrated: 'run1' }, [], ['items']);
+    expect(done.set).toEqual({ meta: { recipe: { migrated: 'run1', v: 1, items: {} } } });
+    expect(done.after).toEqual({ migrated: 'run1', v: 1, items: {} });
+    // #396's shape: `items` required, no `migrated` or `pins`.
+    const of396 = RecipeMeta.pick({ v: true, items: true });
+    expect(of396.safeParse(done.after).success).toBe(true);
+    // A meta holding items already is not emptied.
+    const kept = noteMetaWrite(
+      RecipeMetaDef,
+      { v: 1, items: { k1: 'i-' + 'A'.repeat(22) } },
+      { migrated: 'run1' },
+      [],
+      ['items'],
+    );
+    expect(kept.set).toEqual({ meta: { recipe: { migrated: 'run1', v: 1 } } });
+    expect(RecipeMeta.safeParse({ v: 1, migrated: 'run1' }).success).toBe(false);
     expect(
       RecipeMeta.safeParse({ v: 1, items: { k1: 'i-' + 'A'.repeat(22) }, pinned: ['k1'] }).success,
     ).toBe(true);
