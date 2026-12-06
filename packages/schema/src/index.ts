@@ -17,6 +17,7 @@ export * from './modules';
 export * from './recipes';
 export * from './mealplan';
 export * from './match';
+export * from './kitchen-migration';
 export * from './grocery';
 export * from './pantry';
 export * from './habits';

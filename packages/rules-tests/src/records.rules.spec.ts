@@ -463,3 +463,30 @@ function describeNoteRules(
 
 describeNoteRules(RECORDS, () => registry, 'from the registry');
 describeNoteRules([...RECORDS, shelf, pouch], () => fixture, 'with test-only records');
+
+// A recipe's meta as #392 stage 2c (2026-12-05) writes it: a recipe the
+// migration marked done with nothing to tie holds no `items`; pins are a
+// map merged key by key; #396's `pinned` list still reads.
+describe('RecipeMeta, its own cases', () => {
+  const { owner } = within(() => registry);
+  const at = 'users/owner/notes/r-done';
+  const recipe = (meta: unknown) => ({ ...note('recipe'), meta: { recipe: meta } });
+
+  it('takes a recipe marked done with no items, and a pin merged as its own key', async () => {
+    const ref = owner().doc(at);
+    await assertSucceeds(ref.set(recipe({ v: 1, migrated: 'run-1' })));
+    await assertSucceeds(
+      ref.set(
+        { meta: { recipe: { v: 1, items: { k1: 'i-' + 'A'.repeat(22) }, pins: { k1: true } } } },
+        { merge: true },
+      ),
+    );
+    await assertSucceeds(ref.set(recipe({ v: 1, pinned: ['k1'], items: {} })));
+  });
+
+  it('refuses pins that are not a map and an empty run id', async () => {
+    const ref = owner().doc(at);
+    await assertFails(ref.set(recipe({ v: 1, pins: ['k1'] })));
+    await assertFails(ref.set(recipe({ v: 1, migrated: '' })));
+  });
+});

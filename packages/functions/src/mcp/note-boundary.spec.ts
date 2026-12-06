@@ -838,6 +838,7 @@ describe('the note text boundary', () => {
       'ingredient.ts',
       'kitchen.ts',
       'lines.ts',
+      'migrate-kitchen.ts',
       'organize.ts',
       'queue.ts',
       'reader.ts',
@@ -1164,7 +1165,16 @@ describe('the records seam', () => {
     const writes = [...seam.matchAll(/\b(\w+)\.(set|update|create|add|delete)\(/g)].map(
       (m) => m[0],
     );
-    expect(writes.filter((w) => w !== 'FieldValue.delete(')).toEqual(['tx.set(', 'tx.set(']);
+    // The third (#392 stage 2c): the same merges inside a caller's
+    // transaction, whose caller records the activity entry.
+    expect(writes.filter((w) => w !== 'FieldValue.delete(')).toEqual([
+      'tx.set(',
+      'tx.set(',
+      'tx.set(',
+    ]);
+    expect(seam).toMatch(
+      /commit: \(\) => \{\n\s*for \(const p of ready\) tx\.set\(p\.ref, p\.write, \{ merge: true \}\);\n\s*\},/,
+    );
     // A write or a batch of them (review of #395): each prepared merge,
     // then one activity entry, in the one transaction.
     expect(seam).toMatch(

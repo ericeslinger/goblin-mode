@@ -7,6 +7,7 @@ import {
   cleanNames,
   ingredientId,
   ingredientSections,
+  isPinned,
   itemKeyer,
   namesIndex,
   nearKeys,
@@ -63,12 +64,26 @@ describe('the names index and the resolver', () => {
     expect(both.clashes.get('evoo')).toEqual(['i-0', 'i-b']);
   });
 
-  it('resolves a line: pinned, exact, other name, probably, or none', () => {
-    const pins = { items: { k1: 'i-a' }, pinned: ['k1'] };
+  it('resolves a line: pinned, tied, exact, other name, probably, or none', () => {
+    const pins = { items: { k1: 'i-a' }, pins: { k1: true as const } };
     expect(resolveItem('1 tbsp EVOO', index, pins, 'k1')).toMatchObject({
       ingredient: 'i-a',
       how: 'pinned',
     });
+    // #396's list reads as pins; an entry in neither is the migration's tie.
+    expect(
+      resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-a' }, pinned: ['k1'] }, 'k1'),
+    ).toMatchObject({ ingredient: 'i-a', how: 'pinned' });
+    expect(resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-a' } }, 'k1')).toMatchObject({
+      ingredient: 'i-a',
+      how: 'tied',
+    });
+    // A pin to an ingredient no longer there (merged away) is passed over.
+    expect(
+      resolveItem('1 tbsp EVOO', index, { items: { k1: 'i-gone' }, pins: { k1: true } }, 'k1'),
+    ).toMatchObject({ ingredient: 'i-b', how: 'other name' });
+    expect(isPinned(pins, 'k1')).toBe(true);
+    expect(isPinned({ items: { k1: 'i-a' } }, 'k1')).toBe(false);
     expect(resolveItem('2 tbsp olive oil', index)).toMatchObject({
       key: 'olive oil',
       ingredient: 'i-b',
@@ -147,19 +162,38 @@ describe('the stored shapes', () => {
 
   it('makes a recipe meta write through noteMetaWrite, a pin a field merge', () => {
     const id = 'i-' + 'A'.repeat(22);
-    const first = noteMetaWrite(RecipeMetaDef, undefined, { items: { k1: id }, pinned: ['k1'] });
-    expect(first.set).toEqual({ meta: { recipe: { items: { k1: id }, pinned: ['k1'], v: 1 } } });
+    const first = noteMetaWrite(RecipeMetaDef, undefined, {
+      items: { k1: id },
+      pins: { k1: true },
+    });
+    expect(first.set).toEqual({
+      meta: { recipe: { items: { k1: id }, pins: { k1: true }, v: 1 } },
+    });
     expect(RecipeMeta.safeParse(first.after).success).toBe(true);
     const second = noteMetaWrite(RecipeMetaDef, first.after, {
       items: { k2: id },
-      pinned: ['k1', 'k2'],
+      pins: { k2: true },
     });
-    expect(second.set.meta['recipe']['items']).toEqual({ k2: id });
+    expect(second.set.meta['recipe']).toEqual({ items: { k2: id }, pins: { k2: true }, v: 1 });
     expect(second.after['items']).toEqual({ k1: id, k2: id });
-    expect(() => noteMetaWrite(RecipeMetaDef, undefined, { items: {} })).toThrow(/first entry/);
+    expect(second.after['pins']).toEqual({ k1: true, k2: true });
     expect(() => noteMetaWrite(RecipeMetaDef, undefined, { items: { k1: 'salt' } })).toThrow(
       /not be whole/,
     );
+  });
+
+  // #392 stage 2c (2026-12-05): a recipe with nothing to tie is marked
+  // done without `items`, no empty map is ever written, and #396's
+  // `pinned` list still reads.
+  it('marks a recipe done with no items, never writing an empty map', () => {
+    const done = noteMetaWrite(RecipeMetaDef, undefined, { items: {}, migrated: 'run1' });
+    expect(done.set).toEqual({ meta: { recipe: { migrated: 'run1', v: 1 } } });
+    expect(RecipeMeta.safeParse(done.after).success).toBe(true);
+    expect(
+      RecipeMeta.safeParse({ v: 1, items: { k1: 'i-' + 'A'.repeat(22) }, pinned: ['k1'] }).success,
+    ).toBe(true);
+    expect(RecipeMeta.safeParse({ v: 1, pins: { k1: false } }).success).toBe(false);
+    expect(RecipeMeta.safeParse({ v: 1, migrated: 'a.b' }).success).toBe(false);
   });
 });
 

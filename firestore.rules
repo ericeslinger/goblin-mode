@@ -506,8 +506,10 @@ service cloud.firestore {
         return !('meta' in next) || (next.meta is map
           && next.meta.keys().hasOnly(['recipe'])
           && (!('recipe' in next.meta) || (next.meta.recipe is map && next.meta.recipe.v is int && next.meta.recipe.v <= 1
-              && next.meta.recipe.items is map && next.meta.recipe.items.size() <= 200
+              && (!('items' in next.meta.recipe) || (next.meta.recipe.items is map && next.meta.recipe.items.size() <= 200))
+              && (!('pins' in next.meta.recipe) || (next.meta.recipe.pins is map && next.meta.recipe.pins.size() <= 200))
               && (!('pinned' in next.meta.recipe) || (next.meta.recipe.pinned.size() <= 200))
+              && (!('migrated' in next.meta.recipe) || (next.meta.recipe.migrated.size() >= 1 && next.meta.recipe.migrated.size() <= 64))
             && (!('meta' in prev) || !('recipe' in prev.meta) || next.meta.recipe.v >= prev.meta.recipe.v)))
         );
       }

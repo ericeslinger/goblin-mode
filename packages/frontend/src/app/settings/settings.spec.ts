@@ -7,6 +7,7 @@ import {
   FakeReader,
 } from '../testing/fakes';
 import { IngredientsService } from '../kitchen/ingredients.service';
+import { KITCHEN_MIGRATION_API } from '../kitchen/kitchen-migration';
 import { ApplicationRef, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
@@ -85,6 +86,7 @@ async function render(
       { provide: KeysService, useValue: keys },
       { provide: NoteKeyService, useValue: noteKeys },
       { provide: IngredientsService, useValue: new FakeIngredients() },
+      { provide: KITCHEN_MIGRATION_API, useValue: { count: vi.fn(), run: vi.fn() } },
     ],
   }).compileComponents();
   return show(page);

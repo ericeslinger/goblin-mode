@@ -47,6 +47,13 @@ export interface RecordQuery {
 export interface RecordWriteOpts {
   remove?: readonly string[];
   create?: boolean;
+  /**
+   * Make the record only when there is none: one already there is left
+   * exactly as it is and the write skipped (the migration's new
+   * ingredients, #392 stage 2c, whose derived id another writer may
+   * have made meanwhile). Implies `create`.
+   */
+  absent?: boolean;
 }
 
 /** What a tool may do with one record (`ctx.records(def)`). */
@@ -81,6 +88,22 @@ export type RecordsBatch = (
   writes: readonly RecordBatchWrite[],
   how: { tool: string; summary: string },
 ) => Promise<RecordRead<unknown>[]>;
+
+/**
+ * Writes across records inside a caller's transaction (#392 stage 2c,
+ * 2026-12-05), each made as `RecordsBatch` makes it, for a caller that
+ * writes a note in the same commit (the migration ties a recipe and
+ * makes its ingredients together). Reads every record now, as a
+ * transaction wants its reads first, and answers the commit, which the
+ * caller calls after its own reads: it sets the merges and nothing else,
+ * so the caller records the activity entry, whose summary must name no
+ * sealed text (`summary` is checked here). Answers how many it writes.
+ */
+export type RecordsInTransaction = (
+  tx: Transaction,
+  writes: readonly RecordBatchWrite[],
+  summary: string,
+) => Promise<{ commit: () => void; writes: number }>;
 
 const isMap = (v: unknown): v is RecordData =>
   typeof v === 'object' && v !== null && Object.getPrototypeOf(v) === Object.prototype;
@@ -170,14 +193,16 @@ export function recordsOf(
    * record is newer, and an older record's upgrade, made from its opened
    * text; empty maps are left out unless a new record needs them.
    */
-  async function prepare(tx: Transaction, w: RecordBatchWrite): Promise<Prepared> {
+  async function prepare(tx: Transaction, w: RecordBatchWrite): Promise<Prepared | undefined> {
     const { def, id } = w;
     const dotted = dottedKeys(w.set);
     if (dotted.length)
       throw new ToolError(`${def.name} keys cannot hold a dot: ${dotted.join(', ')}`);
     const ref = collectionOf(def).doc(id);
     const stored = (await tx.get(ref)).data();
-    if (stored === undefined && !w.create) throw new ToolError(`there is no ${def.name} ${id}`);
+    if (stored !== undefined && w.absent) return undefined;
+    if (stored === undefined && !w.create && !w.absent)
+      throw new ToolError(`there is no ${def.name} ${id}`);
     const from = stored === undefined ? def.version : recordVersion(stored);
     if (from === undefined) throw new ToolError(`${def.name} ${id} has no version`);
     const newer = from > def.version;
@@ -214,22 +239,47 @@ export function recordsOf(
     tx.set(...activity(tool, summary));
   }
 
-  const batch: RecordsBatch = async (writes, how) => {
-    if (!writes.length) return [];
+  /** Throws unless `writes` name each record once, each one this seam writes, `summary` naming no sealed text. */
+  function refuseBad(writes: readonly RecordBatchWrite[], summary: string): void {
     const docs = writes.map((w) => `${(w.def.home as { collection: string }).collection}/${w.id}`);
     if (new Set(docs).size !== docs.length) {
       throw new ToolError('a batch names each record once: merge its writes into one');
     }
     for (const w of writes) {
       refuseUnless(w.def);
-      refuseSealedSummary(w.def, w.set, how.summary);
+      refuseSealedSummary(w.def, w.set, summary);
     }
+  }
+
+  /** Each of `writes` made ready in `tx`; one skipped (`absent`, already there) left out. */
+  async function prepareAll(tx: Transaction, writes: readonly RecordBatchWrite[]) {
+    const ready: Prepared[] = [];
+    for (const w of writes) {
+      const p = await prepare(tx, w);
+      if (p) ready.push(p);
+    }
+    return ready;
+  }
+
+  const batch: RecordsBatch = async (writes, how) => {
+    if (!writes.length) return [];
+    refuseBad(writes, how.summary);
     return db.runTransaction(async (tx) => {
-      const ready: Prepared[] = [];
-      for (const w of writes) ready.push(await prepare(tx, w));
+      const ready = await prepareAll(tx, writes);
       commit(tx, ready, how.tool, how.summary);
       return Promise.all(ready.map((p) => read(p.def, p.id, p.after)));
     });
+  };
+
+  const inTransaction: RecordsInTransaction = async (tx, writes, summary) => {
+    refuseBad(writes, summary);
+    const ready = await prepareAll(tx, writes);
+    return {
+      commit: () => {
+        for (const p of ready) tx.set(p.ref, p.write, { merge: true });
+      },
+      writes: ready.length,
+    };
   };
 
   const of = <D extends RecordDef>(def: D): RecordAccess<RecordValue<D>> => {
@@ -259,5 +309,5 @@ export function recordsOf(
     };
   };
 
-  return { of, batch };
+  return { of, batch, inTransaction };
 }

@@ -95,13 +95,16 @@ export const INSTRUCTIONS = [
     "ingredient for the list, the pantry and suggestions. get_pantry's also gives an " +
     "item's other names; update_pantry also adds some. update_ingredient sets an " +
     "ingredient's facts, making it when none has the name. get_note on a recipe gives " +
-    'ingredients, each line with the ingredient it is and how it matched (pinned, exact, ' +
-    'other name, probably, or none); update_note ingredients pins a line to an ingredient, ' +
-    "in the recipe's meta, never changing its text. When a fact is missing and you know " +
-    'it, fill it: eggs are sold by the dozen (sold word dozen, size 12); lemon juice is ' +
-    'bought as lemons at about 3 tbsp a lemon; water is never bought. Kosher salt against ' +
-    'table salt is about double the volume for the same saltiness, never double the ' +
-    'weight. Never invent a conversion you are unsure of: leave it unset or ask Eric.',
+    'ingredients, each line with the ingredient it is and how it matched (pinned, tied by ' +
+    "the move to Kitchen's new data, exact, other name, probably, or none); update_note " +
+    "ingredients pins a line to an ingredient, in the recipe's meta, never changing its " +
+    'text. Never give an ingredient a name broader than itself, such as pepper for bell ' +
+    "pepper: every line naming just that word would count as it, so a recipe's pepper, " +
+    'meaning black pepper, would put bell peppers on the list. When a fact is missing and ' +
+    'you know it, fill it: eggs are sold by the dozen (sold word dozen, size 12); lemon ' +
+    'juice is bought as lemons at about 3 tbsp a lemon; water is never bought. Kosher ' +
+    'salt against table salt is about double the volume for the same saltiness, never ' +
+    'double the weight. Never invent a conversion you are unsure of: leave it unset or ask Eric.',
   // The meal-planning conversation (#115, 2026-11-16): carried here, not
   // by a template, since the plan is a note kind (#129). Every tool it
   // names must be registered (server.spec.ts).
@@ -251,11 +254,13 @@ const time = z.string().describe('ISO 8601 with an offset, e.g. 2026-10-07T21:00
  * The tools as the server calls them: any result goes back as JSON.
  * Finishing an import is the trigger's (#128) or, from a pasted page,
  * the app's callable's (2026-11-14); naming the assistant is the
- * handler's (#142); reading an item's note is agentRun's (2026-11-13).
+ * handler's (#142); reading an item's note is agentRun's (2026-11-13);
+ * moving Kitchen to its new data is Eric's, from Settings (#392 stage
+ * 2c, 2026-12-05), never a tool's.
  */
 type ToolMethods = Exclude<
   keyof NotesTools,
-  'finishRecipeImport' | 'finishPastedImport' | 'as' | 'answerItem' | 'noteBody'
+  'finishRecipeImport' | 'finishPastedImport' | 'as' | 'answerItem' | 'noteBody' | 'migrateKitchen'
 >;
 export type ToolsApi = {
   [K in ToolMethods]: (args: Parameters<NotesTools[K]>[0]) => Promise<unknown>;
@@ -320,8 +325,8 @@ export function buildServer(
         'from a link also has importState (requested, working, done or failed) and, when ' +
         'it failed, importError. shared: true says Eric shared a public copy of it in the ' +
         'app; no tool gives its link. A recipe, with Kitchen on, also has ingredients: each ' +
-        'Ingredients line, its item, how it matched an ingredient (pinned, exact, other ' +
-        'name or probably; none when no ingredient knows it) and that ingredient.',
+        'Ingredients line, its item, how it matched an ingredient (pinned, tied, exact, ' +
+        'other name or probably; none when no ingredient knows it) and that ingredient.',
       inputSchema: { id: z.string().min(1) },
       annotations: read,
     },

@@ -432,6 +432,42 @@ gcloud firestore backups list --project=<project> \
   --format='table(name,snapshotTime,expireTime)'
 ```
 
+### Moving Kitchen to its new data
+
+Kitchen's recipes are tied to its ingredients once, from the app
+(2026-12-05, #392 stage 2c; DESIGN.md, Kitchen, Moving Kitchen to its
+new data). A second census, `npm run count:kitchen`, counts what is
+to move and what moved, with the same tripwire, the same login (the
+read-only one above works) and the same `--uid`, `--ids` and
+`--emulator` as `count:plain`. It prints counts only: recipes (those
+in Trash apart) by their meta's version and how many the move marked
+done, ingredients by version, the pantry, meal plan and shopping list
+notes, and how many keys Kitchen's settings hold in `wrote` and
+`sections`. With `--ids` it names the recipes not done, by id (for
+your eyes only, as above). It exits 0 when every recipe is done and
+every ingredient current, 1 when one is not or a version is not
+understood, and 2 when it read nothing or failed.
+
+The steps:
+
+1. Census before: `npm run count:kitchen -- --project <project>`.
+   Exit 1 is expected here: no recipe is done yet. Keep the output.
+2. Dry run: in the app, Settings, Modules, Kitchen, press Move Kitchen
+   to its new data. It counts on the server what the move would do
+   (recipes to move, lines it would tie, ingredients it would add,
+   lines left for you to check) and writes nothing.
+3. Run: press Move it. Each recipe is moved in a write of its own, so
+   a move cut short loses nothing; if it says it stopped for time,
+   press again and it goes on from the recipes not done. It names, by
+   title, any recipe it could not read (one that does not open on the
+   server, or does not read as a recipe), and leaves those as they are.
+4. Census after: the same command. Exit 0 means every recipe is done.
+   A recipe still not done is one the move could not read: run with
+   `--ids` to find it.
+
+Pressing again later is safe: a recipe done is skipped. Lines left to
+check are under Ingredients to check on each recipe.
+
 ## Layout
 
 ```

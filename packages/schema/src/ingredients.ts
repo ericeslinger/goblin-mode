@@ -101,17 +101,38 @@ export const IngredientRecord = z.object({
 /** An ingredient as read: its text opened. */
 export type IngredientValue = z.infer<typeof IngredientRecord>;
 
+/** The longest id of the migration run that tied a recipe's items. */
+export const RECIPE_RUN_MAX = 64;
+
 /**
  * A recipe's meta, `Note.meta.recipe` (design 5.2): which ingredient an
  * item of the recipe is, keyed by `recipeItemKey` (a keyed digest of the
  * item's key as parsed, so an amount edited keeps it and no name is in
- * the clear), valued by an ingredient id. `pinned` are the keys Eric (or
- * an assistant he asked) chose. Plain: digests and ids only.
+ * the clear), valued by an ingredient id. Plain: digests and ids only.
+ *
+ * An entry of `items` is a pin when its key is in `pins` (Eric chose it,
+ * or an assistant he asked), else a tie the migration made from a sure
+ * match. `pins` is a map (2026-12-05, #392 stage 2c, carried from the
+ * review of #396), so two devices pinning offline merge key by key and
+ * the migration can tell a pin from its own tie, never overwriting one.
+ * `pinned`, the list #396 wrote, is read as pins and never written
+ * again. `items` is optional since the same change, so a recipe with
+ * nothing to tie (no ingredient lines) can still be marked done.
+ * `migrated` is the run that tied its items (`migrateKitchen`): a
+ * recipe that has it is done, and a run skips it unless forced.
  */
 export const RecipeMeta = z.object({
   v: z.literal(1),
-  items: z.record(RecordMapKey, z.string().regex(INGREDIENT_ID)),
+  items: z.record(RecordMapKey, z.string().regex(INGREDIENT_ID)).optional(),
+  pins: z.record(RecordMapKey, z.literal(true)).optional(),
+  /** #396's list of pinned keys: read as pins, never written. */
   pinned: z.array(RecordMapKey).max(RECIPE_ITEMS_MAX).optional(),
+  migrated: z
+    .string()
+    .min(1)
+    .max(RECIPE_RUN_MAX)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
 });
 export type RecipeMetaValue = z.infer<typeof RecipeMeta>;
 
@@ -177,8 +198,12 @@ export function namesIndex(list: readonly IngredientNames[]): NamesIndex {
 /** An index with no ingredients: every line keys as `matchKey` says. */
 export const NO_NAMES: NamesIndex = namesIndex([]);
 
-/** How a line came to its ingredient. */
-export type MatchHow = 'pinned' | 'exact' | 'other name' | 'probably';
+/**
+ * How a line came to its ingredient: pinned by Eric, tied by the
+ * migration (a sure match it recorded, #392 stage 2c), by the
+ * ingredient's first name, by another of its names, or probably.
+ */
+export type MatchHow = 'pinned' | 'tied' | 'exact' | 'other name' | 'probably';
 
 /** A line resolved: its key, and the ingredient it is, if any, and how. */
 export interface Resolution {
@@ -235,17 +260,27 @@ export function nearKeys(key: string): string[] {
   return [...out];
 }
 
-/** A recipe's pins as the resolver reads them. */
+/** A recipe's pins and ties as the resolver reads them. */
 export interface RecipePins {
-  items: Readonly<Record<string, string>>;
+  items?: Readonly<Record<string, string>>;
+  pins?: Readonly<Record<string, true>>;
+  /** #396's list of pinned keys, read as pins. */
   pinned?: readonly string[];
+}
+
+/** Whether `key` of a recipe's meta is a pin (Eric's choice), not a tie. */
+export function isPinned(meta: RecipePins | undefined, key: string): boolean {
+  return meta?.pins?.[key] === true || !!meta?.pinned?.includes(key);
 }
 
 /**
  * Which ingredient line `text` is (design 5.4 step 2): the recipe's
- * meta first (`pins`, under `pinKey`, the line's `recipeItemKey`), else
- * the names index through the matcher (its first name, exact; another
- * of its names; probably, through a near key), else none.
+ * meta first (`pins`, under `pinKey`, the line's `recipeItemKey`): a pin
+ * Eric chose, or a tie the migration made; else the names index through
+ * the matcher (its first name, exact; another of its names; probably,
+ * through a near key), else none. A pin or tie to an ingredient the
+ * index does not hold (merged away, or not readable here) is passed
+ * over, so the line resolves as if it had none.
  */
 export function resolveItem(
   text: string,
@@ -255,8 +290,10 @@ export function resolveItem(
 ): Resolution {
   const key = matchKey(text);
   const item = matchItem(text);
-  const pinned = pins && pinKey !== undefined ? pins.items[pinKey] : undefined;
-  if (pinned) return { key, item, ingredient: pinned, how: 'pinned' };
+  const held = pins && pinKey !== undefined ? pins.items?.[pinKey] : undefined;
+  if (held && index.canonical.has(held)) {
+    return { key, item, ingredient: held, how: isPinned(pins, pinKey!) ? 'pinned' : 'tied' };
+  }
   const id = index.byKey.get(key);
   if (id !== undefined) {
     return {

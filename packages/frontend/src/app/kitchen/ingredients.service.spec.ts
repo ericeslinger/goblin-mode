@@ -159,4 +159,44 @@ describe('ingredientWrite', () => {
       remove: [],
     });
   });
+
+  // Two claiming one name (review of #396; #392 stage 2c, 2026-12-05).
+  it('merges the one that loses a name into the one that keeps it, all in one batch', async () => {
+    const { db, ingredients } = setup({ key: TEST_NOTE_KEY });
+    await settle();
+    const a = ingredients.add('salt');
+    const b = ingredients.add('kosher salt', ['salt']);
+    const c = ingredients.add('brine');
+    await settle();
+    const [one, two] = [(a as { id: string }).id, (b as { id: string }).id];
+    const [keep, gone] = one < two ? [one, two] : [two, one];
+    expect([...ingredients.losers()]).toEqual([[gone, keep]]);
+    expect(ingredients.update(gone, { section: 'Spices' })).toBeUndefined();
+    expect(
+      ingredients.update((c as { id: string }).id, { from: { id: gone, per: 2 } }),
+    ).toBeUndefined();
+    await settle();
+    const commits = db.commit.mock.calls.length;
+    expect(ingredients.merge(keep, gone)).toBeUndefined();
+    await settle();
+    expect(db.commit.mock.calls.length).toBe(commits + 1);
+    expect(db.server.has(`users/u1/ingredients/${gone}`)).toBe(false);
+    const kept = ingredients.find(keep)!;
+    expect(new Set(kept.names)).toEqual(new Set(['salt', 'kosher salt']));
+    expect(kept.section).toBe('Spices');
+    expect(ingredients.find((c as { id: string }).id)!.from).toEqual({ id: keep, per: 2 });
+    expect(ingredients.losers().size).toBe(0);
+  });
+
+  it('refuses a merge without the key, or of one not here', async () => {
+    const { key, ingredients } = setup({ key: TEST_NOTE_KEY });
+    await settle();
+    const a = ingredients.add('salt') as { id: string };
+    await settle();
+    expect(ingredients.merge(a.id, 'i-' + 'Q'.repeat(22))).toBe('Those two are not here to merge.');
+    key.set(undefined);
+    expect(ingredients.merge(a.id, a.id)).toBe(
+      'One moment: this device is still opening your data.',
+    );
+  });
 });

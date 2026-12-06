@@ -190,12 +190,13 @@ export async function recipePinsUpdate(
     items[keyOf(line.text)] = ing.id;
   }
   const stored = storedPins(current['meta']);
-  const before = Array.isArray(stored?.['pinned']) ? (stored['pinned'] as string[]) : [];
   let write: ReturnType<typeof noteMetaWrite>;
   try {
+    // Each pin is its key in `pins` (a map since #392 stage 2c), merged
+    // as its own field; #396's `pinned` list is left as it is.
     write = noteMetaWrite(RecipeMetaDef, stored, {
       items,
-      pinned: [...new Set([...before, ...Object.keys(items)])],
+      pins: Object.fromEntries(Object.keys(items).map((k) => [k, true])),
     });
   } catch (err) {
     throw new ToolError(err instanceof Error ? err.message : 'the recipe meta would not be whole');
@@ -273,7 +274,16 @@ export async function updateIngredient(ctx: ToolsContext, args: IngredientArgs) 
     { ...made.set, ...stamp, ...(had ? {} : { createdAt: now }) },
     {
       tool: 'update_ingredient',
-      summary: had ? "Changed an ingredient's buying facts" : 'Added an ingredient to Kitchen',
+      // Names added are said, never which (review of #396): they are sealed.
+      summary: !had
+        ? names.length > 1
+          ? 'Added an ingredient to Kitchen, with other names'
+          : 'Added an ingredient to Kitchen'
+        : names.length === had.names.length
+          ? "Changed an ingredient's buying facts"
+          : Object.keys(change).some((k) => k !== 'names')
+            ? 'Added names to an ingredient and changed its buying facts'
+            : 'Added names to an ingredient',
       remove: made.remove,
       create: !had,
     },

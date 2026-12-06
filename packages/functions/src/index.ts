@@ -17,7 +17,7 @@ export { noteHistory, noteTitle, shareDeleted, trashSweep } from './notes/trigge
 export { recipeImport } from './kitchen/triggers';
 export { publicShare } from './shares/http';
 export { shareWritten } from './shares/triggers';
-export { importPastedRecipe } from './kitchen/callables';
+export { importPastedRecipe, migrateKitchen } from './kitchen/callables';
 export {
   applyRetentionNow,
   discoverFeeds,
