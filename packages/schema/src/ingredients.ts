@@ -344,6 +344,54 @@ export function isPinned(meta: RecipePins | undefined, key: string): boolean {
   return meta?.pins?.[key] === true || !!meta?.pinned?.includes(key);
 }
 
+/** A `[[link]]` or `[[name|label]]`, read as the app shows it: its label, else its name. */
+const LINK = /\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g;
+
+/**
+ * A name or line with its links read as the app shows them (review of
+ * #400, 2026-12-06): `[[Basil]]` is Basil, `[[Basil|Thai basil]]` Thai
+ * basil, as `plainText` reads them. Unchanged when it holds no link.
+ */
+export function unlinkedName(text: string): string {
+  if (!text.includes('[[')) return text;
+  return text.replace(LINK, (_, name: string, label?: string) => (label ?? name).trim());
+}
+
+/**
+ * The key a line is looked up by in the names index (review of #400,
+ * 2026-12-06): its own key when some name has it (a bracketed second
+ * name the migration made before this, "[[Basil]]", is read as it was,
+ * so its ties stay trusted), else, when it holds a link, the key of the
+ * link read as words, so `2 [[Basil]]` is Basil's line without a
+ * bracketed name. A line's own key (`matchKey`, and the recipe meta's
+ * `recipeItemKey` made from it) never changes, so no stored tie or pin
+ * is lost.
+ */
+function indexKey(index: NamesIndex, key: string): string {
+  if (index.byKey.has(key) || index.clashes.has(key) || !key.includes('[[')) return key;
+  const plain = normalizeName(unlinkedName(key));
+  return index.byKey.has(plain) || index.clashes.has(plain) ? plain : key;
+}
+
+/**
+ * An ingredient's other names as Also called shows them (review of
+ * #400, 2026-12-06): each with its links read as words, so no brackets
+ * show; one that then reads as a name before it (the migration's
+ * "[[Basil]]" beside Basil) is left out, as it says nothing more.
+ * `name` is the name as stored, for Remove.
+ */
+export function alsoCalled(names: readonly string[]): { name: string; shown: string }[] {
+  const seen = new Set<string>();
+  const out: { name: string; shown: string }[] = [];
+  for (const [i, name] of names.entries()) {
+    const shown = unlinkedName(name).replace(/\s+/g, ' ').trim();
+    const key = matchKey(shown);
+    if (i > 0 && shown && !seen.has(key)) out.push({ name, shown });
+    seen.add(key);
+  }
+  return out;
+}
+
 /**
  * Which ingredient line `text` is (design 5.4 step 2): the recipe's
  * meta first (`items`, under `pinKey`, the line's `recipeItemKey`), then
@@ -366,8 +414,9 @@ export function resolveItem(
 ): Resolution {
   const key = matchKey(text);
   const item = matchItem(text);
-  const id = index.byKey.get(key);
-  const clash = index.clashes.has(key);
+  const look = indexKey(index, key);
+  const id = index.byKey.get(look);
+  const clash = index.clashes.has(look);
   const stored = pins && pinKey !== undefined ? pins.items?.[pinKey] : undefined;
   const held = stored === undefined ? undefined : heldIngredient(index, stored);
   if (held !== undefined) {
@@ -380,10 +429,10 @@ export function resolveItem(
       key,
       item,
       ingredient: id,
-      how: index.canonical.get(id) === key ? 'exact' : 'other name',
+      how: index.canonical.get(id) === look ? 'exact' : 'other name',
     };
   }
-  for (const near of nearKeys(key)) {
+  for (const near of nearKeys(look)) {
     const probable = index.byKey.get(near);
     if (probable !== undefined) return { key, item, ingredient: probable, how: 'probably' };
   }
@@ -406,12 +455,13 @@ export function itemKeyer(index: NamesIndex): ItemKey {
   if (!index.byKey.size) return matchKey;
   return (text) => {
     const key = matchKey(text);
+    const look = indexKey(index, key);
     // A name two ingredients claim is itself, never either of them
     // (2026-12-06, #392 stage 3, carried from the review of #397): read
     // as one, a line for the other would be left off the list as on
     // hand, and an extra line is the cheaper mistake.
-    if (index.clashes.has(key)) return key;
-    const id = index.byKey.get(key);
+    if (index.clashes.has(look)) return key;
+    const id = index.byKey.get(look);
     if (id === undefined) return key;
     const canonical = index.canonical.get(id) ?? key;
     // An ingredient whose first name is claimed twice: its every name

@@ -4,6 +4,7 @@ import {
   IngredientRecord,
   NO_NAMES,
   RecipeMeta,
+  alsoCalled,
   cleanNames,
   ingredientId,
   ingredientSections,
@@ -184,6 +185,32 @@ describe('the names index and the resolver', () => {
         { id: 'i-a', section: ' ' },
       ]),
     ).toEqual({ 'olive oil': 'Dry goods' });
+  });
+
+  // Review of #400 (2026-12-06): a line written as a link is its words.
+  it('reads a line written as a link by its words, never a false match', () => {
+    const idx = namesIndex([
+      { id: 'i-b', names: ['basil'] },
+      { id: 'i-t', names: ['Thai basil'] },
+    ]);
+    expect(resolveItem('1 bunch [[Basil]]', idx)).toMatchObject({
+      key: '[[basil]]',
+      ingredient: 'i-b',
+      how: 'exact',
+    });
+    expect(resolveItem('[[Basil|Thai basil]]', idx).ingredient).toBe('i-t');
+    // A link to nothing an ingredient names stays its own key.
+    expect(resolveItem('[[Oregano]]', idx)).toEqual({ key: '[[oregano]]', item: '[[Oregano]]' });
+    expect(itemKeyer(idx)('[[Oregano]]')).toBe('[[oregano]]');
+    expect(itemKeyer(idx)('2 [[basil]]')).toBe('basil');
+  });
+
+  it('shows Also called without brackets, leaving out a name that says the first again', () => {
+    expect(alsoCalled(['Basil', '[[Basil]]', 'sweet basil', '[[Basil|Thai basil]]'])).toEqual([
+      { name: 'sweet basil', shown: 'sweet basil' },
+      { name: '[[Basil|Thai basil]]', shown: 'Thai basil' },
+    ]);
+    expect(alsoCalled(['olive oil'])).toEqual([]);
   });
 
   it('keeps names one per key, trimmed, in order', () => {

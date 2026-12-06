@@ -1248,6 +1248,16 @@ describe('the plan (#392 stage 4b)', () => {
     await expect(t.planMeal({ date: '2026-12-05', add: '[[Soup]] on the side' })).rejects.toThrow(
       /whole slot/,
     );
+    // A link's label is his words too (review of #400, 2026-12-06).
+    const labelled = await t.planMeal({
+      date: '2026-12-04',
+      slot: '[[Pesto|green pasta]] (half recipe)',
+    });
+    expect(labelled).toMatchObject({ slot: '[[Pesto]] (half recipe) + green pasta' });
+    expect(weekOf(W)!.slots!['Fri-dinner']).toMatchObject({
+      dishes: [{ recipe: 'r1', ratio: 0.5 }],
+      words: 'green pasta',
+    });
   });
 
   it('refuses made before the move, and prep', async () => {

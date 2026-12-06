@@ -624,9 +624,7 @@ export class NoteBack {
   protected readonly made = computed(() =>
     madeLine(
       // From the weeks once the plan has moved (#392 stage 4b).
-      madeHistory(this.injector.get(IngredientsService), this.injector, this.notes).get(
-        normalizeName(this.note().title),
-      ),
+      madeHistory(this.injector.get(IngredientsService), this.injector, this.notes)(this.note()),
     ),
   );
   protected readonly edited = computed(() => stamp(this.note().updatedAt));

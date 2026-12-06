@@ -120,6 +120,21 @@ describe('GroceryService (#130)', () => {
     expect(notes.save.mock.calls.at(-1)![1]).toBe('## Produce\n\n- salt: always\n');
   });
 
+  // Review of #400 (2026-12-06): the week's record names recipes by id.
+  it('uses up a made dinner’s recipes by id when given, whatever its title names', () => {
+    const pantry: NoteRecord = {
+      ...noteRecord('pantry', '## Produce\n\n- limes\n'),
+      kind: 'pantry',
+      title: 'On hand',
+    };
+    // A concept called Shakshuka holds the name; the recipe is found by id.
+    const concept: NoteRecord = { ...noteRecord('c-shakshuka', 'x'), title: 'Shakshuka' };
+    const renamed: NoteRecord = { ...recipe, title: 'Eggs in purgatory' };
+    const { grocery, notes } = setup([list, template, renamed, concept, pantry]);
+    expect(grocery.made(slot('[[Shakshuka]]'), ['r1'])).toEqual({ done: ['limes'] });
+    expect(notes.save.mock.calls.at(-1)![1]).not.toContain('limes');
+  });
+
   it('makes the week’s list under a fresh id while one by its id is in Trash (#364)', () => {
     const { grocery, notes } = setup([template, recipe]);
     const old = noteRecord('shopping-2026-10-19', 'Shopping list\n\n- [ ] saffron\n');

@@ -1,5 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { OTHER, editStock, itemText, isOnHand } from '@mossgoblin/schema';
+import { OTHER, alsoCalled, editStock, itemText, isOnHand, unlinkedName } from '@mossgoblin/schema';
 import { type IngredientRow, IngredientsService } from './ingredients.service';
 
 /** One section of On hand: its name and the ingredients on hand in it. */
@@ -90,16 +90,17 @@ interface Shelf {
                     </form>
                   }
                   <h3>Also called</h3>
-                  @if (i.names.length > 1) {
+                  @let alsoNames = otherNames(i);
+                  @if (alsoNames.length) {
                     <ul class="names" [attr.aria-label]="'Other names of ' + i.names[0]">
-                      @for (n of i.names.slice(1); track n) {
+                      @for (n of alsoNames; track n.name) {
                         <li>
-                          <span>{{ n }}</span>
+                          <span>{{ n.shown }}</span>
                           <button
                             type="button"
                             class="link"
-                            [attr.aria-label]="'Remove the name ' + n"
-                            (click)="removeName(i, n)"
+                            [attr.aria-label]="'Remove the name ' + n.shown"
+                            (click)="removeName(i, n.name)"
                           >
                             Remove
                           </button>
@@ -397,7 +398,12 @@ export class OnHand {
 
   protected removeName(i: IngredientRow, name: string): void {
     const refused = this.ingredients.update(i.id, { names: i.names.filter((n) => n !== name) });
-    this.said.set(refused ?? `${i.names[0]} is no longer called ${name}.`);
+    this.said.set(refused ?? `${i.names[0]} is no longer called ${unlinkedName(name)}.`);
+  }
+
+  /** Its other names as Also called shows them: no brackets (review of #400, 2026-12-06). */
+  protected otherNames(i: IngredientRow): { name: string; shown: string }[] {
+    return alsoCalled(i.names);
   }
 
   private write(
