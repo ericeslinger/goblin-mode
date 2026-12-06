@@ -106,6 +106,36 @@ function numberOf(form: HTMLFormElement, name: string): number | undefined {
                     <span class="muted">{{ ' ' + facts(i) }}</span>
                   }
                 </button>
+                @if (keeper(i); as k) {
+                  <!-- Two claiming one name (review of #396): the one that
+                       loses it says so, with Merge, confirmed first. -->
+                  <div class="clash">
+                    @if (merging() === i.id) {
+                      <span [id]="'merge-' + i.id">
+                        Merge {{ i.names[0] }} into {{ k.names[0] }}? Its names and facts move
+                        there, and {{ i.names[0] }} is removed.
+                      </span>
+                      <button
+                        type="button"
+                        class="primary"
+                        [attr.aria-describedby]="'merge-' + i.id"
+                        (click)="merge(k, i)"
+                      >
+                        Merge
+                      </button>
+                      <button type="button" (click)="merging.set(undefined)">Cancel</button>
+                    } @else {
+                      <span class="muted">also on {{ k.names[0] }}</span>
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Merge ' + i.names[0] + ' into ' + k.names[0]"
+                        (click)="merging.set(i.id)"
+                      >
+                        Merge
+                      </button>
+                    }
+                  </div>
+                }
                 @if (open() === i.id) {
                   <div class="edit" [id]="'ing-' + i.id">
                     <h4>Also called</h4>
@@ -277,6 +307,16 @@ function numberOf(form: HTMLFormElement, name: string): number | undefined {
     .notice {
       margin: var(--space-3) 0 0;
     }
+    .clash {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+      align-items: center;
+      padding: 0 4px var(--space-2);
+    }
+    .clash button {
+      min-height: 44px;
+    }
     .notice button {
       margin-left: var(--space-2);
     }
@@ -388,6 +428,23 @@ export class KitchenIngredients {
   protected readonly sectionNames = computed(() =>
     [...new Set(this.ingredients.all().flatMap((i) => (i.section ? [i.section] : [])))].sort(),
   );
+
+  /** The ingredient merging into another, while its Merge is confirmed. */
+  protected readonly merging = signal<string | undefined>(undefined);
+
+  /** The ingredient that keeps a name `i` also claims, if any. */
+  protected keeper(i: IngredientRow): IngredientRow | undefined {
+    const keep = this.ingredients.losers().get(i.id);
+    return keep === undefined ? undefined : this.ingredients.find(keep);
+  }
+
+  /** Merges `gone` into `keep`, once confirmed. */
+  protected merge(keep: IngredientRow, gone: IngredientRow): void {
+    const refused = this.ingredients.merge(keep.id, gone.id);
+    this.merging.set(undefined);
+    if (this.open() === gone.id) this.open.set(undefined);
+    this.said.set(refused ?? `Merged ${gone.names[0]} into ${keep.names[0]}.`);
+  }
 
   protected toggle(id: string): void {
     this.open.set(this.open() === id ? undefined : id);

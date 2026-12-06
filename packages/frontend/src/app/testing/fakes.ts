@@ -407,6 +407,24 @@ export class FakeIngredients {
   });
   retry = vi.fn((_key: string) => undefined);
   discard = vi.fn((_key: string) => undefined);
+  readonly losers = computed(() => {
+    const out = new Map<string, string>();
+    for (const ids of this.index().clashes.values()) {
+      for (const id of ids.slice(1)) if (!out.has(id)) out.set(id, ids[0]);
+    }
+    return out;
+  });
+  merge = vi.fn((keep: string, gone: string): string | undefined => {
+    const k = this.find(keep);
+    const g = this.find(gone);
+    if (!k || !g) return 'Those two are not here to merge.';
+    this.list.update((l) =>
+      l
+        .filter((i) => i.id !== gone)
+        .map((i) => (i.id === keep ? { ...i, names: [...new Set([...k.names, ...g.names])] } : i)),
+    );
+    return undefined;
+  });
 }
 
 /**

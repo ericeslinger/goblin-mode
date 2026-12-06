@@ -29,9 +29,11 @@ import { habitLogId } from '../habits';
 import {
   INGREDIENT_ID_BODY,
   INGREDIENT_NAMES_MAX,
+  INGREDIENT_WAS_MAX,
   INGREDIENT_TEXT_STORED_MAX,
   IngredientRecord,
   RECIPE_ITEMS_MAX,
+  RECIPE_RUN_MAX,
   RecipeMeta,
 } from '../ingredients';
 import { type RecordDef, SEALED_STAND_IN, defineRecord, isCollectionHome } from './def';
@@ -189,6 +191,7 @@ export const IngredientDef = defineRecord({
   },
   bounds: {
     names: { min: 1, max: INGREDIENT_NAMES_MAX },
+    was: { max: INGREDIENT_WAS_MAX },
     section: { max: INGREDIENT_TEXT_STORED_MAX },
     amount: { max: INGREDIENT_TEXT_STORED_MAX },
     agent: { min: 1, max: 100 },
@@ -202,13 +205,15 @@ export const IngredientDef = defineRecord({
       amount: SEALED_STAND_IN,
       sold: { word: SEALED_STAND_IN, size: 12 },
       from: { id: 'i-' + 'B'.repeat(22), per: 3, unit: 'tbsp' },
+      was: ['i-' + 'C'.repeat(22)],
       createdAt: now(),
       updatedAt: now(),
       updatedBy: 'user',
     },
   }),
   // Every name, the section, the amount and the word at their stored
-  // bound, bought as another ingredient, every flag set.
+  // bound, bought as another ingredient, every flag set, and as many
+  // merged into it as it may answer for.
   worstCase: (now) => ({
     id: 'i-' + 'z'.repeat(22),
     writes: [
@@ -224,6 +229,7 @@ export const IngredientDef = defineRecord({
         never: true,
         sold: { word: sealedAt(INGREDIENT_TEXT_STORED_MAX), size: 4, unit: 'cup' },
         from: { id: EXAMPLE_INGREDIENT, per: 3, unit: 'tbsp' },
+        was: Array.from({ length: INGREDIENT_WAS_MAX }, (_, i) => `i-${`${i}`.padStart(22, 'w')}`),
         createdAt: now(),
         updatedAt: now(),
         updatedBy: 'claude',
@@ -235,8 +241,11 @@ export const IngredientDef = defineRecord({
 
 /**
  * A recipe's meta, `Note.meta.recipe` (#392 stage 2b; ingredients.ts):
- * which ingredient an item is, by keyed digest, and which Eric pinned.
- * Written with its note (`noteMetaWrite`), never by a RecordStore.
+ * which ingredient an item is, by keyed digest; which of those Eric
+ * pinned (`pins`, a map since stage 2c, so pins merge key by key and the
+ * migration's ties are told from them; #396's `pinned` list still
+ * reads); and the migration run that tied it. Written with its note
+ * (`noteMetaWrite`), never by a RecordStore.
  */
 export const RecipeMetaDef = defineRecord({
   name: 'RecipeMeta',
@@ -246,13 +255,20 @@ export const RecipeMetaDef = defineRecord({
   version: 1,
   // As for an ingredient: a `v` of 0, which the rules take, reads as it is.
   upgrade: { 0: (old) => old },
-  maps: { items: { maxKeys: RECIPE_ITEMS_MAX } },
-  bounds: { pinned: { max: RECIPE_ITEMS_MAX } },
+  maps: { items: { maxKeys: RECIPE_ITEMS_MAX }, pins: { maxKeys: RECIPE_ITEMS_MAX } },
+  bounds: { pinned: { max: RECIPE_ITEMS_MAX }, migrated: { min: 1, max: RECIPE_RUN_MAX } },
   example: () => ({
     id: 'r1',
-    data: { v: 1, items: { ['k'.repeat(22)]: EXAMPLE_INGREDIENT }, pinned: ['k'.repeat(22)] },
+    data: {
+      v: 1,
+      items: { ['k'.repeat(22)]: EXAMPLE_INGREDIENT, ['t'.repeat(22)]: EXAMPLE_INGREDIENT },
+      pins: { ['k'.repeat(22)]: true },
+      pinned: ['k'.repeat(22)],
+      migrated: 'run1',
+    },
   }),
-  // Every item a recipe may record, each pinned.
+  // Every item a recipe may record, each pinned, in the map and in
+  // #396's list, and the longest run id.
   worstCase: () => {
     const keys = Array.from({ length: RECIPE_ITEMS_MAX }, (_, i) => `${i}`.padStart(22, 'k'));
     return {
@@ -261,7 +277,9 @@ export const RecipeMetaDef = defineRecord({
         {
           v: 1,
           items: Object.fromEntries(keys.map((k) => [k, EXAMPLE_INGREDIENT])),
+          pins: Object.fromEntries(keys.map((k) => [k, true])),
           pinned: keys,
+          migrated: 'm'.repeat(RECIPE_RUN_MAX),
         },
       ],
     };

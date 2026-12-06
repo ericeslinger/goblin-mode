@@ -17,7 +17,7 @@ import type {
 } from 'firebase-admin/firestore';
 import type { ImportedRecipe } from '../../kitchen/recipe-import';
 import type { NoteCodec, NoteSnap } from '../note-text';
-import type { RecordAccess, RecordsBatch } from '../records';
+import type { RecordAccess, RecordsBatch, RecordsInTransaction } from '../records';
 import type { Data } from './shared';
 
 export interface ToolsContext {
@@ -141,6 +141,12 @@ export interface ToolsContext {
    */
   recordsBatch: RecordsBatch;
   /**
+   * Writes across registered records inside the caller's transaction
+   * (#392 stage 2c, 2026-12-05): the migration's new ingredients in the
+   * commit that ties its recipe. The caller records the activity entry.
+   */
+  recordsIn: RecordsInTransaction;
+  /**
    * The activity entry for a run, as a `set` for its batch or transaction.
    */
   activity(
@@ -148,5 +154,6 @@ export interface ToolsContext {
     summary: string,
     notes: Touched[],
     reminders?: Touched[],
+    extra?: { migration?: string },
   ): [DocumentReference, Data];
 }

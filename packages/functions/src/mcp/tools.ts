@@ -110,6 +110,7 @@ import {
   splitNote,
   suggestChanges,
 } from './tools/organize';
+import { type MigrateArgs, MIGRATION_AGENT, migrateKitchen } from './tools/migrate-kitchen';
 import { finishQueued, listQueue } from './tools/queue';
 import { addLines, answerItem, capture, checkItem, uncheckItem } from './tools/lines';
 import { listTemplates, useTemplate } from './tools/templates';
@@ -320,9 +321,11 @@ export class NotesTools {
       fetchRecipe: this.fetchRecipe,
       requireModule: (id, what) => this.requireModule(id, what),
       checkStage: (parent, stage, tx, tags) => this.checkStage(parent, stage, tx, tags),
-      activity: (tool, summary, notes, reminders) => this.activity(tool, summary, notes, reminders),
+      activity: (tool, summary, notes, reminders, extra) =>
+        this.activity(tool, summary, notes, reminders, extra),
       records: (def) => this.records().of(def),
       recordsBatch: (writes, how) => this.records().batch(writes, how),
+      recordsIn: (tx, writes, summary) => this.records().inTransaction(tx, writes, summary),
     };
   }
 
@@ -570,6 +573,7 @@ export class NotesTools {
     summary: string,
     notes: Touched[],
     reminders: Touched[] = [],
+    extra: { migration?: string } = {},
   ): [DocumentReference, Data] {
     const data = Activity.parse({
       at: Timestamp.fromMillis(this.now()),
@@ -578,6 +582,7 @@ export class NotesTools {
       notes,
       reminders,
       agent: this.agent,
+      ...(extra.migration ? { migration: extra.migration } : {}),
     });
     return [this.db.collection(paths.activity(this.uid)).doc(newId()), data];
   }
@@ -1142,6 +1147,17 @@ export class NotesTools {
   /** Called by the pasted-page callable (kitchen/callables.ts). */
   finishPastedImport(id: string, read: (url: string) => Promise<ImportedRecipe>) {
     return finishPastedImport(this.ctx, id, read);
+  }
+
+  /**
+   * Kitchen's move to its new data, the recipes part (#392 stage 2c):
+   * the dry run, or the run. Not an MCP tool: the `migrateKitchen`
+   * callable's, which Eric starts from Settings. Writes as the agent
+   * `migration`, whatever this one was named.
+   */
+  migrateKitchen(args: MigrateArgs = {}) {
+    this.as(MIGRATION_AGENT);
+    return migrateKitchen(this.ctx, args);
   }
 
   getMealPlan(args: Parameters<typeof getMealPlan>[1]) {

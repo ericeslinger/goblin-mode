@@ -1,4 +1,5 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { plainText } from '@mossgoblin/editor/grammar';
 import { ingredients, recipeItemKey, resolveItem } from '@mossgoblin/schema';
 import { ModulesService } from '../modules/modules.service';
@@ -30,8 +31,17 @@ interface ToCheck {
  */
 @Component({
   selector: 'app-recipe-ingredients',
+  imports: [RouterLink],
   template: `
-    @if (shown().length) {
+    @if (none()) {
+      <!-- No ingredients at all yet (review of #396): one line, not every
+           line marked new. -->
+      <p class="muted said">
+        Kitchen has no ingredients yet, so this recipe's lines are not checked.
+        <a routerLink="/settings/modules" fragment="kitchen">Move Kitchen to its new data</a>
+        in Settings, Kitchen.
+      </p>
+    } @else if (shown().length) {
       <section class="check" aria-labelledby="check-heading">
         <h2 id="check-heading">Ingredients to check</h2>
         <ul>
@@ -56,9 +66,23 @@ interface ToCheck {
                     </option>
                   }
                 </select>
-                <button type="button" (click)="pin(c, pick.value)">Pin</button>
+                <!-- Each named by its line (review of #396); the name
+                     starts with the words shown (WCAG 2.5.3). -->
+                <button
+                  type="button"
+                  [attr.aria-label]="'Pin ' + plain(c.text)"
+                  (click)="pin(c, pick.value)"
+                >
+                  Pin
+                </button>
                 @if (!c.probably) {
-                  <button type="button" (click)="addAndPin(c)">Add to Kitchen</button>
+                  <button
+                    type="button"
+                    [attr.aria-label]="'Add to Kitchen: ' + plain(c.item || c.text)"
+                    (click)="addAndPin(c)"
+                  >
+                    Add to Kitchen
+                  </button>
                 }
               </div>
             </li>
@@ -136,10 +160,27 @@ export class RecipeIngredients {
   /** Every ingredient, to pin to. */
   protected readonly choices = this.ingredients.all;
 
-  /** The items with no ingredient, or only a probable one; pinned ones are settled. */
+  /**
+   * Kitchen has no ingredients at all and this recipe has lines: said
+   * once, with the way to make them, rather than every line marked new
+   * (review of #396).
+   */
+  protected readonly none = computed(() => {
+    const note = this.note();
+    if (!this.modules.kitchen() || note.locked || !this.ingredients.heard()) return false;
+    if (this.ingredients.all().length || this.ingredients.unreadable()) return false;
+    return ingredients(note.body).length > 0;
+  });
+
+  /**
+   * The items with no ingredient, or only a probable one. Pinned ones
+   * are settled, and so are those the migration tied (#392 stage 2c).
+   */
   protected readonly shown = computed<ToCheck[]>(() => {
     const note = this.note();
-    if (!this.modules.kitchen() || note.locked || !this.ingredients.heard()) return [];
+    if (!this.modules.kitchen() || note.locked || !this.ingredients.heard() || this.none()) {
+      return [];
+    }
     const key = this.keys.key();
     const index = this.ingredients.index();
     return ingredients(note.body).flatMap((ing) => {

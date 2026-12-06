@@ -39,6 +39,8 @@ export const INGREDIENT_ID_BODY = 'i-[A-Za-z0-9_-]{22}';
 export const INGREDIENT_ID = new RegExp(`^${INGREDIENT_ID_BODY}$`);
 /** At most this many items a recipe's meta records (a recipe rarely has 40). */
 export const RECIPE_ITEMS_MAX = 200;
+/** The most merged-away ids one ingredient answers for (`was`). */
+export const INGREDIENT_WAS_MAX = 100;
 
 /** Whether `u` is one of the recipe parser's units, as it names them ('cup', 'tbsp'). */
 export const isUnit = (u: string) => unitOf(u) === u;
@@ -92,6 +94,12 @@ export const IngredientRecord = z.object({
   never: z.boolean().optional(),
   sold: IngredientSold.optional(),
   from: IngredientFrom.optional(),
+  /**
+   * The ingredients merged into this one (2026-12-06, #392, review of
+   * #397): a recipe's pin or tie to one of them is read as this one, so
+   * a merge keeps every recipe's choice without touching the recipes.
+   */
+  was: z.array(z.string().regex(INGREDIENT_ID)).max(INGREDIENT_WAS_MAX).optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
   updatedBy: Author,
@@ -101,17 +109,42 @@ export const IngredientRecord = z.object({
 /** An ingredient as read: its text opened. */
 export type IngredientValue = z.infer<typeof IngredientRecord>;
 
+/** The longest id of the migration run that tied a recipe's items. */
+export const RECIPE_RUN_MAX = 64;
+
 /**
  * A recipe's meta, `Note.meta.recipe` (design 5.2): which ingredient an
  * item of the recipe is, keyed by `recipeItemKey` (a keyed digest of the
  * item's key as parsed, so an amount edited keeps it and no name is in
- * the clear), valued by an ingredient id. `pinned` are the keys Eric (or
- * an assistant he asked) chose. Plain: digests and ids only.
+ * the clear), valued by an ingredient id. Plain: digests and ids only.
+ *
+ * An entry of `items` is a pin when its key is in `pins` (Eric chose it,
+ * or an assistant he asked), else a tie the migration made from a sure
+ * match. `pins` is a map (2026-12-05, #392 stage 2c, carried from the
+ * review of #396), so two devices pinning offline merge key by key and
+ * the migration can tell a pin from its own tie, never overwriting one.
+ * `pinned`, the list #396 wrote, is read as pins and never written
+ * again. `items` stays required, as #396 has it, so a build of #396
+ * reads every meta this one writes: a recipe with nothing to tie (no
+ * ingredient lines) is marked done with `items` empty, which only the
+ * migration writes, inside the transaction that read the note
+ * (2026-12-06, review of #397; it was optional for a day). `migrated`
+ * is the run that tied its items (`migrateKitchen`): a recipe that has
+ * it is done, and a run skips it unless forced. A tie is trusted only
+ * while the names still say it (`resolveItem`).
  */
 export const RecipeMeta = z.object({
   v: z.literal(1),
   items: z.record(RecordMapKey, z.string().regex(INGREDIENT_ID)),
+  pins: z.record(RecordMapKey, z.literal(true)).optional(),
+  /** #396's list of pinned keys: read as pins, never written. */
   pinned: z.array(RecordMapKey).max(RECIPE_ITEMS_MAX).optional(),
+  migrated: z
+    .string()
+    .min(1)
+    .max(RECIPE_RUN_MAX)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
 });
 export type RecipeMetaValue = z.infer<typeof RecipeMeta>;
 
@@ -143,6 +176,8 @@ export function recipeItemKey(key: DataKey, text: string): string {
 export interface IngredientNames {
   id: string;
   names: readonly string[];
+  /** The ingredients merged into it, whose ids it answers for. */
+  was?: readonly string[];
 }
 
 /** Every ingredient's names, by key (the matcher's), for resolving lines. */
@@ -153,6 +188,8 @@ export interface NamesIndex {
   readonly canonical: ReadonlyMap<string, string>;
   /** Names two ingredients claim, by key, with the ids (an offline race, or a name added twice). */
   readonly clashes: ReadonlyMap<string, readonly string[]>;
+  /** Each merged-away id to the ingredient that answers for it now (`was`). */
+  readonly merged: ReadonlyMap<string, string>;
 }
 
 /** The names index over `list` (design 5.1). */
@@ -160,25 +197,40 @@ export function namesIndex(list: readonly IngredientNames[]): NamesIndex {
   const byKey = new Map<string, string>();
   const canonical = new Map<string, string>();
   const clashes = new Map<string, string[]>();
+  const merged = new Map<string, string>();
   // The lower id first, so it keeps a name two claim (design 5.1).
   for (const ing of [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     const keys = ing.names.map((n) => matchKey(n)).filter(Boolean);
     if (!keys.length) continue;
     canonical.set(ing.id, keys[0]);
+    for (const w of ing.was ?? []) if (!merged.has(w)) merged.set(w, ing.id);
     for (const k of new Set(keys)) {
       const had = byKey.get(k);
       if (had === undefined) byKey.set(k, ing.id);
       else if (had !== ing.id) clashes.set(k, [...(clashes.get(k) ?? [had]), ing.id]);
     }
   }
-  return { byKey, canonical, clashes };
+  // An id still held answers for itself, whatever a `was` says.
+  for (const id of canonical.keys()) merged.delete(id);
+  return { byKey, canonical, clashes, merged };
+}
+
+/** The ingredient `id` is now: itself while held, the one it was merged into, else none. */
+export function heldIngredient(index: NamesIndex, id: string): string | undefined {
+  if (index.canonical.has(id)) return id;
+  const into = index.merged.get(id);
+  return into !== undefined && index.canonical.has(into) ? into : undefined;
 }
 
 /** An index with no ingredients: every line keys as `matchKey` says. */
 export const NO_NAMES: NamesIndex = namesIndex([]);
 
-/** How a line came to its ingredient. */
-export type MatchHow = 'pinned' | 'exact' | 'other name' | 'probably';
+/**
+ * How a line came to its ingredient: pinned by Eric, tied by the
+ * migration (a sure match it recorded, #392 stage 2c), by the
+ * ingredient's first name, by another of its names, or probably.
+ */
+export type MatchHow = 'pinned' | 'tied' | 'exact' | 'other name' | 'probably';
 
 /** A line resolved: its key, and the ingredient it is, if any, and how. */
 export interface Resolution {
@@ -235,17 +287,32 @@ export function nearKeys(key: string): string[] {
   return [...out];
 }
 
-/** A recipe's pins as the resolver reads them. */
+/** A recipe's pins and ties as the resolver reads them. */
 export interface RecipePins {
-  items: Readonly<Record<string, string>>;
+  items?: Readonly<Record<string, string>>;
+  pins?: Readonly<Record<string, true>>;
+  /** #396's list of pinned keys, read as pins. */
   pinned?: readonly string[];
+}
+
+/** Whether `key` of a recipe's meta is a pin (Eric's choice), not a tie. */
+export function isPinned(meta: RecipePins | undefined, key: string): boolean {
+  return meta?.pins?.[key] === true || !!meta?.pinned?.includes(key);
 }
 
 /**
  * Which ingredient line `text` is (design 5.4 step 2): the recipe's
- * meta first (`pins`, under `pinKey`, the line's `recipeItemKey`), else
+ * meta first (`items`, under `pinKey`, the line's `recipeItemKey`), then
  * the names index through the matcher (its first name, exact; another
  * of its names; probably, through a near key), else none.
+ *
+ * A pin (Eric's choice) stands while its ingredient is held, or the
+ * one it was merged into. A tie (the migration's) is trusted only while
+ * the names still say it: the line's key names that same ingredient and
+ * no other (2026-12-06, review of #397); otherwise the line resolves by
+ * name as if it had none, so a name removed or claimed twice shows the
+ * line to check again. A name two ingredients claim is only "probably"
+ * the lower id's, never sure, so it is shown to be pinned.
  */
 export function resolveItem(
   text: string,
@@ -255,9 +322,15 @@ export function resolveItem(
 ): Resolution {
   const key = matchKey(text);
   const item = matchItem(text);
-  const pinned = pins && pinKey !== undefined ? pins.items[pinKey] : undefined;
-  if (pinned) return { key, item, ingredient: pinned, how: 'pinned' };
   const id = index.byKey.get(key);
+  const clash = index.clashes.has(key);
+  const stored = pins && pinKey !== undefined ? pins.items?.[pinKey] : undefined;
+  const held = stored === undefined ? undefined : heldIngredient(index, stored);
+  if (held !== undefined) {
+    if (isPinned(pins, pinKey!)) return { key, item, ingredient: held, how: 'pinned' };
+    if (id === held && !clash) return { key, item, ingredient: held, how: 'tied' };
+  }
+  if (id !== undefined && clash) return { key, item, ingredient: id, how: 'probably' };
   if (id !== undefined) {
     return {
       key,

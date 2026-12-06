@@ -26,6 +26,7 @@ const EXPORTS = [
   'attachmentTranscribe',
   'recipeImport',
   'importPastedRecipe',
+  'migrateKitchen',
   'saveKey',
   'removeKey',
   'startRun',

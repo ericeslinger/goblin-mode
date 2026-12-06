@@ -1,7 +1,9 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import {
   INGREDIENT_NAMES_MAX,
+  INGREDIENT_WAS_MAX,
   INGREDIENT_NAME_MAX,
+  type RecordData,
   type IngredientChange,
   IngredientDef,
   type IngredientValue,
@@ -14,7 +16,12 @@ import {
   namesIndex,
 } from '@mossgoblin/schema';
 import { AuthService } from '../auth.service';
-import { type RecordQuery, type RecordWrite, RecordStores } from '../data/records';
+import {
+  type RecordBatchWrite,
+  type RecordQuery,
+  type RecordWrite,
+  RecordStores,
+} from '../data/records';
 import { ModulesService } from '../modules/modules.service';
 import { NoteKeyService } from '../notes/note-key.service';
 
@@ -88,6 +95,20 @@ export class IngredientsService {
   /** Something waits on this device for the key. */
   readonly waiting = computed(() => this.stores.waitingForKey());
 
+  /**
+   * Ingredients that lose a name to another (design 5.1; review of #396):
+   * each id to the ingredient that keeps the name, the lower id, which
+   * the names index resolves it to. Shown on the Ingredients screen as
+   * "also on" with Merge.
+   */
+  readonly losers = computed(() => {
+    const out = new Map<string, string>();
+    for (const ids of this.index().clashes.values()) {
+      for (const id of ids.slice(1)) if (!out.has(id)) out.set(id, ids[0]);
+    }
+    return out;
+  });
+
   /** Ingredient `id`, if read. */
   find(id: string): IngredientRow | undefined {
     return this.all().find((i) => i.id === id);
@@ -153,6 +174,68 @@ export class IngredientsService {
         { remove: made.remove },
       ),
     );
+    return undefined;
+  }
+
+  /**
+   * Merges ingredient `gone` into `keep` (two claiming one name, review
+   * of #396; design 5.1): `keep` takes every name of both, its own
+   * first, and each fact it lacks from `gone`; an ingredient bought as
+   * `gone` is bought as `keep`; and `gone` is removed, in one batch
+   * through the records store, all or none. Never held: it needs the key
+   * and nothing of either waiting on this device. `keep` answers for
+   * `gone` from then on (`was`, 2026-12-06, review of #397), so a
+   * recipe's pin to `gone` stands as a pin to `keep`, and its tie stands
+   * while the line names `keep`. `names` is written whole from what this
+   * device holds: a name another device added to either and this one has
+   * not heard yet is lost (DESIGN.md, Merging two ingredients). Gives
+   * why not, or undefined.
+   */
+  merge(keep: string, gone: string): Refusal {
+    const uid = this.auth.user()?.uid;
+    const k = this.find(keep);
+    const g = this.find(gone);
+    if (!uid || !this.keys.key()) return 'One moment: this device is still opening your data.';
+    if (!k || !g || keep === gone) return 'Those two are not here to merge.';
+    if (k.held || g.held)
+      return 'One moment: a change to one of them is still waiting on this device.';
+    const names = cleanNames([...k.names, ...g.names]);
+    if (names.length > INGREDIENT_NAMES_MAX) {
+      return `Together they have more than ${INGREDIENT_NAMES_MAX} names; remove some first.`;
+    }
+    const was = [...new Set([...(k.was ?? []), gone, ...(g.was ?? [])])].filter(
+      (id) => id !== keep,
+    );
+    if (was.length > INGREDIENT_WAS_MAX) {
+      return `${k.names[0]} has had too many merged into it already.`;
+    }
+    const set: RecordData = { names, was, updatedAt: new Date(), updatedBy: 'user' };
+    // Each fact `keep` lacks, from `gone`; neither bought as the other.
+    const from =
+      k.from && k.from.id !== gone ? k.from : g.from && g.from.id !== keep ? g.from : undefined;
+    if (k.section === undefined && g.section !== undefined) set['section'] = g.section;
+    if (k.sold === undefined && g.sold !== undefined) set['sold'] = g.sold;
+    if (from && from !== k.from) set['from'] = from;
+    if (!k.never && g.never) set['never'] = true;
+    if (k.stock === undefined && g.stock !== undefined) set['stock'] = g.stock;
+    if (k.amount === undefined && g.amount !== undefined) set['amount'] = g.amount;
+    if (!k.weekly && g.weekly) set['weekly'] = true;
+    const remove = k.from && !from ? ['from'] : [];
+    const writes: RecordBatchWrite[] = [{ def: IngredientDef, id: keep, set, remove }];
+    for (const o of this.all()) {
+      if (o.id === keep || o.id === gone || o.from?.id !== gone) continue;
+      writes.push({
+        def: IngredientDef,
+        id: o.id,
+        set: { from: { ...o.from, id: keep }, updatedAt: new Date(), updatedBy: 'user' },
+      });
+    }
+    try {
+      this.report(this.stores.batch(uid, writes, [{ def: IngredientDef, id: gone }]));
+    } catch (err) {
+      console.warn('ingredients not merged', err);
+      return 'Not merged: try again in a moment.';
+    }
     return undefined;
   }
 

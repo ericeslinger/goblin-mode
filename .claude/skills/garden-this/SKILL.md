@@ -68,10 +68,14 @@ Follow them; they are not repeated here.
   sold, its section, what it is bought as, never bought or always on
   hand is `update_ingredient`; which ingredient a recipe's line is,
   `update_note` `ingredients`, which pins it and leaves the recipe's
-  text as written. Fill a missing fact only when sure: eggs by the
-  dozen, lemon juice bought as lemons at about 3 tbsp each, water
-  never bought, kosher salt about double the volume of table salt
-  (never double the weight). Never invent a conversion; ask Eric.
+  text as written. Never give an ingredient a name broader than
+  itself ("pepper" on bell pepper): every line naming just that word
+  would count as it, so a recipe's "pepper", meaning black pepper,
+  would put bell peppers on the list (review of #396, 2026-12-05).
+  Fill a missing fact only when sure: eggs by the dozen, lemon juice
+  bought as lemons at about 3 tbsp each, water never bought, kosher
+  salt about double the volume of table salt (never double the
+  weight). Never invent a conversion; ask Eric.
 - A habit is not gardened either (#324, Habits on): Eric's "set up a
   habit to..." is `create_habit`, in his words ("pottery twice a
   week" is weekly with `timesAWeek` 2, on no set day; 2026-11-23;

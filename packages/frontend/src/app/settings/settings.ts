@@ -25,6 +25,7 @@ import { KeysService } from '../keys/keys.service';
 import { KEY_SERVICE_MISSING } from '../notes/key-wait-notice';
 import { NoteKeyService } from '../notes/note-key.service';
 import { GroceryService } from '../kitchen/grocery.service';
+import { KitchenMigration } from '../kitchen/kitchen-migration';
 import { CAP_CHOICES, DownloadPrefs } from '../reader/download-prefs';
 import { ReaderService } from '../reader/reader.service';
 import { NOW } from '../platform/platform';
@@ -47,7 +48,7 @@ export const PLAN_REMINDER = 'Plan next week’s meals';
  */
 @Component({
   selector: 'app-settings',
-  imports: [RouterLink, SharedLinks, ThemePicker],
+  imports: [KitchenMigration, RouterLink, SharedLinks, ThemePicker],
   template: `
     @switch (shown()) {
       @case ('appearance') {
@@ -165,6 +166,8 @@ export const PLAN_REMINDER = 'Plan next week’s meals';
                 <button type="button" (click)="makeGroceryList()">Make the grocery list</button>
               }
               <a routerLink="/kitchen">This week’s meals</a>
+              <!-- Kitchen's move to its new data (#392 stage 2c, 2026-12-05). -->
+              <app-kitchen-migration />
             </div>
           }
           @if (modules.reader()) {

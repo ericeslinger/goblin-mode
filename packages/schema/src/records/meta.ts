@@ -52,12 +52,19 @@ export interface NoteMetaWrite {
  * device's entries, and so makes a required map with its first entry.
  * Throws a RangeError, naming fields and never values, when the meta
  * would not be whole or a key holds a dot.
+ *
+ * `empty` names maps made empty when the stored meta has none
+ * (2026-12-06, review of #397): a required map a meta must hold with
+ * nothing in it (a recipe marked done with no ingredient lines). Only a
+ * writer inside a transaction that read the note may name one, so the
+ * empty map can wipe no other device's entries.
  */
 export function noteMetaWrite(
   def: RecordDef,
   stored: RecordData | undefined,
   set: RecordData,
   remove: readonly string[] = [],
+  empty: readonly string[] = [],
 ): NoteMetaWrite {
   if (isCollectionHome(def.home)) throw new RangeError(`${def.name} is not note meta`);
   const kind = def.home.metaOf;
@@ -79,6 +86,9 @@ export function noteMetaWrite(
   if (stored !== undefined && from < def.version) write = { ...forwardOf(def, stored), ...write };
   if (!newer) write = { ...write, v: def.version };
   write = withoutEmptyMaps(write);
+  for (const field of empty) {
+    if (!isMap(stored?.[field]) && !(field in write)) write = { ...write, [field]: {} };
+  }
   let after = merged(stored ?? {}, write);
   for (const path of remove) after = withoutPath(after, path);
   const parsed = def.schema.safeParse(newer ? { ...after, v: def.version } : after);

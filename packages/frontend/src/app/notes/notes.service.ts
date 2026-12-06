@@ -1564,12 +1564,13 @@ export class NotesService {
       raw && typeof raw === 'object' && !Array.isArray(raw)
         ? (raw as Record<string, unknown>)
         : undefined;
-    const pinned = Array.isArray(stored?.['pinned']) ? (stored['pinned'] as string[]) : [];
     let write: ReturnType<typeof noteMetaWrite>;
     try {
+      // A pin is its key in `pins`, a map merged key by key (#392 stage
+      // 2c), so the migration tells it from a tie and never overwrites it.
       write = noteMetaWrite(RecipeMetaDef, stored, {
         items: { [k]: ingredient },
-        pinned: [...new Set([...pinned, k])],
+        pins: { [k]: true },
       });
     } catch (err) {
       report(err);

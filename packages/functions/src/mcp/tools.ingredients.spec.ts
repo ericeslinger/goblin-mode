@@ -102,11 +102,24 @@ describe('update_ingredient', () => {
     expect(changed.made).toBe(false);
     expect(ingredient('eggs')).toMatchObject({ names: ['eggs', 'egg'], stock: 'always' });
     expect(ingredient('eggs')?.section).toBeUndefined();
+    // Names added are said, never which (review of #396).
     expect(summaries().sort()).toEqual([
-      'Added an ingredient to Kitchen',
+      'Added an ingredient to Kitchen, with other names',
       "Changed an ingredient's buying facts",
     ]);
     expect(summaries().join(' ')).not.toMatch(/eggs|Dairy/);
+  });
+
+  it('says names were added, naming none (review of #396)', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'olive oil' });
+    await t.updateIngredient({ name: 'olive oil', also: ['EVOO'] });
+    await t.updateIngredient({ name: 'olive oil', also: ['extra virgin olive oil'], never: false });
+    expect(summaries().slice(1).sort()).toEqual([
+      'Added names to an ingredient',
+      'Added names to an ingredient and changed its buying facts',
+    ]);
+    expect(summaries().join(' ')).not.toMatch(/olive|EVOO/);
   });
 
   it('sets what one is bought as, by the other ingredient’s name, and refuses one not there', async () => {
@@ -205,7 +218,7 @@ describe('a recipe’s ingredients and pins', () => {
     expect(stored['body']).toBe(before);
     const k = recipeItemKey(TEST_KEY, '1 bunch fresh basil');
     expect(stored['meta']).toEqual({
-      recipe: { v: 1, items: { [k]: idOf('basil') }, pinned: [k] },
+      recipe: { v: 1, items: { [k]: idOf('basil') }, pins: { [k]: true } },
     });
     const note = (await t.getNote({ id: 'r1' })) as { ingredients: Data[] };
     expect(note.ingredients[1]).toMatchObject({ how: 'pinned', ingredient: { name: 'basil' } });

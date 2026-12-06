@@ -106,4 +106,46 @@ describe('KitchenIngredients (#392 stage 2b)', () => {
     expect(text(el.querySelector('main'))).toContain('Kitchen, which is switched off');
     expect(el.querySelector('.row')).toBeNull();
   });
+
+  // Two claiming one name (review of #396; #392 stage 2c, 2026-12-05).
+  it('says which loses a name to another, and merges it once confirmed', async () => {
+    const salt = 'i-' + 'A'.repeat(22);
+    const kosher = 'i-' + 'Z'.repeat(22);
+    const { el, fixture, ingredients } = await render([
+      { id: salt, names: ['salt'], held: false } as IngredientRow,
+      { id: kosher, names: ['kosher salt', 'salt'], held: false } as IngredientRow,
+    ]);
+    const clashes = [...el.querySelectorAll('.clash')];
+    expect(clashes.map(text)).toEqual(['also on salt Merge']);
+    const ask = clashes[0].querySelector('button')!;
+    expect(ask.getAttribute('aria-label')).toBe('Merge kosher salt into salt');
+    ask.click();
+    await fixture.whenStable();
+    expect(ingredients.merge).not.toHaveBeenCalled();
+    expect(text(el.querySelector('.clash span'))).toBe(
+      'Merge kosher salt into salt? Its names and facts move there, and kosher salt is removed.',
+    );
+    el.querySelector<HTMLButtonElement>('.clash button.primary')!.click();
+    await fixture.whenStable();
+    expect(ingredients.merge).toHaveBeenCalledWith(salt, kosher);
+    expect(el.querySelector('.clash')).toBeNull();
+    expect(text(el.querySelector('[role="status"]'))).toBe('Merged kosher salt into salt.');
+  });
+
+  it('cancels a merge, changing nothing', async () => {
+    const salt = 'i-' + 'A'.repeat(22);
+    const kosher = 'i-' + 'Z'.repeat(22);
+    const { el, fixture, ingredients } = await render([
+      { id: salt, names: ['salt'], held: false } as IngredientRow,
+      { id: kosher, names: ['kosher salt', 'salt'], held: false } as IngredientRow,
+    ]);
+    el.querySelector<HTMLButtonElement>('.clash button')!.click();
+    await fixture.whenStable();
+    [...el.querySelectorAll<HTMLButtonElement>('.clash button')]
+      .find((b) => text(b) === 'Cancel')!
+      .click();
+    await fixture.whenStable();
+    expect(ingredients.merge).not.toHaveBeenCalled();
+    expect(text(el.querySelector('.clash'))).toBe('also on salt Merge');
+  });
 });

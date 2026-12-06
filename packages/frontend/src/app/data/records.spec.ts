@@ -14,7 +14,7 @@ import {
   sealedText,
 } from '@mossgoblin/schema';
 import { z } from 'zod';
-import { DELETED, FakeStamp } from '../testing/fake-db';
+import { DELETED, FakeDb, FakeStamp } from '../testing/fake-db';
 import { RECORD_TIME, describeRecord, recordStores } from '../testing/records';
 import { TEST_NOTE_KEY } from '../testing/sealed';
 import { HELD_RECORDS_KEY, HELD_RECORDS_MAX_AGE_MS, type HeldWrite } from './records';
@@ -154,6 +154,22 @@ describe('RecordStore', () => {
     store.write('u1', 's-1', { stock: 'have' });
     expect(db.writes[0].data?.['v']).toBe(2);
     expect(db.getDoc).not.toHaveBeenCalled();
+  });
+
+  // Carried from the review of #396 (#392 stage 2c, 2026-12-05): a
+  // collection heard whole from the cache alone does not say a document
+  // is new; the server's answer does.
+  it('takes a document missing from the collection as new only once the server answered', () => {
+    const db = new FakeDb({ cacheFirst: true });
+    const { stores } = recordStores({ key: TEST_NOTE_KEY, db });
+    const store = stores.of(shelf);
+    const live = store.listen('u1');
+    expect(live.heard()).toBe(true);
+    store.write('u1', 's-1', { stock: 'have' });
+    expect(db.writes[0].data).toEqual({ stock: 'have' });
+    db.serve();
+    store.write('u1', 's-2', { stock: 'have' });
+    expect(db.writes.at(-1)!.data?.['v']).toBe(2);
   });
 
   it('stamps an older document forward once read, its upgrade from its opened text', async () => {

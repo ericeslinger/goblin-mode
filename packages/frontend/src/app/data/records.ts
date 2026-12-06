@@ -247,8 +247,12 @@ export class RecordStore<T> {
   /** The documents as last heard, by `uid/id`: their version decides `v`. */
   private readonly seen = new Map<string, Data>();
   /**
-   * The gardeners whose whole collection a listener has heard: a document
-   * not among what it heard is not in the cache, so is new to this device.
+   * The gardeners whose whole collection a listener has heard from the
+   * server, not the cache alone (#392 stage 2c, 2026-12-05, carried from
+   * the review of #396): a document not among what the server sent was
+   * not there when it sent it, so one written since is new. A snapshot
+   * from the cache proves nothing of the kind: a document a newer build
+   * wrote may be on the server and not yet here.
    */
   private readonly listed = new Set<string>();
   /** Documents being read from the cache to stamp their `v`, by `uid/id`. */
@@ -314,14 +318,19 @@ export class RecordStore<T> {
   listen(uid: string, query: Query = {}): RecordQuery<T> {
     const raw = signal<readonly { id: string; data: Data }[]>([]);
     const heard = signal(false);
+    const whole = !query.where?.length && query.limit === undefined;
     const stop = this.db.listenDocs(
       this.pathOf(uid),
       query,
-      {},
-      (docs) => {
+      // Metadata too, so the server's answer is heard even when it changes
+      // nothing the cache had said.
+      { metadata: true },
+      (docs, meta) => {
+        // Heard whole from the server: a document not here was not there.
+        if (whole && !meta.fromCache) this.listed.add(uid);
+        // Only the metadata changed: nothing to read again.
+        if (heard() && meta.changes === 0) return;
         for (const d of docs) this.heard(uid, d.id, d.data);
-        // Heard whole: a document not here is not in the cache either.
-        if (!query.where?.length && query.limit === undefined) this.listed.add(uid);
         raw.set(docs);
         heard.set(true);
       },
@@ -613,12 +622,31 @@ export class RecordStores implements HeldHost {
    * through the persistent cache. Held whole for the key when any of it
    * must be, and replayed as one batch. Throws, writing nothing, when
    * any write would throw alone, or a document is named twice.
+   *
+   * `deletes` removes records in the same batch (#392 stage 2c,
+   * 2026-12-05: Kitchen's Merge of two ingredients claiming one name).
+   * A batch that deletes is never held: it throws, writing nothing, when
+   * any of its writes would wait for the key or a deleted record has a
+   * write waiting on this device, so a held write never lands on a
+   * record deleted after it, nor a delete waits unseen.
    */
-  batch(uid: string, writes: readonly RecordBatchWrite[]): RecordWrite {
-    if (writes.length > BATCH_MAX) throw new RangeError(`a batch is at most ${BATCH_MAX} writes`);
-    const docs = writes.map((w) => `${(w.def.home as { collection?: string }).collection}/${w.id}`);
+  batch(
+    uid: string,
+    writes: readonly RecordBatchWrite[],
+    deletes: readonly { def: RecordDef; id: string }[] = [],
+  ): RecordWrite {
+    if (writes.length + deletes.length > BATCH_MAX) {
+      throw new RangeError(`a batch is at most ${BATCH_MAX} writes`);
+    }
+    const docs = [...writes, ...deletes].map(
+      (w) => `${(w.def.home as { collection?: string }).collection}/${w.id}`,
+    );
     if (new Set(docs).size !== docs.length) {
       throw new RangeError('a batch names each record once: merge its writes into one');
+    }
+    const gone = deletes.map((d) => ({ store: this.of(d.def), id: d.id }));
+    if (gone.some((d) => this.holding(uid, d.store.collection, d.id))) {
+      throw new RangeError('a record with a write waiting on this device is not deleted');
     }
     const ready = writes.map((w) => {
       const store = this.of(w.def);
@@ -629,6 +657,7 @@ export class RecordStores implements HeldHost {
       return { store, id: w.id, op, hold, unheard };
     });
     if (ready.some((r) => r.hold)) {
+      if (gone.length) throw new RangeError('a batch that deletes is never held for the key');
       const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
       this.hold(
         ready.map((r) => ({ uid, collection: r.store.collection, id: r.id, ...r.op, batch })),
@@ -638,7 +667,10 @@ export class RecordStores implements HeldHost {
     const key = this.keys.key();
     let sent: Write[];
     try {
-      sent = ready.map((r) => r.store.toWrite(uid, r.id, r.op, key));
+      sent = [
+        ...ready.map((r) => r.store.toWrite(uid, r.id, r.op, key)),
+        ...gone.map((d): Write => ({ path: `${d.store.pathOf(uid)}/${d.id}`, delete: true })),
+      ];
     } catch (err) {
       return { held: false, done: Promise.reject(err) };
     }

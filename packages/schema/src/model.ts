@@ -573,6 +573,12 @@ export const Activity = z.object({
   reminders: z.array(Touched),
   /** Which assistant made the change (#142); absent before, when it was Claude. */
   agent: AgentName.optional(),
+  /**
+   * The migration run that made the change (`migrateKitchen`, #392 stage
+   * 2c, 2026-12-05), its agent `migration`: every entry of one run names
+   * it, so the run's writes can be found and undone together.
+   */
+  migration: z.string().min(1).max(64).optional(),
 });
 export type Activity = z.infer<typeof Activity>;
 

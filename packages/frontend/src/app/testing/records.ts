@@ -44,8 +44,10 @@ function memoryStorage(): Storage {
 }
 
 /** A RecordStores over a FakeDb, signed in as `uid`, with the key given or none. */
-export function recordStores(opts: { key?: DataKey; uid?: string; storage?: Storage } = {}) {
-  const db = new FakeDb();
+export function recordStores(
+  opts: { key?: DataKey; uid?: string; storage?: Storage; db?: FakeDb } = {},
+) {
+  const db = opts.db ?? new FakeDb();
   const key = signal<DataKey | undefined>(opts.key);
   const user = signal<User | null | undefined>({ uid: opts.uid ?? 'u1' } as User);
   TestBed.configureTestingModule({
