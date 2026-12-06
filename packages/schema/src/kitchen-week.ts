@@ -30,7 +30,16 @@ import {
 } from './ingredients';
 import { checklist } from './checklist';
 import { matchItem, matchKey } from './match';
-import { type Slot, WEEKDAYS, isIsoDate, localDate, planStartFor, type Weekday } from './mealplan';
+import {
+  FISH_ID,
+  FISH_NAME,
+  type Slot,
+  WEEKDAYS,
+  isIsoDate,
+  localDate,
+  planStartFor,
+  type Weekday,
+} from './mealplan';
 import { Author, Timestamp } from './model';
 import {
   type Ingredient,
@@ -285,8 +294,17 @@ export function weekDishes(
 /**
  * The week the Shopping screen shops for: the latest week, from this
  * week on, whose plan has a dish not yet made, else this week's, as the
- * list followed the newest week planned before (#207).
+ * list followed the newest week planned before (#207). The fish
+ * placeholder a new plan starts with is not a dish planned (2026-12-06):
+ * next week's note, made with only it, took Shopping to an empty list
+ * while this week's was still to buy.
  */
+/** Whether a dish is one Eric planned: not the fish placeholder, by its name or its id. */
+function isPlanned(dish: unknown): boolean {
+  const recipe = (dish as { recipe?: unknown } | null)?.recipe;
+  return recipe !== FISH_NAME && recipe !== FISH_ID;
+}
+
 export function shoppingWeek(
   today: number,
   weekStart: Weekday,
@@ -298,7 +316,7 @@ export function shoppingWeek(
   const starts = plans.map((p) => p.start).filter(isIsoDate);
   const now = planStartFor(localDate(today), weekStart, starts);
   const planned = plans
-    .filter((p) => p.start >= now && p.slots.some((s) => !s.made && s.dishes.length))
+    .filter((p) => p.start >= now && p.slots.some((s) => !s.made && s.dishes.some(isPlanned)))
     .map((p) => p.start)
     .sort();
   return planned.at(-1) ?? now;

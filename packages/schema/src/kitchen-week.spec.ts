@@ -278,6 +278,21 @@ describe('the week', () => {
     );
   });
 
+  it('does not follow a week that holds only the fish placeholder', () => {
+    const today = Date.UTC(2026, 11, 9, 12); // a Wednesday
+    const fish = planSlots('- [ ] Thu dinner: [[Fish of the week]]\n', '2026-12-14');
+    expect(shoppingWeek(today, 'Mon', [{ start: '2026-12-14', slots: fish }])).toBe('2026-12-07');
+    // By id, as a week's record holds it.
+    const byId = [{ made: false, dishes: [{ recipe: 'recipe-fish-of-the-week' }] }];
+    expect(shoppingWeek(today, 'Mon', [{ start: '2026-12-14', slots: byId }])).toBe('2026-12-07');
+    // A real dish beside it is a week planned.
+    const both = planSlots(
+      '- [ ] Thu dinner: [[Fish of the week]]\n- [ ] Fri dinner: [[Chili]]\n',
+      '2026-12-14',
+    );
+    expect(shoppingWeek(today, 'Mon', [{ start: '2026-12-14', slots: both }])).toBe('2026-12-14');
+  });
+
   it('joins weekly staples', () => {
     const l = weekNeeds({
       dishes: [],
