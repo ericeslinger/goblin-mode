@@ -25,6 +25,7 @@ import {
   type RecipeMetaValue,
   cleanNames,
   ingredientId,
+  ingredientMerge,
   ingredientSections,
   ingredientWrite,
   ingredients as recipeLines,
@@ -302,6 +303,70 @@ export async function updateIngredient(ctx: ToolsContext, args: IngredientArgs) 
     made: !had,
     ingredient: ingredientView({ ...written.value, id }, after),
   };
+}
+
+/** Which ingredients merge_ingredients merges, each by any of its names. */
+export interface MergeIngredientsArgs {
+  /** The one that stays. */
+  keep: string;
+  /** The one folded into it, then removed. */
+  gone: string;
+}
+
+/**
+ * Merges one ingredient into another (merge_ingredients, Eric,
+ * 2026-12-07; DESIGN.md, Merging two ingredients): what the app's
+ * Ingredients, Merge does, from the schema's `ingredientMerge`. `keep`
+ * takes every name of both and each fact it lacks, answers for `gone`
+ * (`was`), every other ingredient bought as `gone` is bought as `keep`,
+ * and `gone` is removed. Read and written in one transaction, all or
+ * none, with one activity entry that names no ingredient (their names
+ * are sealed) and no note, so Put back is not offered: a removed
+ * ingredient is not something it can bring back.
+ */
+export async function mergeIngredients(ctx: ToolsContext, args: MergeIngredientsArgs) {
+  await ctx.requireModule('kitchen', 'merging ingredients');
+  if (!args.keep?.trim() || !args.gone?.trim()) throw new ToolError('name both ingredients');
+  const summary = 'Merged one ingredient into another';
+  const done = await ctx.db.runTransaction(async (tx) => {
+    const ings = await ingredientsOf(ctx, tx);
+    const keep = named(ings, args.keep);
+    const gone = named(ings, args.gone);
+    if (!keep) throw new ToolError(`no ingredient is called ${args.keep}`);
+    if (!gone) throw new ToolError(`no ingredient is called ${args.gone}`);
+    if (keep.id === gone.id) {
+      throw new ToolError(
+        `${args.keep} and ${args.gone} name the same ingredient, ${keep.names[0]}`,
+      );
+    }
+    // One not read here might be bought as `gone`, and would be left
+    // bought as an ingredient no longer there.
+    if (ings.unread) {
+      throw new ToolError(
+        `${ings.unread} ingredient${ings.unread === 1 ? '' : 's'} could not be read here, so nothing was merged: merge them in the app`,
+      );
+    }
+    const made = ingredientMerge(keep, gone, ings.list);
+    if ('refused' in made) throw new ToolError(made.refused);
+    const now = Timestamp.fromMillis(ctx.now());
+    const stamp = { updatedAt: now, updatedBy: 'claude', agent: ctx.agent };
+    const writes: RecordBatchWrite[] = [
+      { def: IngredientDef, id: keep.id, set: { ...made.set, ...stamp }, remove: made.remove },
+      ...made.repoint.map((r) => ({
+        def: IngredientDef,
+        id: r.id,
+        set: { from: r.from, ...stamp },
+      })),
+    ];
+    const write = await ctx.recordsIn(tx, writes, summary, [{ def: IngredientDef, id: gone.id }]);
+    write.commit();
+    tx.set(...ctx.activity('merge_ingredients', summary, []));
+    return { keep: keep.id, gone: gone.names[0] };
+  });
+  const after = await ingredientsOf(ctx);
+  const kept = after.list.find((i) => i.id === done.keep);
+  if (!kept) throw new ToolError('the ingredients were merged but could not be read back');
+  return { merged: true, ingredient: ingredientView(kept, after), gone: done.gone };
 }
 
 /**

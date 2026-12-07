@@ -289,4 +289,32 @@ describe('ctx.recordsBatch', () => {
       batch([{ def: HabitLogDef, id: 'h1_2026-11', set: {}, create: true }], how),
     ).rejects.toThrow(/habit-answer/);
   });
+  // Deletes in the same commit (2026-12-07, merge_ingredients).
+  it('removes the records deletes names in the same commit, or none when a write is refused', async () => {
+    const { store, batch } = setup();
+    const how = { tool: 'merge', summary: 'Merged one shelf into another' };
+    await batch(
+      [
+        { def: shelf, id: 's-1', set: { names: ['salt'], updatedAt: T }, create: true },
+        { def: shelf, id: 's-2', set: { names: ['sel'], updatedAt: T }, create: true },
+      ],
+      how,
+    );
+    await expect(
+      batch([{ def: shelf, id: 's-3', set: { stock: 'out' } }], how, [{ def: shelf, id: 's-2' }]),
+    ).rejects.toThrow(/no Shelf s-3/);
+    expect(store.has(`users/${UID}/shelves/s-2`)).toBe(true);
+    await expect(
+      batch([{ def: shelf, id: 's-1', set: { stock: 'out' } }], how, [{ def: shelf, id: 's-1' }]),
+    ).rejects.toThrow(/each record once/);
+    await expect(batch([], how, [{ def: HabitLogDef, id: 'h1_2026-11' }])).rejects.toThrow(
+      /habit-answer/,
+    );
+    await batch([{ def: shelf, id: 's-1', set: { stock: 'out' } }], how, [
+      { def: shelf, id: 's-2' },
+    ]);
+    expect(store.has(`users/${UID}/shelves/s-2`)).toBe(false);
+    expect(store.get(`users/${UID}/shelves/s-1`)?.['stock']).toBe('out');
+    expect(activities(store)).toHaveLength(2);
+  });
 });

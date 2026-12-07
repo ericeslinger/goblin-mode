@@ -1,9 +1,7 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import {
   INGREDIENT_NAMES_MAX,
-  INGREDIENT_WAS_MAX,
   INGREDIENT_NAME_MAX,
-  type RecordData,
   type IngredientChange,
   IngredientDef,
   type IngredientValue,
@@ -14,6 +12,7 @@ import {
   type StockWrite,
   cleanNames,
   ingredientId,
+  ingredientMerge,
   recipeItemKey,
   ingredientSections,
   ingredientWrite,
@@ -292,37 +291,18 @@ export class IngredientsService {
     if (!k || !g || keep === gone) return 'Those two are not here to merge.';
     if (k.held || g.held)
       return 'One moment: a change to one of them is still waiting on this device.';
-    const names = cleanNames([...k.names, ...g.names]);
-    if (names.length > INGREDIENT_NAMES_MAX) {
-      return `Together they have more than ${INGREDIENT_NAMES_MAX} names; remove some first.`;
-    }
-    const was = [...new Set([...(k.was ?? []), gone, ...(g.was ?? [])])].filter(
-      (id) => id !== keep,
-    );
-    if (was.length > INGREDIENT_WAS_MAX) {
-      return `${k.names[0]} has had too many merged into it already.`;
-    }
-    const set: RecordData = { names, was, updatedAt: new Date(), updatedBy: 'user' };
-    // Each fact `keep` lacks, from `gone`; neither bought as the other.
-    const from =
-      k.from && k.from.id !== gone ? k.from : g.from && g.from.id !== keep ? g.from : undefined;
-    if (k.section === undefined && g.section !== undefined) set['section'] = g.section;
-    if (k.sold === undefined && g.sold !== undefined) set['sold'] = g.sold;
-    if (from && from !== k.from) set['from'] = from;
-    if (!k.never && g.never) set['never'] = true;
-    if (k.stock === undefined && g.stock !== undefined) set['stock'] = g.stock;
-    if (k.amount === undefined && g.amount !== undefined) set['amount'] = g.amount;
-    if (!k.weekly && g.weekly) set['weekly'] = true;
-    const remove = k.from && !from ? ['from'] : [];
-    const writes: RecordBatchWrite[] = [{ def: IngredientDef, id: keep, set, remove }];
-    for (const o of this.all()) {
-      if (o.id === keep || o.id === gone || o.from?.id !== gone) continue;
-      writes.push({
+    // What it writes is the schema's, shared with merge_ingredients (2026-12-07).
+    const made = ingredientMerge(k, g, this.all());
+    if ('refused' in made) return made.refused;
+    const stamp = { updatedAt: new Date(), updatedBy: 'user' };
+    const writes: RecordBatchWrite[] = [
+      { def: IngredientDef, id: keep, set: { ...made.set, ...stamp }, remove: made.remove },
+      ...made.repoint.map((r) => ({
         def: IngredientDef,
-        id: o.id,
-        set: { from: { ...o.from, id: keep }, updatedAt: new Date(), updatedBy: 'user' },
-      });
-    }
+        id: r.id,
+        set: { from: r.from, ...stamp },
+      })),
+    ];
     try {
       this.report(this.stores.batch(uid, writes, [{ def: IngredientDef, id: gone }]));
     } catch (err) {

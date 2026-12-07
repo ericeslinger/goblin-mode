@@ -1169,21 +1169,29 @@ describe('the records seam', () => {
       (m) => m[0],
     );
     // The third (#392 stage 2c): the same merges inside a caller's
-    // transaction, whose caller records the activity entry.
+    // transaction, whose caller records the activity entry. A delete
+    // (2026-12-07, merge_ingredients) only of a record a batch names in
+    // `deletes`, in the same commit as its merges.
     expect(writes.filter((w) => w !== 'FieldValue.delete(')).toEqual([
       'tx.set(',
+      'tx.delete(',
       'tx.set(',
       'tx.set(',
+      'tx.delete(',
     ]);
+    const merges =
+      'for \\(const p of ready\\) tx\\.set\\(p\\.ref, p\\.write, \\{ merge: true \\}\\);';
+    const deletes =
+      'for \\(const d of deletes\\) tx\\.delete\\(collectionOf\\(d\\.def\\)\\.doc\\(d\\.id\\)\\);';
     expect(seam).toMatch(
-      /commit: \(\) => \{\n\s*for \(const p of ready\) tx\.set\(p\.ref, p\.write, \{ merge: true \}\);\n\s*\},/,
+      new RegExp(`commit: \\(\\) => \\{\\n\\s*${merges}\\n\\s*${deletes}\\n\\s*\\},`),
     );
     // A write or a batch of them (review of #395): each prepared merge,
     // then one activity entry, in the one transaction.
     expect(seam).toMatch(
-      /for \(const p of ready\) tx\.set\(p\.ref, p\.write, \{ merge: true \}\);\n\s*tx\.set\(\.\.\.activity\(/,
+      new RegExp(`${merges}\\n\\s*${deletes}\\n\\s*tx\\.set\\(\\.\\.\\.activity\\(`),
     );
-    expect(seam).toMatch(/commit\(tx, ready, how\.tool, how\.summary\)/);
+    expect(seam).toMatch(/commit\(tx, ready, deletes, how\.tool, how\.summary\)/);
     // Sealed by the codec, and checked whole before it is sent.
     expect(seam).toMatch(/await codec\.sealRegistered\(def, id, plain\)/);
     expect(seam).toMatch(/def\.schema\.safeParse\(checked\)/);

@@ -157,7 +157,13 @@ export const PLAN_REMINDER = 'Plan next week’s meals';
                   Remind me each week, the day before it starts, at 4 pm
                 </button>
               }
-              @if (grocery.listId(); as list) {
+              @if (grocery.listWhere() === 'computed') {
+                <!-- Moved (#392 stage 4a): the list is the Shopping screen (2026-12-07). -->
+                <p>
+                  <a routerLink="/kitchen/shopping">Grocery list</a>: worked out from the week’s
+                  plan and its recipes.
+                </p>
+              } @else if (grocery.listId(); as list) {
                 <p>
                   <a [routerLink]="['/n', list]">Grocery list</a>: planned dinners add their
                   ingredients to it.

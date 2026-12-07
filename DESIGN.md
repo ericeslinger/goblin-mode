@@ -3363,8 +3363,10 @@ again and Discard it (RecordStores, Held for the key).
 ingredient's names, making it when none has the name; `get_pantry`
 gives each item's `also`, and `update_pantry` `also` adds names;
 `get_note` on a recipe gives each line with its ingredient and how it
-matched; `update_note` `ingredients` pins lines. All reach ingredients
-through `ctx.records`, whose activity summaries name no ingredient.
+matched; `update_note` `ingredients` pins lines; and since 2026-12-07
+`merge_ingredients` folds one into another (Merging two ingredients,
+below). All reach ingredients through the records seam (`ctx.records`,
+`ctx.recordsIn`), whose activity summaries name no ingredient.
 Not in this stage: the migration and its census, the pantry moving to
 `stock`, and the week record.
 
@@ -3459,6 +3461,26 @@ name another device added to either ingredient, that this device has
 not heard when Merge is pressed, is lost; the merge happens on the
 device Eric is looking at, after both rows are shown, so the window is
 a name added elsewhere in the seconds before.
+
+Added 2026-12-07 (Eric asked): the `merge_ingredients` tool does the
+same merge on the server, so an assistant can fold "large eggs" into
+"eggs", which `update_ingredient` cannot, as two ingredients cannot
+share a name. What a merge writes is one pure function in the schema,
+`ingredientMerge` (`ingredients.ts`), which the app's Merge and the
+tool both call, so they cannot drift; the key and held checks and the
+stamps stay with each caller. The tool names both by any of their
+names, refuses one no ingredient has, two names of one ingredient, an
+ingredient it could not read (one bought as the removed one would be
+missed), and what `ingredientMerge` refuses. It reads the ingredients
+and writes the merge in one transaction through the records seam,
+whose batch and `recordsIn` take deletes since this change, so its
+`names` are read in the commit that writes them, not from a device's
+view. Its activity entry, "Merged one ingredient into another", names
+no ingredient and no note, so Put back, which restores notes and
+cannot bring back a removed ingredient, is not offered; the tool's
+description says no tool undoes it. The same change keeps a stale
+`from.per` or `from.unit` off the keeper when it takes the removed
+one's `from` in place of its own (both callers had left them).
 
 *Seen only from the server (review of #396, 2026-12-05).* A
 whole-collection listen marks the collection `listed`, the mark that
@@ -8151,6 +8173,7 @@ it, one backticked tool name per row.
 | `get_shopping_list` | The week's computed grocery list (the week holding `date`, else the latest planned from this week on): rows by section in Eric's order, To sort last, each with its words, measure, state, dishes and key (`more` when bought and the week now wants more, `notWeekly` on an unsure staple), and `enough` (Check you have enough); `unreadDishes`, the slots whose recipe could not be read, and `fromWeb` when a row holds an imported recipe's words (review of #399, 2026-12-06); refused before the list has moved (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
 | `update_shopping_list` | Acts on the computed list as the Shopping screen does: `add` his own items (text, optional section), `tick`, `untick`, `skip`, `need`, `want`, and `done` (Done shopping: bought rows go on hand and leave the list with his done items); rows by key, words or an ingredient's name; never changes a recipe, the plan or a note; refused before the move (#392 stage 4a, 2026-12-06); Kitchen only | The computed list |
 | `update_ingredient` | Sets an ingredient's buying facts by any of its names, making it when none has the name: other names, section, how it is sold, what it is bought as, never bought, always on hand (#392 stage 2b, 2026-12-05), `weekly`, on every week's grocery list (the old list's ★ staple; review of #399, 2026-12-06); Kitchen only | Ingredients, The computed list |
+| `merge_ingredients` | Folds ingredient `gone` into `keep`, each by any of its names, as the app's Ingredients, Merge does: keep takes gone's names and each fact it lacks, answers for gone in recipes, an ingredient bought as gone is bought as keep, and gone is removed, in one transaction; no Put back (2026-12-07); Kitchen only | Ingredients, Merging two ingredients |
 | `suggest_recipes` | Recipes not made in the week before a date, ranked by what is on hand then by how long since made, each with what would need buying; Kitchen only | Suggestions (#132) |
 | `update_note` | Replaces a note's text; `add_lines` is preferred for lists; renames any note when Eric asks, his own title too (2026-11-15); Instructions for Claude, a template's or any note's that takes them; `dismissImport` clears a failed recipe import (2026-11-15); `ingredients` pins a recipe's lines to ingredients in its meta, its text untouched (#392 stage 2b, 2026-12-05); on an old meal plan note once the plan has moved, refuses all but `archived` (#392 stage 4b, 2026-12-06) | Safe co-editing (#37), Templates (#111), Document modes (#231), MCP server, Importing a recipe (#128), Ingredients |
 | `list_concepts` | Concepts with type, other names and link counts | Organize tools (#34) |

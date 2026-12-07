@@ -621,3 +621,78 @@ export function ingredientWrite(
   }
   return { set, remove };
 }
+
+/** An ingredient as a merge reads it: its id and the facts a merge carries. */
+export type MergeSide = { id: string } & Pick<
+  IngredientValue,
+  'names' | 'was' | 'section' | 'sold' | 'from' | 'never' | 'stock' | 'amount' | 'weekly'
+>;
+
+/** What merging one ingredient into another writes, stamps aside. */
+export interface IngredientMerge {
+  /** The fields to merge into the one kept. */
+  set: RecordData;
+  /** The dotted paths to take off the one kept. */
+  remove: string[];
+  /** Each other ingredient bought as the one removed, bought as the one kept instead. */
+  repoint: { id: string; from: NonNullable<IngredientValue['from']> }[];
+}
+
+/**
+ * Merging ingredient `gone` into `keep` (2026-12-07; DESIGN.md, Merging
+ * two ingredients), the same for the app's Merge and the
+ * merge_ingredients tool, so the two cannot drift: `keep` takes every
+ * name of both, its own first; answers for `gone` and every id `gone`
+ * answered for (`was`); takes each fact it lacks from `gone`, neither
+ * left bought as the other; and each ingredient in `all` bought as
+ * `gone` is bought as `keep`. The caller removes `gone` in the same
+ * write, stamps both, and checks first that both are there. Gives why
+ * not, in words for Eric, when it cannot be done.
+ */
+export function ingredientMerge(
+  keep: MergeSide,
+  gone: MergeSide,
+  all: readonly { id: string; from?: IngredientValue['from'] }[],
+): IngredientMerge | { refused: string } {
+  if (keep.id === gone.id) return { refused: 'An ingredient is not merged into itself.' };
+  const names = cleanNames([...keep.names, ...gone.names]);
+  if (names.length > INGREDIENT_NAMES_MAX) {
+    return {
+      refused: `Together they have more than ${INGREDIENT_NAMES_MAX} names; remove some first.`,
+    };
+  }
+  const was = [...new Set([...(keep.was ?? []), gone.id, ...(gone.was ?? [])])].filter(
+    (id) => id !== keep.id,
+  );
+  if (was.length > INGREDIENT_WAS_MAX) {
+    return { refused: `${keep.names[0]} has had too many merged into it already.` };
+  }
+  const set: RecordData = { names, was };
+  const remove: string[] = [];
+  // Each fact `keep` lacks, from `gone`; neither bought as the other.
+  const from =
+    keep.from && keep.from.id !== gone.id
+      ? keep.from
+      : gone.from && gone.from.id !== keep.id
+        ? gone.from
+        : undefined;
+  if (keep.section === undefined && gone.section !== undefined) set['section'] = gone.section;
+  if (keep.sold === undefined && gone.sold !== undefined) set['sold'] = gone.sold;
+  if (from && from !== keep.from) {
+    set['from'] = from;
+    // Merged as a map: what `keep` was bought as says no more than `gone`'s.
+    if (keep.from && from.per === undefined) remove.push('from.per');
+    if (keep.from && !from.unit) remove.push('from.unit');
+  }
+  if (!keep.never && gone.never) set['never'] = true;
+  if (keep.stock === undefined && gone.stock !== undefined) set['stock'] = gone.stock;
+  if (keep.amount === undefined && gone.amount !== undefined) set['amount'] = gone.amount;
+  if (!keep.weekly && gone.weekly) set['weekly'] = true;
+  if (keep.from && !from) remove.push('from');
+  const repoint = all.flatMap((o) =>
+    o.id === keep.id || o.id === gone.id || o.from?.id !== gone.id
+      ? []
+      : [{ id: o.id, from: { ...o.from, id: keep.id } }],
+  );
+  return { set, remove, repoint };
+}
