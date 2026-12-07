@@ -86,7 +86,10 @@ Follow them; they are not repeated here.
   either: another name for one ("EVOO is olive oil") is
   `update_pantry` `also` or `update_ingredient` `also`; how one is
   sold, its section, what it is bought as, never bought, always on
-  hand or on every week's list is `update_ingredient`; which
+  hand or on every week's list is `update_ingredient`; two that are
+  one thing ("large eggs" and "eggs") are folded together with
+  `merge_ingredients` (2026-12-07), only when sure: a wrong merge
+  drops one from the list and no tool undoes it; which
   ingredient a recipe's line is, `update_note` `ingredients`, which
   pins it and leaves the recipe's
   text as written. Never give an ingredient a name broader than

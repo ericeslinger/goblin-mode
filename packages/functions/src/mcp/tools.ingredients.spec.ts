@@ -163,6 +163,127 @@ describe('update_ingredient', () => {
   });
 });
 
+// One ingredient folded into another, as the app's Merge does (Eric,
+// 2026-12-07): the schema's ingredientMerge, written in one transaction.
+describe('merge_ingredients', () => {
+  /** The activity entries, as stored. */
+  const entries = () =>
+    [...store.entries()].filter(([p]) => p.startsWith(`users/${UID}/activity/`)).map(([, d]) => d);
+  /** The store as it is, to say a refusal wrote nothing. */
+  const snapshot = () => JSON.stringify([...store.entries()].sort());
+
+  it('gives keep both names, the facts it lacks and gone in was, and removes gone', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'eggs', also: ['egg'], section: 'Dairy' });
+    await t.updateIngredient({
+      name: 'large eggs',
+      section: 'Eggs',
+      sold: { word: 'dozen', size: 12 },
+      weekly: true,
+    });
+    const before = entries().length;
+    const merged = await t.mergeIngredients({ keep: 'Egg', gone: 'large eggs' });
+    expect(merged).toEqual({
+      merged: true,
+      ingredient: {
+        id: idOf('eggs'),
+        name: 'eggs',
+        also: ['egg', 'large eggs'],
+        section: 'Dairy',
+        sold: { word: 'dozen', size: 12 },
+        weekly: true,
+      },
+      gone: 'large eggs',
+    });
+    expect(store.has(ingPath(idOf('large eggs')))).toBe(false);
+    expect(ingredient('eggs')).toMatchObject({
+      names: ['eggs', 'egg', 'large eggs'],
+      was: [idOf('large eggs')],
+      updatedBy: 'claude',
+      agent: 'Claude',
+    });
+    // Its names stay sealed, and its one entry names none and no note.
+    expect(JSON.stringify(store.get(ingPath(idOf('eggs'))))).not.toMatch(/large|dozen/);
+    const added = entries().slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({
+      tool: 'merge_ingredients',
+      summary: 'Merged one ingredient into another',
+      notes: [],
+      reminders: [],
+    });
+    // Two more merged in later: was keeps the first.
+    await t.updateIngredient({ name: 'quail eggs' });
+    await t.mergeIngredients({ keep: 'eggs', gone: 'quail eggs' });
+    expect(ingredient('eggs')?.was).toEqual([idOf('large eggs'), idOf('quail eggs')]);
+  });
+
+  it('re-points one bought as gone, and leaves keep bought as nothing of its own', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'lemons' });
+    await t.updateIngredient({ name: 'lemon' });
+    await t.updateIngredient({
+      name: 'lemon juice',
+      boughtAs: { ingredient: 'lemon', per: 3, unit: 'tbsp' },
+    });
+    await t.updateIngredient({ name: 'zest', boughtAs: { ingredient: 'lemon' } });
+    const merged = await t.mergeIngredients({ keep: 'lemon juice', gone: 'lemon' });
+    // Keep was bought as gone, which was bought as nothing: it is no longer.
+    expect(merged.ingredient).not.toHaveProperty('boughtAs');
+    expect(ingredient('lemon juice')?.from).toBeUndefined();
+    expect(ingredient('zest')?.from).toEqual({ id: idOf('lemon juice') });
+    expect(ingredient('zest')).toMatchObject({ updatedBy: 'claude' });
+    // A third bought as the one removed now names the one kept.
+    await t.updateIngredient({ name: 'lime' });
+    await t.updateIngredient({
+      name: 'lime juice',
+      boughtAs: { ingredient: 'lime', per: 2, unit: 'tbsp' },
+    });
+    await t.mergeIngredients({ keep: 'lemons', gone: 'lime' });
+    expect(ingredient('lime juice')?.from).toEqual({ id: idOf('lemons'), per: 2, unit: 'tbsp' });
+  });
+
+  it('refuses one name of the same ingredient, a name none has, too many names, and Kitchen off, writing nothing', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'olive oil', also: ['EVOO'] });
+    await t.updateIngredient({
+      name: 'oil',
+      also: Array.from({ length: 19 }, (_, i) => `oil ${i}`),
+    });
+    const was = snapshot();
+    await expect(t.mergeIngredients({ keep: 'olive oil', gone: 'evoo' })).rejects.toThrow(
+      /olive oil and evoo name the same ingredient/,
+    );
+    await expect(t.mergeIngredients({ keep: 'olive oil', gone: 'ghee' })).rejects.toThrow(
+      /no ingredient is called ghee/,
+    );
+    await expect(t.mergeIngredients({ keep: 'oil', gone: 'olive oil' })).rejects.toThrow(
+      /more than 20 names/,
+    );
+    store.set(MODULES, { kitchen: { enabled: false }, updatedAt: Timestamp.fromMillis(T) });
+    const off = snapshot();
+    await expect(t.mergeIngredients({ keep: 'olive oil', gone: 'oil' })).rejects.toThrow(/Kitchen/);
+    expect(snapshot()).toBe(off);
+    store.set(MODULES, {
+      kitchen: { enabled: true, config: {} },
+      updatedAt: Timestamp.fromMillis(T),
+    });
+    expect(snapshot()).toBe(was);
+  });
+
+  it('refuses while an ingredient cannot be read, as one bought as gone would be missed', async () => {
+    const t = tools();
+    await t.updateIngredient({ name: 'eggs' });
+    await t.updateIngredient({ name: 'large eggs' });
+    store.set(ingPath('i-' + 'Z'.repeat(22)), { v: 1, names: 'not a list' });
+    const was = snapshot();
+    await expect(t.mergeIngredients({ keep: 'eggs', gone: 'large eggs' })).rejects.toThrow(
+      /1 ingredient could not be read here, so nothing was merged/,
+    );
+    expect(snapshot()).toBe(was);
+  });
+});
+
 describe('the pantry by other names', () => {
   it('gives an item other names, reads them back as also, and dedupes by them', async () => {
     const t = tools();

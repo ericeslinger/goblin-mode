@@ -461,8 +461,9 @@ type Stage = 'idle' | 'counting' | 'counted' | 'running' | 'ran';
   imports: [RouterLink],
   template: `
     <p class="muted" id="kitchen-migration-about">
-      Ties each recipe's ingredient lines to Kitchen's ingredients, adding those it lacks, then
-      moves On hand onto them. You see what it would do first.
+      Moves Kitchen to its new data in four parts: ties each recipe's ingredient lines to Kitchen's
+      ingredients, adding those it lacks; moves On hand onto them; works the grocery list out from
+      the plan; and moves the meal plan. You see what it would do first.
     </p>
     @if (stage() === 'counted' || stage() === 'running') {
       <div class="actions">

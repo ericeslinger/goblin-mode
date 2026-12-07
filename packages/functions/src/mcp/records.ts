@@ -2,7 +2,8 @@
 // meta, Server and MCP): `ctx.records(def)` for each registered record
 // (`@mossgoblin/schema`'s RECORDS), the one way a tools module reads or
 // writes one (note-boundary.spec.ts holds them to it), and
-// `ctx.recordsBatch` for several at once. Reads are the app's
+// `ctx.recordsBatch` for several at once (and, since 2026-12-07, records
+// removed in the same commit). Reads are the app's
 // (`readRecord`: opened, upgraded, lenient); a write is one merge of the
 // fields it names, stamped with this build's version, sealed by the
 // codec, checked whole against the schema with what is stored, and
@@ -83,10 +84,21 @@ export interface RecordBatchWrite extends RecordWriteOpts {
   set: RecordData;
 }
 
-/** Writes across records, all or none, with one activity entry. */
+/** One record a batch removes (`deletes`, 2026-12-07, merge_ingredients). */
+export interface RecordDelete {
+  def: RecordDef;
+  id: string;
+}
+
+/**
+ * Writes across records, all or none, with one activity entry; `deletes`
+ * removes records in the same commit (2026-12-07, as the app's
+ * `RecordStores.batch` takes them, for merge_ingredients).
+ */
 export type RecordsBatch = (
   writes: readonly RecordBatchWrite[],
   how: { tool: string; summary: string },
+  deletes?: readonly RecordDelete[],
 ) => Promise<RecordRead<unknown>[]>;
 
 /**
@@ -97,12 +109,14 @@ export type RecordsBatch = (
  * transaction wants its reads first, and answers the commit, which the
  * caller calls after its own reads: it sets the merges and nothing else,
  * so the caller records the activity entry, whose summary must name no
- * sealed text (`summary` is checked here). Answers how many it writes.
+ * sealed text (`summary` is checked here). `deletes` are removed in the
+ * same commit (2026-12-07). Answers how many it writes, deletes aside.
  */
 export type RecordsInTransaction = (
   tx: Transaction,
   writes: readonly RecordBatchWrite[],
   summary: string,
+  deletes?: readonly RecordDelete[],
 ) => Promise<{ commit: () => void; writes: number }>;
 
 const isMap = (v: unknown): v is RecordData =>
@@ -233,18 +247,35 @@ export function recordsOf(
     return { ref, write, def, id, after };
   }
 
-  /** The prepared merges and one activity entry, in `tx`. */
-  function commit(tx: Transaction, ready: readonly Prepared[], tool: string, summary: string) {
+  /** The prepared merges, the deletes and one activity entry, in `tx`. */
+  function commit(
+    tx: Transaction,
+    ready: readonly Prepared[],
+    deletes: readonly RecordDelete[],
+    tool: string,
+    summary: string,
+  ) {
     for (const p of ready) tx.set(p.ref, p.write, { merge: true });
+    for (const d of deletes) tx.delete(collectionOf(d.def).doc(d.id));
     tx.set(...activity(tool, summary));
   }
 
-  /** Throws unless `writes` name each record once, each one this seam writes, `summary` naming no sealed text. */
-  function refuseBad(writes: readonly RecordBatchWrite[], summary: string): void {
-    const docs = writes.map((w) => `${(w.def.home as { collection: string }).collection}/${w.id}`);
+  /**
+   * Throws unless `writes` and `deletes` name each record once, each one
+   * this seam writes, `summary` naming no sealed text.
+   */
+  function refuseBad(
+    writes: readonly RecordBatchWrite[],
+    summary: string,
+    deletes: readonly RecordDelete[],
+  ): void {
+    const docs = [...writes, ...deletes].map(
+      (w) => `${(w.def.home as { collection: string }).collection}/${w.id}`,
+    );
     if (new Set(docs).size !== docs.length) {
       throw new ToolError('a batch names each record once: merge its writes into one');
     }
+    for (const d of deletes) refuseUnless(d.def);
     for (const w of writes) {
       refuseUnless(w.def);
       refuseSealedSummary(w.def, w.set, summary);
@@ -261,22 +292,23 @@ export function recordsOf(
     return ready;
   }
 
-  const batch: RecordsBatch = async (writes, how) => {
-    if (!writes.length) return [];
-    refuseBad(writes, how.summary);
+  const batch: RecordsBatch = async (writes, how, deletes = []) => {
+    if (!writes.length && !deletes.length) return [];
+    refuseBad(writes, how.summary, deletes);
     return db.runTransaction(async (tx) => {
       const ready = await prepareAll(tx, writes);
-      commit(tx, ready, how.tool, how.summary);
+      commit(tx, ready, deletes, how.tool, how.summary);
       return Promise.all(ready.map((p) => read(p.def, p.id, p.after)));
     });
   };
 
-  const inTransaction: RecordsInTransaction = async (tx, writes, summary) => {
-    refuseBad(writes, summary);
+  const inTransaction: RecordsInTransaction = async (tx, writes, summary, deletes = []) => {
+    refuseBad(writes, summary, deletes);
     const ready = await prepareAll(tx, writes);
     return {
       commit: () => {
         for (const p of ready) tx.set(p.ref, p.write, { merge: true });
+        for (const d of deletes) tx.delete(collectionOf(d.def).doc(d.id));
       },
       writes: ready.length,
     };

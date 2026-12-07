@@ -131,7 +131,10 @@ export const INSTRUCTIONS = [
     'always on hand. A line any ingredient knows by any of its names counts as that ' +
     "ingredient for the list, the pantry and suggestions. get_pantry's also gives an " +
     "item's other names; update_pantry also adds some. update_ingredient sets an " +
-    "ingredient's facts, making it when none has the name. get_note on a recipe gives " +
+    "ingredient's facts, making it when none has the name; two ingredients cannot share " +
+    'a name, so fold a duplicate into the other with merge_ingredients (large eggs into ' +
+    'eggs), and only when sure they are the same thing: a wrong merge silently drops ' +
+    'one from the list, and no tool undoes it. get_note on a recipe gives ' +
     'ingredients, each line with the ingredient it is and how it matched (pinned, tied by ' +
     "the move to Kitchen's new data, exact, other name, probably, or none); update_note " +
     "ingredients pins a line to an ingredient, in the recipe's meta, never changing its " +
@@ -732,6 +735,27 @@ export function buildServer(
       annotations: write,
     },
     run((a) => tools.updateIngredient(a)),
+  );
+
+  // Eric, 2026-12-07: the app's Ingredients, Merge, on the server.
+  server.registerTool(
+    'merge_ingredients',
+    {
+      title: 'Merge one ingredient into another',
+      description:
+        'Folds one ingredient into another, each by any of its names, as Merge on the ' +
+        'Ingredients screen does: keep is the one that stays, gone the one folded in. Its ' +
+        'names and each fact keep lacks move over, a recipe that used gone now uses keep, ' +
+        'an ingredient bought as gone is bought as keep, and gone is removed. Only when you ' +
+        'are sure they are the same thing; no tool can undo it. Kitchen only.',
+      inputSchema: {
+        keep: z.string().min(1).max(100),
+        gone: z.string().min(1).max(100),
+      },
+      // It removes an ingredient, and Put back cannot bring one back.
+      annotations: { ...write, destructiveHint: true },
+    },
+    run((a) => tools.mergeIngredients(a)),
   );
 
   server.registerTool(

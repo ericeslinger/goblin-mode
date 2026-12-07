@@ -9,6 +9,7 @@ import {
   ingredientId,
   ingredientSections,
   heldIngredient,
+  ingredientMerge,
   isPinned,
   itemKeyer,
   namesIndex,
@@ -339,5 +340,97 @@ describe("today's Kitchen, keyed through the names index", () => {
       k,
     );
     expect(s).toMatchObject({ onHand: 2, total: 2, missing: [] });
+  });
+});
+
+// One merge for the app's Merge and merge_ingredients (2026-12-07).
+describe('merging one ingredient into another', () => {
+  const id = (c: string) => 'i-' + c.repeat(22);
+  const [K, G, O, P] = [id('K'), id('G'), id('O'), id('P')];
+
+  it('gives keep every name, its own first, the facts it lacks and gone in was', () => {
+    const made = ingredientMerge(
+      { id: K, names: ['eggs', 'egg'], section: 'Dairy', was: [P] },
+      {
+        id: G,
+        names: ['large eggs', 'Egg'],
+        section: 'Eggs',
+        sold: { word: 'dozen', size: 12 },
+        never: true,
+        stock: 'have',
+        amount: 'half a box',
+        weekly: true,
+        was: [O],
+      },
+      [],
+    );
+    expect(made).toEqual({
+      set: {
+        names: ['eggs', 'egg', 'large eggs'],
+        was: [P, G, O],
+        sold: { word: 'dozen', size: 12 },
+        never: true,
+        stock: 'have',
+        amount: 'half a box',
+        weekly: true,
+      },
+      remove: [],
+      repoint: [],
+    });
+  });
+
+  it('keeps what keep has, and never leaves either bought as the other', () => {
+    // Keep bought as gone: it takes gone's own from, its per and unit cleared.
+    expect(
+      ingredientMerge(
+        { id: K, names: ['juice'], from: { id: G, per: 3, unit: 'tbsp' } },
+        { id: G, names: ['lemon'], from: { id: O } },
+        [],
+      ),
+    ).toEqual({
+      set: { names: ['juice', 'lemon'], was: [G], from: { id: O } },
+      remove: ['from.per', 'from.unit'],
+      repoint: [],
+    });
+    // Keep bought as gone, gone bought as keep: neither is bought as anything.
+    expect(
+      ingredientMerge(
+        { id: K, names: ['a'], from: { id: G } },
+        { id: G, names: ['b'], from: { id: K } },
+        [],
+      ),
+    ).toMatchObject({ remove: ['from'] });
+    // Keep's own from stays.
+    const kept = ingredientMerge(
+      { id: K, names: ['a'], from: { id: O, per: 2 } },
+      { id: G, names: ['b'], from: { id: P } },
+      [],
+    );
+    expect(kept).not.toHaveProperty('set.from');
+    expect(kept).toMatchObject({ remove: [] });
+  });
+
+  it('re-points every other ingredient bought as gone', () => {
+    const made = ingredientMerge({ id: K, names: ['lemons'] }, { id: G, names: ['lemon'] }, [
+      { id: K },
+      { id: G },
+      { id: O, from: { id: G, per: 3, unit: 'tbsp' } },
+      { id: P, from: { id: K } },
+    ]);
+    expect(made).toMatchObject({ repoint: [{ id: O, from: { id: K, per: 3, unit: 'tbsp' } }] });
+  });
+
+  it('refuses one into itself, too many names, and too many merged in', () => {
+    expect(ingredientMerge({ id: K, names: ['a'] }, { id: K, names: ['a'] }, [])).toEqual({
+      refused: 'An ingredient is not merged into itself.',
+    });
+    const names = (p: string) => Array.from({ length: 11 }, (_, i) => `${p}${i}`);
+    expect(ingredientMerge({ id: K, names: names('a') }, { id: G, names: names('b') }, [])).toEqual(
+      { refused: 'Together they have more than 20 names; remove some first.' },
+    );
+    const many = Array.from({ length: 100 }, (_, i) => 'i-' + String(i).padStart(22, 'x'));
+    expect(
+      ingredientMerge({ id: K, names: ['salt'], was: many }, { id: G, names: ['b'] }, []),
+    ).toEqual({ refused: 'salt has had too many merged into it already.' });
   });
 });

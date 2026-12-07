@@ -81,7 +81,9 @@ import {
 } from './tools/attachments';
 import { createHabit, listHabits, logHabit, todaysHabits, updateHabit } from './tools/habits';
 import {
+  type MergeIngredientsArgs,
   type RecipePin,
+  mergeIngredients,
   recipeIngredients,
   recipePinsUpdate,
   updateIngredient,
@@ -327,8 +329,9 @@ export class NotesTools {
       activity: (tool, summary, notes, reminders, extra) =>
         this.activity(tool, summary, notes, reminders, extra),
       records: (def) => this.records().of(def),
-      recordsBatch: (writes, how) => this.records().batch(writes, how),
-      recordsIn: (tx, writes, summary) => this.records().inTransaction(tx, writes, summary),
+      recordsBatch: (writes, how, deletes) => this.records().batch(writes, how, deletes),
+      recordsIn: (tx, writes, summary, deletes) =>
+        this.records().inTransaction(tx, writes, summary, deletes),
     };
   }
 
@@ -1218,6 +1221,11 @@ export class NotesTools {
   /** An ingredient's buying facts (#392 stage 2b): tools/ingredient.ts. */
   updateIngredient(args: Parameters<typeof updateIngredient>[1]) {
     return updateIngredient(this.ctx, args);
+  }
+
+  /** One ingredient merged into another (2026-12-07): tools/ingredient.ts. */
+  mergeIngredients(args: MergeIngredientsArgs) {
+    return mergeIngredients(this.ctx, args);
   }
 
   // Habits (#324; DESIGN.md, Habits) and reminders: their tools are in
